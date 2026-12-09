@@ -74,12 +74,14 @@ try
     await Invoke(quickOpen, "WorkspaceQuickOpen", token);
     Require(await WorkspaceId(window, firstPath, token) == firstId, "Recent reopened with a different ID.");
     var originalBounds = window.Current.BoundingRectangle;
+    var workArea = System.Windows.Forms.Screen.FromHandle(new IntPtr(window.Current.NativeWindowHandle)).WorkingArea;
+    var targetBounds = new System.Windows.Rect(workArea.Left + 16, workArea.Top + 16,
+        Math.Min(originalBounds.Width - 64, workArea.Width - 32),
+        Math.Min(originalBounds.Height - 48, workArea.Height - 32));
     var transform = (TransformPattern)window.GetCurrentPattern(TransformPattern.Pattern);
-    transform.Resize(originalBounds.Width - 64, originalBounds.Height - 48);
-    transform.Move(originalBounds.Left + 32, originalBounds.Top + 24);
-    var rememberedBounds = (await WaitWindowBounds(window, new System.Windows.Rect(
-        originalBounds.Left + 32, originalBounds.Top + 24, originalBounds.Width - 64, originalBounds.Height - 48), token))
-        .Current.BoundingRectangle;
+    transform.Resize(targetBounds.Width, targetBounds.Height);
+    transform.Move(targetBounds.Left, targetBounds.Top);
+    var rememberedBounds = (await WaitWindowBounds(window, targetBounds, token)).Current.BoundingRectangle;
     await CloseWindow(app, window, token);
     app.Dispose();
     app = null;
