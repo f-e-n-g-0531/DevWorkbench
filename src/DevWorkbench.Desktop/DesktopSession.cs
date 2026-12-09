@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
 
@@ -9,6 +10,23 @@ internal sealed class DesktopSession(HostProfile profile)
     internal TaskHostClient Client { get; } = new(profile);
 
     private string SelectionPath { get; } = Path.Combine(profile.DataRoot, "desktop-workspace-id.txt");
+    private string WindowLayoutPath { get; } = Path.Combine(profile.DataRoot, "desktop-window-layout.json");
+    private static readonly JsonSerializerOptions LayoutJson = new() { RespectRequiredConstructorParameters = true };
+
+    internal WindowLayout? ReadWindowLayout()
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<WindowLayout>(File.ReadAllText(WindowLayoutPath), LayoutJson);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal void RememberWindowLayout(WindowLayout layout) =>
+        WritePreference(WindowLayoutPath, JsonSerializer.Serialize(layout, LayoutJson));
 
     internal Task<HostInfo> ConnectAsync(CancellationToken token)
     {
@@ -29,34 +47,39 @@ internal sealed class DesktopSession(HostProfile profile)
     }
 
     internal void RememberSelection(Guid id)
+        => WritePreference(SelectionPath, id.ToString("D"));
+
+    private string RepositoryPath(Guid workspaceId) => Path.Combine(profile.DataRoot, $"desktop-repository-{workspaceId:N}.txt");
+
+    internal string? ReadRepository(Guid workspaceId)
+    {
+        try
+        {
+            return File.ReadAllText(RepositoryPath(workspaceId));
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    internal void RememberRepository(Guid workspaceId, string key) =>
+        WritePreference(RepositoryPath(workspaceId), key);
+
+    private string GroupPath(Guid workspaceId) => Path.Combine(profile.DataRoot, $"desktop-workspace-group-{workspaceId:N}.txt");
+
+    internal string ReadWorkspaceGroup(Guid workspaceId) =>
+        File.Exists(GroupPath(workspaceId)) ? File.ReadAllText(GroupPath(workspaceId)) : "";
+
+    internal void RememberWorkspaceGroup(Guid workspaceId, string group) => WritePreference(GroupPath(workspaceId), group);
+
+    private void WritePreference(string path, string value)
     {
         var temporary = Path.Combine(profile.DataRoot, $"desktop-selection-{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllText(temporary, id.ToString("D"));
-            File.Move(temporary, SelectionPath, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
-    }
-
-    internal async Task<FileIntegrity?> ExportEvidenceAsync(Guid id, string destination, CancellationToken token)
-    {
-        var temporary = Path.Combine(Path.GetDirectoryName(destination)!, $"DevWorkbench-{Guid.NewGuid():N}.tmp");
-        try
-        {
-            EvidenceReadResult? result;
-            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                bufferSize: 64 * 1024, useAsync: true))
-            {
-                result = await Client.ReadEvidenceAsync(id, stream, token).ConfigureAwait(false);
-            }
-            token.ThrowIfCancellationRequested();
-            if (result?.Integrity == FileIntegrity.Verified)
-                File.Move(temporary, destination, overwrite: true);
-            return result?.Integrity;
+            File.WriteAllText(temporary, value);
+            File.Move(temporary, path, overwrite: true);
         }
         finally
         {

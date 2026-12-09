@@ -38,7 +38,7 @@ WorkspaceRecord[] recent = await client.ListRecentWorkspacesAsync(token);
 | 选目录及切换 | `OpenWorkspaceAsync(path)` 返回工作区 ID 和路径。WPF 切换当前视图并以该 ID 查询任务。 |
 | 重开 | 保存当前 `WorkspaceRecord.Id`，启动时调用 `ReopenWorkspaceAsync(id)`，或列出 `ListRecentWorkspacesAsync()` 的最近 20 项。显示 `Available`、`Missing`、`Replaced` 或 `Inaccessible`，从已保存 ID 读取历史任务。 |
 | 新任务 | 先在客户端生成 GUID 并暂存 `SubmitTaskRequest`，调用 `SubmitTaskAsync(request)`。使用 `HostInfo.TaskKinds` 判断宿主已注册的任务类型。 |
-| 刷新状态 | `GetTaskAsync(id)` 查原任务。审核分组依据 `WorkspaceId`，任务中心用 `ListTasksAsync(workspaceId, beforeSequence, limit)` 倒序取任务，下一页传上一页末条 `Sequence`。按窗口可见性轮询，终态停止对单项的轮询。 |
+| 刷新状态 | `GetTaskAsync(id)` 查原任务。审核分组依据 `WorkspaceId`。调用方可用 `ListTasksAsync(workspaceId, beforeSequence, limit)` 倒序取任务，下一页传上一页末条 `Sequence`。按窗口可见性轮询，终态停止对单项的轮询。 |
 | 取消及证据 | `CancelTaskAsync(id)` 返回当前记录。使用 `ListEvidenceAsync(taskId, afterId, limit)` 找证据，下一页传末条证据 ID。使用 `ReadEvidenceAsync(id, stream)` 校验并写入目标流。 |
 
 按 ID 查询不存在的记录时返回 `null`。工作区身份基于 Windows 文件系统的卷、目录文件 ID 和创建时间，支持目录 junction 等路径别名。将已登记目录移动后，显式打开新路径会沿用其 ID。原路径出现另一真实目录时，旧 ID 会显示 `Replaced`。检查工作区可用性时需能列举目录。Windows 有时允许通过父目录读取文件属性，即使目标目录拒绝列举。此时既有工作区返回 `Inaccessible` 并保留其 ID。
@@ -63,4 +63,4 @@ WorkspaceRecord[] recent = await client.ListRecentWorkspacesAsync(token);
 
 ## 注册真实处理器
 
-后续产品入口在宿主组合处向 `HostApplication.RunAsync(args, handlers)` 注册 `IWorkTaskHandler`。种类名来自 handler 的 `Kind`。处理器接收已确认的工作区和已校验的可选快照流。异步调用 `WorkTaskContext.PublishEvidenceAsync`，await 入库后再结束任务。 `ReportProgress` 持久化 0–100 的单调进度和可选消息。宿主管理快照流的生命周期。处理器应将取消令牌传给耗时操作，并在实际停止后传播取消。正常返回记录为 `Succeeded`，确认取消记录为 `Cancelled`，其余异常记录为 `Failed`。预期需展示在任务中心的错误应使用用户可读的信息。
+后续产品入口在宿主组合处向 `HostApplication.RunAsync(args, handlers)` 注册 `IWorkTaskHandler`。种类名来自 handler 的 `Kind`。处理器接收已确认的工作区和已校验的可选快照流。异步调用 `WorkTaskContext.PublishEvidenceAsync`，await 入库后再结束任务。 `ReportProgress` 持久化 0–100 的单调进度和可选消息。宿主管理快照流的生命周期。处理器应将取消令牌传给耗时操作，并在实际停止后传播取消。正常返回记录为 `Succeeded`，确认取消记录为 `Cancelled`，其余异常记录为 `Failed`。向用户展示的错误应使用可读的信息。

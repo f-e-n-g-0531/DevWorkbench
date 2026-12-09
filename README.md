@@ -1,12 +1,16 @@
 # DevWorkbench
 
-DevWorkbench（工程台）是一个面向 Windows 的开源工程工作台。项目计划提供一个桌面应用和一个安装包，让五项工程能力共用工作区和任务中心。
+DevWorkbench（工程台）是一个面向 Windows 的开源工程工作台，让版本变更和后续工程模块共用工作区。
+
+## 下载
+
+从 GitHub Releases 下载 Windows x64 ZIP，完整解压后运行 `DevWorkbench.Desktop.exe`。需要 .NET 10 Desktop Runtime x64。版本变更页通过 PATH 使用 Git 或 Subversion。 [GitHub Releases](https://github.com/f-e-n-g-0531/DevWorkbench/releases) · [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 ## 功能范围
 
 | 功能 | 用途 |
 | --- | --- |
-| 版本变更 | 浏览 Git 与 SVN 仓库，查看工作区改动、版本差异和历史。 |
+| 版本变更 | 浏览 Git 与 SVN 仓库的历史和差异，暂存并提交文件。 |
 | 代码审查 | 从选定变更发起审查，查看发现、证据和覆盖情况。 |
 | 发布报告 | 汇总一个或多个仓库的版本差异，输出接口影响和 QA 测试范围。 |
 | 调试与性能 | 连接 Visual Studio 调试目标，按现场证据逐步排查，使用 ETW 采集和分析性能数据。 |
@@ -18,7 +22,7 @@ DevWorkbench（工程台）是一个面向 Windows 的开源工程工作台。�
 - 使用独立的本地任务宿主处理进度、取消和恢复。SQLite 保存任务状态和证据索引，大型差异、回放产物和日志按文件存放。
 - 审查和报告共用版本变更生成的同一份证据快照。调试、ETW 采集和 RenderDoc 回放通过隔离的工具进程执行。
 
-当前已提供 WPF 桌面工作区、共享任务中心、独立任务宿主和 Git/SVN 差异快照契约。五项业务功能待实现。从联合发布目录启动 `DevWorkbench.Desktop.exe`，桌面会连接或启动随附的独立任务宿主。联合发布和 Windows 冒烟见[桌面交付文档](docs/desktop.md)。下游接入见[任务宿主接入文档](docs/task-host.md)。
+左上「工程台」菜单管理工作区和宿主连接，顶部标签切换五个业务模块。代码审查、发布报告、调试与性能及图形诊断的业务处理待接入。桌面会连接或启动随附的独立任务宿主。 [桌面交付](docs/desktop.md) · [任务宿主接入](docs/task-host.md)
 
 ## 许可证
 

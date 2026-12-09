@@ -1,0 +1,103 @@
+name: Windows CI and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install Subversion tools
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tools = 'svn.exe', 'svnadmin.exe', 'svnlook.exe'
+          if ($tools.Where({ -not (Get-Command $_ -ErrorAction SilentlyContinue) }).Count) {
+            choco install svn --yes --no-progress
+            $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          }
+          Get-Command $tools | ForEach-Object { Split-Path -Parent $_.Source } |
+            Sort-Object -Unique | Add-Content -LiteralPath $env:GITHUB_PATH
+      - name: Verify release version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = dotnet msbuild src/DevWorkbench.Desktop/DevWorkbench.Desktop.csproj -nologo -getProperty:Version
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Release tag '$env:GITHUB_REF_NAME' does not match application version '$version'."
+          }
+      - name: Restore and build
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore DevWorkbench.slnx
+          dotnet build DevWorkbench.slnx -c Release --no-restore
+      - name: Publish Windows x64
+        shell: pwsh
+        run: ./scripts/Publish-Windows.ps1 -OutputDirectory artifacts/publish/win-x64
+      - name: Run host acceptance tests
+        shell: pwsh
+        run: |
+          & ./tests/DevWorkbench.Acceptance/bin/Release/net10.0-windows/DevWorkbench.Acceptance.exe `
+            artifacts/publish/win-x64/host/DevWorkbench.TaskHost.exe `
+            tests/DevWorkbench.TestHost/bin/Release/net10.0-windows/DevWorkbench.TestHost.exe `
+            artifacts/acceptance
+      - name: Run desktop smoke tests
+        shell: pwsh
+        run: |
+          & ./tests/DevWorkbench.DesktopSmoke/bin/Release/net10.0-windows/DevWorkbench.DesktopSmoke.exe `
+            artifacts/publish/win-x64 artifacts/desktop-smoke
+      - name: Archive tested release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $bundle = "DevWorkbench-$env:GITHUB_REF_NAME-win-x64.zip"
+          New-Item -ItemType Directory -Path artifacts/release | Out-Null
+          Compress-Archive -Path artifacts/publish/win-x64/* -DestinationPath "artifacts/release/$bundle"
+          $hash = (Get-FileHash -LiteralPath "artifacts/release/$bundle" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $bundle" | Set-Content -LiteralPath artifacts/release/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: windows-release
+          path: artifacts/release/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release
+      - name: Verify and publish
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum --strict --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" \
+            "DevWorkbench-$GITHUB_REF_NAME-win-x64.zip" SHA256SUMS.txt \
+            --verify-tag --title "DevWorkbench $GITHUB_REF_NAME" --notes-from-tag
