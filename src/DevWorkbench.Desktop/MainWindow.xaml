@@ -4,7 +4,7 @@
         xmlns:local="clr-namespace:DevWorkbench.Desktop"
         Title="DevWorkbench" Width="1200" Height="810" MinWidth="920" MinHeight="640"
         Background="#212121" Foreground="#F0F0F0" FontFamily="Segoe UI" FontSize="12"
-        WindowStartupLocation="CenterScreen" Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed">
+        WindowStartupLocation="Manual" Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed">
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>

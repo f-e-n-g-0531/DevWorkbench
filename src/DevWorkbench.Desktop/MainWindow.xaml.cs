@@ -28,17 +28,16 @@ public partial class MainWindow : Window
     {
         _session = session;
         InitializeComponent();
-        if (session.ReadWindowLayout() is { IsValid: true } layout)
-        {
-            var bounds = layout.FitToDisplay(MinWidth, MinHeight);
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = bounds.X;
-            Top = bounds.Y;
-            Width = bounds.Width;
-            Height = bounds.Height;
-            if (layout.Maximized)
-                WindowState = WindowState.Maximized;
-        }
+        var layout = session.ReadWindowLayout();
+        var bounds = layout is { IsValid: true }
+            ? layout.FitToDisplay(MinWidth, MinHeight)
+            : WindowLayout.CenterOnPrimaryDisplay(Width, Height, MinWidth, MinHeight);
+        Left = bounds.X;
+        Top = bounds.Y;
+        Width = bounds.Width;
+        Height = bounds.Height;
+        if (layout is { IsValid: true, Maximized: true })
+            WindowState = WindowState.Maximized;
         Vcs.Attach(session);
         UpdateControls();
         _poll.Tick += Poll;

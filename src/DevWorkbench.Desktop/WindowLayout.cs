@@ -8,6 +8,15 @@ internal sealed record WindowLayout(double Left, double Top, double Width, doubl
     internal bool IsValid => double.IsFinite(Left) && double.IsFinite(Top) && double.IsFinite(Width) && double.IsFinite(Height)
         && Width > 0 && Height > 0;
 
+    internal static Rect CenterOnPrimaryDisplay(double width, double height, double minimumWidth, double minimumHeight)
+    {
+        var workArea = SystemParameters.WorkArea;
+        width = Math.Max(minimumWidth, Math.Min(width, workArea.Width));
+        height = Math.Max(minimumHeight, Math.Min(height, workArea.Height));
+        return new Rect(workArea.Left + Math.Max(0, (workArea.Width - width) / 2),
+            workArea.Top + Math.Max(0, (workArea.Height - height) / 2), width, height);
+    }
+
     internal Rect FitToDisplay(double minimumWidth, double minimumHeight)
     {
         var bounds = new Rect(Left, Top, Math.Max(minimumWidth, Width), Math.Max(minimumHeight, Height));
