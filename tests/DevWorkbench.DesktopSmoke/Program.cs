@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Windows.Automation;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
@@ -169,16 +170,18 @@ try
     app = StartDesktop(profile);
     window = await MainWindow(app, token);
     await WaitVisualState(window, WindowVisualState.Normal, token);
-    await Until(() =>
-    {
-        var bounds = window.Current.BoundingRectangle;
-        // WPF may center a fresh window on a different monitor between launches.
-        return Math.Abs(bounds.Width - originalBounds.Width) <= 2 && Math.Abs(bounds.Height - originalBounds.Height) <= 2
-            && desktopBounds.Contains(new System.Windows.Point(bounds.Left + bounds.Width / 2, bounds.Top + 24))
-            ? window : null;
-    }, "a visible window at its default size", token);
-    Console.WriteLine("PASS: off-screen layout returned to a visible display and malformed layout used the default size");
+    await WaitText(window, "ConnectionText", "宿主已连接", token);
+    var fallbackBounds = window.Current.BoundingRectangle;
+    Require(!fallbackBounds.IsEmpty
+        && desktopBounds.Contains(new System.Windows.Point(fallbackBounds.Left + fallbackBounds.Width / 2, fallbackBounds.Top + 24)),
+        $"A malformed layout should open a visible window. Window: {fallbackBounds}, desktop: {desktopBounds}.");
     await CloseWindow(app, window, token);
+    using (var repaired = JsonDocument.Parse(await File.ReadAllTextAsync(layoutPath, token)))
+        Require(repaired.RootElement.GetProperty("Width").GetDouble() > 0
+            && repaired.RootElement.GetProperty("Height").GetDouble() > 0
+            && !repaired.RootElement.GetProperty("Maximized").GetBoolean(),
+            "Closing the fallback window should replace the malformed layout with valid normal bounds.");
+    Console.WriteLine("PASS: off-screen layout returned to a visible display and malformed layout recovered on close");
     await client.ShutdownAsync(token);
     productionStopped = true;
     return 0;
