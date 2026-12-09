@@ -26,12 +26,15 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $tools = 'svn.exe', 'svnadmin.exe', 'svnlook.exe'
-          if ($tools.Where({ -not (Get-Command $_ -ErrorAction SilentlyContinue) }).Count) {
-            choco install svn --yes --no-progress
-            $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          choco install sliksvn --version=1.14.5 --yes --no-progress
+          $bin = Join-Path $env:ProgramFiles 'SlikSvn/bin'
+          foreach ($tool in $tools) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bin $tool))) {
+              throw "Missing Subversion tool '$tool' in '$bin'."
+            }
           }
-          Get-Command $tools | ForEach-Object { Split-Path -Parent $_.Source } |
-            Sort-Object -Unique | Add-Content -LiteralPath $env:GITHUB_PATH
+          & (Join-Path $bin 'svn.exe') --version --quiet
+          $bin | Add-Content -LiteralPath $env:GITHUB_PATH
       - name: Verify release version
         if: github.ref_type == 'tag'
         shell: pwsh
