@@ -157,8 +157,16 @@ try
     await File.WriteAllTextAsync(layoutPath, "{", token);
     app = StartDesktop(profile);
     window = await MainWindow(app, token);
-    await WaitWindowBounds(window, originalBounds, token);
-    Console.WriteLine("PASS: off-screen layout returned to a visible display and malformed layout used the default position");
+    await WaitVisualState(window, WindowVisualState.Normal, token);
+    await Until(() =>
+    {
+        var bounds = window.Current.BoundingRectangle;
+        // WPF may center a fresh window on a different monitor between launches.
+        return Math.Abs(bounds.Width - originalBounds.Width) <= 2 && Math.Abs(bounds.Height - originalBounds.Height) <= 2
+            && desktopBounds.Contains(new System.Windows.Point(bounds.Left + bounds.Width / 2, bounds.Top + 24))
+            ? window : null;
+    }, "a visible window at its default size", token);
+    Console.WriteLine("PASS: off-screen layout returned to a visible display and malformed layout used the default size");
     await CloseWindow(app, window, token);
     await client.ShutdownAsync(token);
     productionStopped = true;
