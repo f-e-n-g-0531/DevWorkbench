@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using System.Windows.Automation;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
@@ -27,14 +29,21 @@ var firstPath = Directory.CreateDirectory(Path.Combine(root, "first workspace"))
 var secondPath = Directory.CreateDirectory(Path.Combine(root, "second workspace")).FullName;
 var profile = new HostProfile(Path.Combine(root, "profile"));
 var client = new TaskHostClient(profile);
+const string unicodeSvnPath = "改动 @svn.txt";
+Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+var svnPathEncoding = Encoding.GetEncoding((int)GetACP());
+// Windows Subversion builds can pass paths through the system ANSI code page.
+var svnPath = svnPathEncoding.GetString(svnPathEncoding.GetBytes(unicodeSvnPath)) == unicodeSvnPath
+    ? unicodeSvnPath : "changes @svn.txt";
 Console.WriteLine($"Smoke data: {root}; session {Process.GetCurrentProcess().SessionId}; interactive {Environment.UserInteractive}");
+Console.WriteLine($"SVN fixture path: {svnPath}; Windows ANSI code page {svnPathEncoding.CodePage}");
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
 var token = deadline.Token;
 Process? app = null;
 var productionStopped = false;
 try
 {
-    await CreateVcsFixture(firstPath, root, token);
+    await CreateVcsFixture(firstPath, root, svnPath, token);
     app = StartDesktop(profile);
     var window = await MainWindow(app, token);
     await WaitText(window, "ConnectionText", "宿主已连接", token);
@@ -45,7 +54,7 @@ try
 
     await PickDirectory(app, window, firstPath, token);
     var firstId = await WorkspaceId(window, firstPath, token);
-    await CheckVcs(app, window, firstPath, root, token);
+    await CheckVcs(app, window, firstPath, root, svnPath, token);
     await CheckNavigation(window, firstId, token);
     await PickDirectory(app, window, secondPath, token);
     var secondId = await WorkspaceId(window, secondPath, token);
@@ -196,6 +205,9 @@ finally
 
 Process StartDesktop(HostProfile target) => StartForProfile(desktop, target);
 
+[DllImport("kernel32.dll")]
+static extern uint GetACP();
+
 static Process StartForProfile(string executable, HostProfile target)
 {
     var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
@@ -233,7 +245,7 @@ static async Task SelectTab(AutomationElement window, string name, CancellationT
     ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
 }
 
-static async Task CreateVcsFixture(string workspace, string root, CancellationToken token)
+static async Task CreateVcsFixture(string workspace, string root, string svnPath, CancellationToken token)
 {
     await RunTool("git", workspace, token, "init", "--initial-branch=smoke");
     await RunTool("git", workspace, token, "config", "user.name", "Desktop Smoke");
@@ -268,7 +280,7 @@ static async Task CreateVcsFixture(string workspace, string root, CancellationTo
     await RunTool("svnadmin", root, token, "create", server);
     var working = Path.Combine(workspace, "svn-working");
     await RunTool("svn", root, token, "checkout", new Uri(server).AbsoluteUri, working);
-    var svnFile = Path.Combine(working, "改动 @svn.txt");
+    var svnFile = Path.Combine(working, svnPath);
     await File.WriteAllTextAsync(svnFile, "svn-baseline\n", token);
     await RunTool("svn", working, token, "add", $"{Path.GetFileName(svnFile)}@");
     await RunTool("svn", working, token, "commit", "-m", "SVN initial");
@@ -295,7 +307,8 @@ static async Task<string> RunTool(string executable, string directory, Cancellat
     return await output;
 }
 
-static async Task CheckVcs(Process app, AutomationElement window, string workspace, string root, CancellationToken token)
+static async Task CheckVcs(Process app, AutomationElement window, string workspace, string root, string svnPath,
+    CancellationToken token)
 {
     await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
     await WaitText(window, "DiffTitle", "改动 @git.txt", token);
@@ -430,7 +443,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await SelectItem(await Control(window, "ChangedFiles", token), "svn-notes.txt", token);
     await Invoke(window, "StageButton", token);
     await WaitText(window, "WriteStatus", "已将所选项加入版本控制。", token);
-    await SelectItem(await Control(window, "ChangedFiles", token), "改动 @svn.txt", token);
+    await SelectItem(await Control(window, "ChangedFiles", token), svnPath, token);
     const string svnMessage = "测试 SVN 提交\n\n只提交选中的文件。";
     SetCommitMessage(await Control(window, "CommitMessage", token), "测试 SVN 提交");
     SetCommitMessage(await Control(window, "CommitDescription", token), "只提交选中的文件。");
