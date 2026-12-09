@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../DevWorkbench.Core/DevWorkbench.Core.csproj" />
+  </ItemGroup>
+</Project>
