@@ -7,20 +7,20 @@
 ```powershell
 dotnet restore DevWorkbench.slnx
 dotnet build DevWorkbench.slnx -c Release --no-restore
-dotnet publish src/DevWorkbench.TaskHost -c Release -r win-x64 --self-contained false -o artifacts/host
+./scripts/Publish-Windows.ps1 -OutputDirectory artifacts/publish/win-x64
 dotnet run --project tests/DevWorkbench.Acceptance -c Release --no-build -- `
-  artifacts/host/DevWorkbench.TaskHost.exe `
+  artifacts/publish/win-x64/host/DevWorkbench.TaskHost.exe `
   tests/DevWorkbench.TestHost/bin/Release/net10.0-windows/DevWorkbench.TestHost.exe `
   artifacts/acceptance
 ```
 
 验收程序返回退出码 0 表示通过，并将每轮独立的 SQLite、正文和证据留在输出目录供复核。测试启动两个实际可执行程序并经 Windows 命名管道访问数据。生产宿主当前公布空的 `TaskKinds`。只有独立的 `DevWorkbench.TestHost.exe` 在传入显式 `--data-root` 时注册 `test.controlled`，测试工程的发布已禁用。
 
-阶段一验证环境为 Windows 11 Pro 23H2 x64（22631.3155）、.NET SDK 10.0.300、系统 .NET 10.0.11 运行时，使用 Microsoft.Data.Sqlite 10.0.11 和 SQLitePCLRaw 2.1.12。8 组验收覆盖通过客户端启动和关闭发布版宿主、并发启动和单实例、真实目录身份、任务和证据、正常及强制重启、共享快照和完整性检查。WPF 窗口到宿主的冒烟、安装包联合运行、独立 Windows 账号和远程连接拒绝的实机验证尚未执行。
+核心验收共有 8 组，覆盖通过客户端启动和关闭发布版宿主、并发启动和单实例、真实目录身份、任务和证据、正常及强制重启、共享快照和完整性检查。阶段二的环境、桌面冒烟和验收范围见[桌面交付文档](desktop.md)。
 
 ## WPF 消费方式
 
-WPF 工程引用 `DevWorkbench.Client`，由它带入 `DevWorkbench.Core`。安装布局可把发布的宿主目录放在桌面程序旁的 `host` 子目录，保留原生 SQLite 和许可证文件。框架依赖式的宿主使用 Windows .NET 10 运行时。桌面程序以安装目录拼接宿主绝对路径，调用客户端，示例中的 `token` 来自界面操作。
+WPF 工程引用 `DevWorkbench.Client`，由它带入 `DevWorkbench.Core`。联合发布将宿主和原生 SQLite 放在桌面旁的 `host` 子目录。桌面程序以安装目录拼接宿主绝对路径并调用客户端。Windows 桌面端需要 .NET 10 Desktop Runtime。示例中的 `token` 来自界面操作。
 
 ```csharp
 using DevWorkbench.Client;
@@ -41,7 +41,7 @@ WorkspaceRecord[] recent = await client.ListRecentWorkspacesAsync(token);
 | 刷新状态 | `GetTaskAsync(id)` 查原任务。审核分组依据 `WorkspaceId`，任务中心用 `ListTasksAsync(workspaceId, beforeSequence, limit)` 倒序取任务，下一页传上一页末条 `Sequence`。按窗口可见性轮询，终态停止对单项的轮询。 |
 | 取消及证据 | `CancelTaskAsync(id)` 返回当前记录。使用 `ListEvidenceAsync(taskId, afterId, limit)` 找证据，下一页传末条证据 ID。使用 `ReadEvidenceAsync(id, stream)` 校验并写入目标流。 |
 
-按 ID 查询不存在的记录时返回 `null`。工作区身份基于 Windows 文件系统的卷、目录文件 ID 和创建时间，支持目录 junction 等路径别名。将已登记目录移动后，显式打开新路径会沿用其 ID。原路径出现另一真实目录时，旧 ID 会显示 `Replaced`。
+按 ID 查询不存在的记录时返回 `null`。工作区身份基于 Windows 文件系统的卷、目录文件 ID 和创建时间，支持目录 junction 等路径别名。将已登记目录移动后，显式打开新路径会沿用其 ID。原路径出现另一真实目录时，旧 ID 会显示 `Replaced`。检查工作区可用性时需能列举目录。Windows 有时允许通过父目录读取文件属性，即使目标目录拒绝列举。此时既有工作区返回 `Inaccessible` 并保留其 ID。
 
 宿主默认写入当前用户的 `%LOCALAPPDATA%\DevWorkbench`，也可通过 `HostProfile(dataRoot)` 或宿主 `--data-root` 指向同用户专用的稳定本地目录。存储目录包含 `workbench.sqlite3`、SQLite WAL 相关文件、进程独占的 `.host.lock` 及 `files`。文件名是内部 ID。客户端按快照或证据 ID 读取，任务和工作区通过客户端修改。命名管道拒绝远程连接，ACL 授权当前 Windows 用户 SID，客户端发送请求前检查管道所有者。重复启动同一目录的宿主会退出并返回码 2。
 

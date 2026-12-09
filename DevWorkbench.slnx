@@ -2,10 +2,12 @@
   <Folder Name="/src/">
     <Project Path="src/DevWorkbench.Client/DevWorkbench.Client.csproj" />
     <Project Path="src/DevWorkbench.Core/DevWorkbench.Core.csproj" />
+    <Project Path="src/DevWorkbench.Desktop/DevWorkbench.Desktop.csproj" />
     <Project Path="src/DevWorkbench.TaskHost/DevWorkbench.TaskHost.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DevWorkbench.Acceptance/DevWorkbench.Acceptance.csproj" />
+    <Project Path="tests/DevWorkbench.DesktopSmoke/DevWorkbench.DesktopSmoke.csproj" />
     <Project Path="tests/DevWorkbench.TestHost/DevWorkbench.TestHost.csproj" />
   </Folder>
 </Solution>

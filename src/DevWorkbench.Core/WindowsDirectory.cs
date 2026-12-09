@@ -9,7 +9,7 @@ namespace DevWorkbench.Core;
 
 internal sealed record WindowsDirectory(string Path, string Identity)
 {
-    internal static WindowsDirectory Read(string path)
+    internal static WindowsDirectory Read(string path, bool requireListing = false)
     {
         if (!System.IO.Path.IsPathFullyQualified(path))
             throw new ArgumentException("A fully qualified Windows directory path is required.");
@@ -21,10 +21,12 @@ internal sealed record WindowsDirectory(string Path, string Identity)
             fullPath = fullPath.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + fullPath[2..] : @"\\?\" + fullPath;
 
         const uint readAttributes = 0x80;
+        const uint listDirectory = 1;
         const uint shareReadWriteDelete = 7;
         const uint openExisting = 3;
         const uint backupSemantics = 0x02000000; // Open a directory handle.
-        using var handle = CreateFileW(fullPath, readAttributes, shareReadWriteDelete, IntPtr.Zero,
+        var access = requireListing ? readAttributes | listDirectory : readAttributes;
+        using var handle = CreateFileW(fullPath, access, shareReadWriteDelete, IntPtr.Zero,
             openExisting, backupSemantics, IntPtr.Zero);
         if (handle.IsInvalid)
             throw DirectoryError(path);

@@ -10,7 +10,7 @@ internal sealed class WorkspaceService(StateStore store)
             throw new ArgumentException("A workspace directory path of up to 4096 characters is required.");
         try
         {
-            var directory = WindowsDirectory.Read(path);
+            var directory = WindowsDirectory.Read(path, requireListing: true);
             if (directory.Path.Length > 4096)
                 throw new ArgumentException("The resolved workspace path exceeds 4096 characters.");
             return store.OpenWorkspace(directory).ToRecord(WorkspaceAvailability.Available);
@@ -48,7 +48,7 @@ internal sealed class WorkspaceService(StateStore store)
         directory = null;
         try
         {
-            directory = WindowsDirectory.Read(workspace.Path);
+            directory = WindowsDirectory.Read(workspace.Path, requireListing: true);
             return directory.Identity == workspace.Identity
                 ? WorkspaceAvailability.Available
                 : WorkspaceAvailability.Replaced;
