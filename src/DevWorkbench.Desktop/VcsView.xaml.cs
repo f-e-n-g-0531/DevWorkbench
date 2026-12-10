@@ -42,6 +42,7 @@ public partial class VcsView : UserControl
     {
         InitializeComponent();
         SetUpContextMenus();
+        SetUpDiffTextSelection();
     }
 
     internal void Attach(DesktopSession session)

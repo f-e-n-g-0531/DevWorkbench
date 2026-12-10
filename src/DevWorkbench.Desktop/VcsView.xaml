@@ -648,16 +648,6 @@
                                 <Border DockPanel.Dock="Top" Padding="10,6" Background="{DynamicResource WorkbenchSidebar}"
                                         BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
                                     <DockPanel>
-                                        <ToggleButton x:Name="FocusDiffButton" DockPanel.Dock="Right" Margin="6,0,0,0"
-                                                      Padding="8,3" Content="{local:Text '专注对比'}" Visibility="Collapsed"
-                                                      Checked="ChangeDiffFocus" Unchecked="ChangeDiffFocus" />
-                                        <ComboBox x:Name="DiffLayout" DockPanel.Dock="Right" Width="102" Margin="6,0,0,0"
-                                                  Style="{StaticResource CompactComboBox}" SelectedIndex="0" Visibility="Collapsed"
-                                                  SelectionChanged="SelectDiffLayout" AutomationProperties.Name="{local:Text '差异视图'}">
-                                            <ComboBoxItem Content="{local:Text '单栏差异'}" Tag="Unified" />
-                                            <ComboBoxItem x:Name="SplitDiffLayout" Content="{local:Text '左右对照'}" Tag="Split" />
-                                            <ComboBoxItem x:Name="RawDiffLayout" Content="{local:Text '原始补丁'}" Tag="Raw" />
-                                        </ComboBox>
                                         <Button x:Name="ApplyHunkButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="{local:Text '暂存此块'}" Click="ApplyHunk" Visibility="Collapsed" />
                                         <Button x:Name="ApplyLinesButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
@@ -675,49 +665,58 @@
                                 </Border>
                                 <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1"
                                         Padding="10,5">
-                                <DockPanel>
-                                    <StackPanel x:Name="DiffTools" DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0" Visibility="Collapsed">
-                                        <ToggleButton x:Name="IgnoreWhitespaceButton" Content="␣" Style="{StaticResource DiffToolToggle}"
-                                                      ToolTip="{local:Text '忽略空白差异'}" Click="ReloadDiffOptions" />
-                                        <ToggleButton x:Name="WhitespaceCharactersButton" Content="¶" Style="{StaticResource DiffToolToggle}"
-                                                      ToolTip="{local:Text '显示空白字符'}" Click="ChangeDiffWrapping" />
-                                        <ToggleButton x:Name="WrapDiffButton" Content="↵" Style="{StaticResource DiffToolToggle}"
-                                                      ToolTip="{local:Text '自动换行'}" Click="ChangeDiffWrapping" />
-                                        <Button x:Name="LessContextButton" Content="−" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
-                                        <Button x:Name="MoreContextButton" Content="+" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
-                                        <ToggleButton x:Name="FullContextButton" Content="↕" Style="{StaticResource DiffToolToggle}"
-                                                      ToolTip="{local:Text '显示完整上下文'}" Click="ReloadDiffOptions" />
-                                        <ToggleButton x:Name="SplitViewButton" Content="◫" Style="{StaticResource DiffToolToggle}"
-                                                      ToolTip="{local:Text '切换左右对照'}" Click="ToggleDiffColumns" />
-                                    </StackPanel>
-                                    <ComboBox x:Name="EncodingChoice" DockPanel.Dock="Right" Width="102" Margin="6,0,0,0"
-                                              SelectedIndex="0" IsEnabled="False" Style="{StaticResource CompactComboBox}"
-                                              ToolTip="{local:Text '差异文本编码'}" AutomationProperties.Name="{local:Text '差异文本编码'}"
-                                              SelectionChanged="ChangePatchEncoding">
-                                        <ComboBoxItem Content="{local:Text '自动识别'}" />
-                                        <ComboBoxItem Content="UTF-8 / BOM" />
-                                        <ComboBoxItem Content="GBK" />
-                                    </ComboBox>
-                                    <StackPanel x:Name="HunkNavigation" DockPanel.Dock="Right" Orientation="Horizontal"
-                                                Visibility="Collapsed">
-                                        <Button x:Name="PreviousHunk" Content="{local:Text '上一处'}" Click="JumpDiffHunk"
-                                                MinHeight="23" Padding="5,1" Margin="3,0" />
-                                        <TextBlock x:Name="HunkPosition" VerticalAlignment="Center" Margin="3,0" />
-                                        <Button x:Name="NextHunk" Content="{local:Text '下一处'}" Click="JumpDiffHunk"
-                                                MinHeight="23" Padding="5,1" Margin="3,0,0,0" />
-                                    </StackPanel>
-                                    <TextBlock x:Name="DiffStatus" Foreground="{DynamicResource WorkbenchMuted}" TextWrapping="Wrap" VerticalAlignment="Center"
-                                               AutomationProperties.LiveSetting="Polite" />
-                                </DockPanel>
+                                    <DockPanel>
+                                        <TextBlock x:Name="DiffStatus" DockPanel.Dock="Left" MaxWidth="84" Margin="0,0,8,0"
+                                                   Foreground="{DynamicResource WorkbenchMuted}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                                   AutomationProperties.LiveSetting="Polite" />
+                                        <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <StackPanel x:Name="HunkNavigation" Orientation="Horizontal" Margin="0,2,6,2"
+                                                        Visibility="Collapsed">
+                                                <Button x:Name="PreviousHunk" Content="{local:Text '上一处'}" Click="JumpDiffHunk"
+                                                        MinHeight="23" Padding="5,1" Margin="3,0" />
+                                                <TextBlock x:Name="HunkPosition" VerticalAlignment="Center" Margin="3,0" />
+                                                <Button x:Name="NextHunk" Content="{local:Text '下一处'}" Click="JumpDiffHunk"
+                                                        MinHeight="23" Padding="5,1" Margin="3,0,0,0" />
+                                            </StackPanel>
+                                            <ComboBox x:Name="EncodingChoice" Width="102" Margin="0,2,6,2"
+                                                      SelectedIndex="0" IsEnabled="False" Style="{StaticResource CompactComboBox}"
+                                                      ToolTip="{local:Text '差异文本编码'}" AutomationProperties.Name="{local:Text '差异文本编码'}"
+                                                      SelectionChanged="ChangePatchEncoding">
+                                                <ComboBoxItem Content="{local:Text '自动识别'}" />
+                                                <ComboBoxItem Content="UTF-8 / BOM" />
+                                                <ComboBoxItem Content="GBK" />
+                                            </ComboBox>
+                                            <ComboBox x:Name="DiffLayout" Width="102" Margin="0,2,6,2"
+                                                      Style="{StaticResource CompactComboBox}" SelectedIndex="0" Visibility="Collapsed"
+                                                      SelectionChanged="SelectDiffLayout" AutomationProperties.Name="{local:Text '差异视图'}">
+                                                <ComboBoxItem Content="{local:Text '单栏差异'}" Tag="Unified" />
+                                                <ComboBoxItem x:Name="SplitDiffLayout" Content="{local:Text '左右对照'}" Tag="Split" />
+                                                <ComboBoxItem x:Name="RawDiffLayout" Content="{local:Text '原始补丁'}" Tag="Raw" />
+                                            </ComboBox>
+                                            <StackPanel x:Name="DiffTools" Orientation="Horizontal" Margin="0,2,0,2" Visibility="Collapsed">
+                                                <ToggleButton x:Name="IgnoreWhitespaceButton" Content="␣" Style="{StaticResource DiffToolToggle}"
+                                                              ToolTip="{local:Text '忽略空白差异'}" Click="ReloadDiffOptions" />
+                                                <ToggleButton x:Name="WhitespaceCharactersButton" Content="¶" Style="{StaticResource DiffToolToggle}"
+                                                              ToolTip="{local:Text '显示空白字符'}" Click="ChangeDiffWrapping" />
+                                                <ToggleButton x:Name="WrapDiffButton" Content="↵" Style="{StaticResource DiffToolToggle}"
+                                                              ToolTip="{local:Text '自动换行'}" Click="ChangeDiffWrapping" />
+                                                <Button x:Name="LessContextButton" Content="−" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
+                                                <Button x:Name="MoreContextButton" Content="+" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
+                                                <ToggleButton x:Name="FullContextButton" Content="↕" Style="{StaticResource DiffToolToggle}"
+                                                              ToolTip="{local:Text '显示完整上下文'}" Click="ReloadDiffOptions" />
+                                            </StackPanel>
+                                            <ToggleButton x:Name="FocusDiffButton" Margin="6,2,0,2" Padding="8,3"
+                                                          Content="{local:Text '专注对比'}" Visibility="Collapsed"
+                                                          Checked="ChangeDiffFocus" Unchecked="ChangeDiffFocus" />
+                                        </WrapPanel>
+                                    </DockPanel>
                                 </Border>
                                 <Grid>
                                     <DataGrid x:Name="SideBySide" AutoGenerateColumns="False" IsReadOnly="True"
                                               EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                               SelectionMode="Extended" RowHeight="23" SelectionChanged="SelectDiffLine"
-                                              PreviewKeyDown="CopyDiffSelection" ClipboardCopyMode="None" MinRowHeight="23"
-                                              PreviewMouseLeftButtonDown="BeginDiffTextSelection" PreviewMouseMove="DragDiffTextSelection"
-                                              PreviewMouseLeftButtonUp="EndDiffTextSelection" LostMouseCapture="LoseDiffTextCapture"
+                                              ClipboardCopyMode="None" MinRowHeight="23"
                                               CanUserAddRows="False" CanUserReorderColumns="False" CanUserSortColumns="False"
                                               HeadersVisibility="None" GridLinesVisibility="Vertical" VerticalGridLinesBrush="{DynamicResource WorkbenchLine}"
                                               Background="{DynamicResource WorkbenchEditor}" BorderThickness="0" Visibility="Collapsed"

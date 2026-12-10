@@ -33,9 +33,6 @@ public partial class VcsView
         ReloadDiffOptions(sender, e);
     }
 
-    private void ToggleDiffColumns(object sender, RoutedEventArgs e) =>
-        SetDiffLayout(SplitViewButton.IsChecked == true ? "Split" : "Unified");
-
     private void ChangeDiffWrapping(object sender, RoutedEventArgs e)
     {
         UpdateDiffTextDisplay();
@@ -61,8 +58,6 @@ public partial class VcsView
         LessContextButton.IsEnabled = adjustContext && _diffContext > 0;
         MoreContextButton.IsEnabled = adjustContext && _diffContext < 100;
         WhitespaceCharactersButton.IsEnabled = SideBySide.Visibility == Visibility.Visible;
-        SplitViewButton.IsEnabled = _hasDiff && _pairedDiff.Length > 0;
-        SplitViewButton.IsChecked = ReferenceEquals(DiffLayout.SelectedItem, SplitDiffLayout);
         var context = UiText.Format("上下文行数：{0}", _diffContext);
         LessContextButton.ToolTip = UiText.Get("减少上下文") + " · " + context;
         MoreContextButton.ToolTip = UiText.Get("增加上下文") + " · " + context;

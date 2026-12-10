@@ -20,15 +20,41 @@ public partial class VcsView
     private readonly HashSet<DiffCodeTextBox> _highlightedCode = [];
     private DispatcherTimer? _diffDragScroll;
 
+    private void SetUpDiffTextSelection()
+    {
+        SideBySide.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(BeginDiffTextSelection), handledEventsToo: true);
+        SideBySide.AddHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler(DragDiffTextSelection), handledEventsToo: true);
+        SideBySide.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(EndDiffTextSelection), handledEventsToo: true);
+        SideBySide.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(CopyDiffSelection), handledEventsToo: true);
+        SideBySide.LostMouseCapture += LoseDiffTextCapture;
+    }
+
     private void BeginDiffTextSelection(object sender, MouseButtonEventArgs e)
     {
+        if (e.ChangedButton != MouseButton.Left)
+            return;
         ResetDiffTextSelection();
         if (e.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None
-            || FindDiffTextBox(e.OriginalSource as DependencyObject) is not DiffCodeTextBox { Tag: string side, DataContext: DiffLine } box)
+            || FindDiffTextBox(e.OriginalSource as DependencyObject) is not DiffCodeTextBox box)
             return;
         var index = DiffRowIndex(box);
-        if (index >= 0)
-            _dragAnchor = (side, new(index, TextOffset(box, e.GetPosition(box))));
+        if (index < 0 || box is not { Tag: string side, DataContext: DiffLine line }
+            || !SideBySide.CaptureMouse())
+            return;
+
+        // Capture on the initial press before the cell's own mouse handler starts a selection.
+        e.Handled = true;
+        BeginDiffTextDrag(box, side, line, index, e.GetPosition(box));
+    }
+
+    private void BeginDiffTextDrag(DiffCodeTextBox box, string side, DiffLine line, int index, Point position)
+    {
+        box.Focus();
+        SideBySide.SelectedItem = line;
+        var point = new DiffTextPoint(index, TextOffset(box, position));
+        _dragAnchor = (side, point);
+        _diffTextRange = new(side, point, point);
+        box.Select(point.Offset, 0);
     }
 
     private void DragDiffTextSelection(object sender, MouseEventArgs e)
@@ -36,7 +62,7 @@ public partial class VcsView
         if (e.LeftButton != MouseButtonState.Pressed || _dragAnchor is not { } anchor)
             return;
         var pointer = e.GetPosition(SideBySide);
-        if (_diffTextRange is not null && Mouse.Captured == SideBySide && DiffScrollDirection(pointer) != 0)
+        if (DiffScrollDirection(pointer) != 0)
         {
             _diffDragScroll ??= new DispatcherTimer(TimeSpan.FromMilliseconds(70), DispatcherPriority.Input,
                 ScrollWhileSelectingDiff, Dispatcher);
@@ -57,14 +83,12 @@ public partial class VcsView
         if (row is null)
             return false;
         var index = row.GetIndex();
-        if (index < 0 || index == anchor.Point.Row && _diffTextRange is null)
+        if (index < 0)
             return false;
         var box = DiffCodeBoxes(row).FirstOrDefault(candidate => Equals(candidate.Tag, anchor.Side));
         if (box is null)
             return false;
         var end = new DiffTextPoint(index, TextOffset(box, SideBySide.TranslatePoint(pointer, box)));
-        if (Mouse.Captured != SideBySide && !Mouse.Capture(SideBySide, CaptureMode.SubTree))
-            return false;
         if (_diffTextRange?.End == end)
             return true;
         _diffTextRange = new(anchor.Side, anchor.Point, end);
@@ -96,30 +120,31 @@ public partial class VcsView
 
     private void EndDiffTextSelection(object sender, MouseButtonEventArgs e)
     {
-        _dragAnchor = null;
-        _diffDragScroll?.Stop();
-        if (Mouse.Captured == SideBySide && _diffTextRange is not null)
-        {
-            SideBySide.ReleaseMouseCapture();
-            e.Handled = true;
-        }
+        if (e.ChangedButton != MouseButton.Left || _dragAnchor is not { } anchor)
+            return;
+        UpdateDiffDragEnd(anchor, e.GetPosition(SideBySide));
+        FinishDiffTextDrag();
+        e.Handled = true;
     }
 
     private void LoseDiffTextCapture(object sender, MouseEventArgs e)
     {
-        if (ReferenceEquals(e.OriginalSource, SideBySide) && Mouse.Captured != SideBySide)
-        {
-            _dragAnchor = null;
-            _diffDragScroll?.Stop();
-        }
+        if (ReferenceEquals(e.OriginalSource, SideBySide))
+            FinishDiffTextDrag();
+    }
+
+    private void FinishDiffTextDrag()
+    {
+        _dragAnchor = null;
+        _diffDragScroll?.Stop();
+        if (SideBySide.IsMouseCaptured)
+            SideBySide.ReleaseMouseCapture();
     }
 
     private void ResetDiffTextSelection()
     {
-        if (Mouse.Captured == SideBySide && _diffTextRange is not null)
-            SideBySide.ReleaseMouseCapture();
-        _dragAnchor = null;
-        _diffDragScroll?.Stop();
+        if (_dragAnchor is not null)
+            FinishDiffTextDrag();
         _diffTextRange = null;
         RefreshDiffTextHighlights();
     }
@@ -157,7 +182,7 @@ public partial class VcsView
 
     private string? SelectedDiffText()
     {
-        if (_diffTextRange is not { } range)
+        if (_diffTextRange is not { } range || range.Anchor == range.End)
             return null;
         var parts = new List<string>();
         for (var index = range.First.Row; index <= range.Last.Row; index++)
