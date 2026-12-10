@@ -9,6 +9,7 @@ namespace DevWorkbench.Desktop;
 
 internal sealed record VcsRepository(string Path, RepositoryKind Kind)
 {
+    internal DesktopSession? Session { get; init; }
     public string Label => $"{new DirectoryInfo(Path).Name} · {(Kind == RepositoryKind.Git ? "Git" : "SVN")}";
 }
 
@@ -42,7 +43,8 @@ internal sealed record VcsCommit(string Id, string Abbreviation, string Subject,
     public string? FirstParent => Parents?.FirstOrDefault();
 }
 
-internal sealed record VcsReference(string Name, string Label, string Group, string? Target = null, bool Current = false)
+internal sealed record VcsReference(string Name, string Label, string Group, string? Target = null, bool Current = false,
+    string Upstream = "", string UpstreamRemote = "", string WorktreePath = "")
 {
     public string Display => Current ? $"✓ {Label}" : Label;
 }
@@ -56,6 +58,8 @@ internal static partial class VcsReader
 {
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
     private static readonly Encoding NativeEncoding = CodePagesEncodingProvider.Instance.GetEncoding(0) ?? Encoding.UTF8;
+    private static readonly Encoding StrictNativeEncoding = CodePagesEncodingProvider.Instance.GetEncoding(NativeEncoding.CodePage,
+        EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback) ?? StrictUtf8;
 
     internal static VcsRepository[] Discover(string root, CancellationToken token)
     {
@@ -151,24 +155,11 @@ internal static partial class VcsReader
 
     private static string? RenameSource(char marker, string? previous) => marker is 'R' or 'C' ? previous : null;
 
-    internal static async Task<string> RepositorySummaryAsync(VcsRepository repository, CancellationToken token)
-    {
-        var working = await WorkingAsync(repository, token);
-        var status = $"{repository.Label} · {working.Context} · {working.Changes.Length} 项变更";
-        if (repository.Kind != RepositoryKind.Git)
-            return status;
-        var refs = GitReferencesAsync(repository, token);
-        var count = CheckedAsync(repository, token, "rev-list", "--count", "--branches", "--remotes", "--tags");
-        await Task.WhenAll(refs, count);
-        var references = await refs;
-        var commitCount = (await count).Trim();
-        return $"{status} · {(commitCount.Length > 0 ? commitCount : "0")} 个可达提交 · {references.Count(item => item.Name.StartsWith("refs/heads/", StringComparison.Ordinal))} 个本地分支";
-    }
-
     private static VcsChange? ReadSvnStatus(XElement entry)
     {
         if (entry.Attribute("path")?.Value is not { } path || entry.Element("wc-status") is not { } status)
             return null;
+        path = path.Replace('\\', '/');
         var marker = status.Attribute("item")?.Value;
         var property = status.Attribute("props")?.Value;
         return (marker, property, status.Attribute("tree-conflicted")?.Value) switch
@@ -252,13 +243,13 @@ internal static partial class VcsReader
     private static async Task<VcsReference[]> GitReferencesAsync(VcsRepository repository, CancellationToken token)
     {
         var output = await CheckedAsync(repository, token, "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(HEAD)%00%(symref)",
+            "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(HEAD)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(worktreepath)",
             "refs/heads", "refs/remotes", "refs/tags").ConfigureAwait(false);
         var references = new List<VcsReference> { new("", "全部提交", "") };
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var fields = line.TrimEnd('\r').Split('\0');
-            if (fields.Length != 7 || fields[6].Length > 0)
+            if (fields.Length != 10 || fields[6].Length > 0)
                 continue;
             var target = fields[2] == "commit" ? fields[1] : fields[4] == "commit" ? fields[3] : null;
             if (target is null)
@@ -270,7 +261,7 @@ internal static partial class VcsReader
                 "remotes" => "远端分支",
                 _ => "标签"
             };
-            references.Add(new(fields[0], path[2], group, target, fields[5] == "*"));
+            references.Add(new(fields[0], path[2], group, target, fields[5] == "*", fields[7], fields[8], fields[9]));
         }
         if (!references.Any(item => item.Current))
         {
@@ -327,7 +318,7 @@ internal static partial class VcsReader
                     "replaced" => "R",
                     _ => "M"
                 };
-                return new VcsChange(item.Value, status, ChangeArea.History);
+                return new VcsChange(item.Value.Replace('\\', '/'), status, ChangeArea.History);
             }).ToArray();
         }
 
@@ -348,7 +339,7 @@ internal static partial class VcsReader
         return files.ToArray();
     }
 
-    internal static async Task<string> PatchAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
+    internal static async Task<VcsPatch> PatchAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
         CancellationToken token, string? gitParent = null)
     {
         if (file.Area == ChangeArea.Untracked)
@@ -369,15 +360,15 @@ internal static partial class VcsReader
             "--src-prefix=a/", "--dst-prefix=b/", "-M"];
         string[] paths = file.OldPath is { } old ? [old, file.Path] : [file.Path];
         return commit is not null && parent is null
-            ? await CheckedAsync(repository, token, ["diff-tree", "-r", "-p", "--no-commit-id", .. options, .. sides, "--", .. paths])
-            : await CheckedAsync(repository, token, ["diff", .. options, .. sides, "--", .. paths]);
+            ? await ReadPatchAsync(repository, token, ["diff-tree", "-r", "-p", "--no-commit-id", .. options, .. sides, "--", .. paths])
+            : await ReadPatchAsync(repository, token, ["diff", .. options, .. sides, "--", .. paths]);
     }
 
-    private static async Task<string> SvnPatchAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
+    private static async Task<VcsPatch> SvnPatchAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
         CancellationToken token)
     {
         if (commit is null)
-            return await CheckedAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
+            return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
                 $"--old={file.Path}@BASE", $"--new={file.Path}@");
 
         var revision = long.Parse(commit.Id, System.Globalization.CultureInfo.InvariantCulture);
@@ -385,53 +376,52 @@ internal static partial class VcsReader
         var info = await CheckedAsync(repository, token, "info", "--xml", "-r", peg, "--", ".");
         var url = XDocument.Parse(info).Descendants("url").FirstOrDefault()?.Value
             ?? throw new InvalidDataException("无法确定 SVN 工作副本对应的仓库地址。");
-        var target = file.Path is "" or "." ? url
-            : $"{url.TrimEnd('/')}/{string.Join('/', file.Path.Split('/').Select(Uri.EscapeDataString))}";
-        return await CheckedAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
+        var target = SvnChild(url, file.Path);
+        return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
             "-c", commit.Id, "--", $"{target}@{peg}");
     }
 
-    private static async Task<string> NewFileAsync(string root, string name, CancellationToken token)
+    private static async Task<VcsPatch> NewFileAsync(string root, string name, CancellationToken token)
     {
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var path = Path.GetFullPath(name, root);
         var relative = Path.GetRelativePath(root, path);
         if (relative == "." || relative == ".." || Path.IsPathRooted(relative)
             || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            return "路径不在当前工作目录内。";
+            return new("路径不在当前工作目录内。", IsRaw: false);
         for (var candidate = path; !candidate.Equals(root, StringComparison.OrdinalIgnoreCase);
              candidate = Path.GetDirectoryName(candidate)!)
         {
             if (File.GetAttributes(candidate).HasFlag(FileAttributes.ReparsePoint))
-                return "此路径包含链接，无法预览正文。";
+                return new("此路径包含链接，无法预览正文。", IsRaw: false);
         }
         if (Directory.Exists(path))
-            return "这是一个未跟踪目录。";
+            return new("这是一个未跟踪目录。", IsRaw: false);
 
         const int limit = 256 * 1024;
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             bufferSize: 4096, useAsync: true);
         if (file.Length > limit)
-            return "文件超过 256 KiB 预览上限。";
+            return new("文件超过 256 KiB 预览上限。", IsRaw: false);
         var bytes = new byte[limit + 1];
         var size = await file.ReadAtLeastAsync(bytes, bytes.Length, false, token);
         if (size > limit)
-            return "文件超过 256 KiB 预览上限。";
-        string content;
-        try
+            return new("文件超过 256 KiB 预览上限。", IsRaw: false);
+        var content = Encoding.Latin1.GetString(bytes, 0, size);
+        if (content.StartsWith("ÿþ", StringComparison.Ordinal) || content.StartsWith("þÿ", StringComparison.Ordinal)
+            || content.StartsWith("\0\0þÿ", StringComparison.Ordinal))
         {
             using var buffer = new MemoryStream(bytes, 0, size, writable: false);
             using var reader = new StreamReader(buffer, StrictUtf8, detectEncodingFromByteOrderMarks: true);
             content = await reader.ReadToEndAsync(token);
             if (content.Contains('\0'))
-                return "二进制文件。";
+                return new("二进制文件。", IsRaw: false);
+            content = Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(content));
         }
-        catch (DecoderFallbackException)
-        {
-            return "二进制文件或不支持的文本编码。";
-        }
+        else if (content.Contains('\0'))
+            return new("二进制文件。", IsRaw: false);
 
-        var result = new StringBuilder($"--- /dev/null\n+++ {name}\n");
+        var result = new StringBuilder(Encoding.Latin1.GetString(Encoding.UTF8.GetBytes($"--- /dev/null\n+++ {name}\n")));
         using var lines = new StringReader(content);
         var count = 0;
         var added = new StringBuilder();
@@ -446,7 +436,18 @@ internal static partial class VcsReader
             if (content[^1] is not ('\r' or '\n'))
                 result.AppendLine(@"\ No newline at end of file");
         }
-        return result.ToString();
+        return new(result.ToString());
+    }
+
+    internal static string DisplayPatch(VcsPatch patch, DiffEncoding encoding, RepositoryKind kind, out bool hasDecodingErrors) =>
+        patch.Display(encoding, kind == RepositoryKind.Svn ? StrictNativeEncoding : null, out hasDecodingErrors);
+
+    private static async Task<VcsPatch> ReadPatchAsync(VcsRepository repository, CancellationToken token, params string[] arguments)
+    {
+        var result = await RunAsync(repository, token, arguments, null, patchBytes: true);
+        if (result.ExitCode != 0)
+            throw new IOException($"{(repository.Kind == RepositoryKind.Git ? "Git" : "SVN")} 返回错误（{result.ExitCode}）。{result.Error.Trim()}");
+        return new(result.Output);
     }
 
     private static async Task<string> CheckedAsync(VcsRepository repository, CancellationToken token, params string[] arguments)
@@ -466,11 +467,14 @@ internal static partial class VcsReader
         => await RunAsync(repository, token, arguments, null);
 
     private static async Task<(int ExitCode, string Output, string Error)> RunAsync(VcsRepository repository,
-        CancellationToken token, string[] arguments, IReadOnlyDictionary<string, string>? environment, bool binary = false)
+        CancellationToken token, string[] arguments, IReadOnlyDictionary<string, string>? environment,
+        bool binary = false, bool patchBytes = false)
     {
         token.ThrowIfCancellationRequested();
         var git = repository.Kind == RepositoryKind.Git;
-        var svnPatch = !git && arguments[0] == "diff" && !arguments.Contains("--xml");
+        var authentication = git || arguments[0] is not ("status" or "add")
+            ? repository.Session?.ResolveAuthentication(repository) : null;
+        var svnPassword = git ? null : authentication?.Password;
         var executable = git ? "git.exe" : "svn.exe";
         var start = new ProcessStartInfo(executable)
         {
@@ -479,7 +483,9 @@ internal static partial class VcsReader
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardOutputEncoding = svnPatch || binary ? Encoding.Latin1 : Encoding.UTF8,
+            RedirectStandardInput = svnPassword is not null,
+            StandardInputEncoding = svnPassword is not null ? StrictUtf8 : null,
+            StandardOutputEncoding = patchBytes || binary ? Encoding.Latin1 : Encoding.UTF8,
             StandardErrorEncoding = git ? Encoding.UTF8 : NativeEncoding
         };
         string[] defaults = git
@@ -488,8 +494,17 @@ internal static partial class VcsReader
         if (git)
         {
             start.Environment["GIT_TERMINAL_PROMPT"] = "0";
-            if (arguments[0] is "merge" or "rebase" or "cherry-pick" or "revert" or "flow")
+            if (authentication?.PrivateKey is { } privateKey)
+            {
+                start.Environment["GIT_SSH_COMMAND"] = GitSshCommand(privateKey);
+                start.Environment["GIT_SSH_VARIANT"] = "ssh";
+            }
+            if (arguments[0] is "merge" or "pull" or "rebase" or "cherry-pick" or "revert" or "flow")
                 start.Environment["GIT_EDITOR"] = "true";
+        }
+        else if (svnPassword is not null && authentication?.Username is { } username)
+        {
+            defaults = [.. defaults, "--username", username, "--password-from-stdin"];
         }
         if (environment is not null)
             foreach (var variable in environment)
@@ -514,8 +529,26 @@ internal static partial class VcsReader
         using var cancellation = token.Register(Stop);
         var output = ReadOutputAsync(process.StandardOutput, (binary ? 12 : 2) * 1024 * 1024);
         var errors = ReadOutputAsync(process.StandardError, 32 * 1024);
-        await Task.WhenAll(output, errors, process.WaitForExitAsync(token));
-        return (process.ExitCode, svnPatch ? DecodeSvnPatch(await output) : await output, await errors);
+        var exit = process.WaitForExitAsync(token);
+        var input = svnPassword is null ? Task.CompletedTask : SendSvnPasswordAsync(svnPassword);
+        await Task.WhenAll(output, errors, exit, input);
+        return (process.ExitCode, await output, await errors);
+
+        async Task SendSvnPasswordAsync(string password)
+        {
+            try
+            {
+                await using var stdin = process.StandardInput;
+                await stdin.WriteLineAsync(password.AsMemory(), token);
+                await stdin.FlushAsync(token);
+            }
+            catch (IOException)
+            {
+                await exit;
+                if (process.ExitCode == 0)
+                    throw;
+            }
+        }
 
         void Stop()
         {
@@ -546,20 +579,10 @@ internal static partial class VcsReader
         }
     }
 
-    private static string DecodeSvnPatch(string patch)
+    private static string GitSshCommand(string privateKey)
     {
-        // SVN writes diff metadata in the native code page and keeps the original bytes in text hunks.
-        return string.Join('\n', patch.Split('\n').Select(line =>
-        {
-            var bytes = Encoding.Latin1.GetBytes(line);
-            try
-            {
-                return StrictUtf8.GetString(bytes);
-            }
-            catch (DecoderFallbackException)
-            {
-                return NativeEncoding.GetString(bytes);
-            }
-        }));
+        // Git runs this setting through its shell. Quote the entire path as one argument.
+        var path = privateKey.Replace('\\', '/').Replace("'", "'\\''");
+        return $"ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes -i '{path}'";
     }
 }

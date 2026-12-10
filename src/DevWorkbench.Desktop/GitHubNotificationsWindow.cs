@@ -5,17 +5,16 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using System.Windows.Media;
 
 namespace DevWorkbench.Desktop;
 
 internal sealed record GitHubNotification(string Id, string Repository, string Title, string Reason, string Updated, Uri Link);
 
-internal sealed class GitHubNotificationsWindow : Window
+internal sealed class GitHubNotificationsWindow : WorkbenchDialog
 {
     private readonly DataGrid _list = new() { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
         SelectionMode = DataGridSelectionMode.Single };
-    private readonly TextBlock _status = new() { Foreground = Brushes.DimGray, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _refresh = new() { Content = "刷新", Padding = new(9, 3, 9, 3) };
     private readonly Button _open = new() { Content = "在 GitHub 打开", Padding = new(9, 3, 9, 3), Margin = new(6, 0, 0, 0) };
     private readonly Button _read = new() { Content = "标为已读", Padding = new(9, 3, 9, 3), Margin = new(6, 0, 0, 0) };
@@ -25,6 +24,7 @@ internal sealed class GitHubNotificationsWindow : Window
     internal GitHubNotificationsWindow()
     {
         Title = "GitHub 通知";
+        _status.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
         Width = 820;
         Height = 500;
         MinWidth = 500;

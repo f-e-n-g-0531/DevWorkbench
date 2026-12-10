@@ -8,9 +8,12 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed record RevisionPair(string From, string To, string? SvnFromUrl = null, string? SvnToUrl = null)
+internal sealed record RevisionPair(string From, string To, string? SvnFromUrl = null, string? SvnToUrl = null,
+    bool EmptyBase = false)
 {
-    internal string Label => SvnFromUrl is null ? $"{From[..10]} → {To[..10]}" : $"r{From} → r{To}";
+    internal string Label => SvnFromUrl is null
+        ? $"{(EmptyBase ? "空树" : From[..10])} → {To[..10]}"
+        : $"{(EmptyBase ? "空目录" : $"r{From}")} → r{To}";
 }
 
 internal static partial class VcsReader
@@ -28,25 +31,62 @@ internal static partial class VcsReader
 
         from = Revision(from);
         to = Revision(to);
-        var oldUrl = SvnUrl(from);
-        var newUrl = SvnUrl(to);
-        await Task.WhenAll(oldUrl, newUrl);
-        return new(from, to, await oldUrl, await newUrl);
+        return await ResolveSvnComparisonAsync(repository, from, to, token);
 
         async Task<string> ResolveGit(string revision) =>
             (await CheckedAsync(repository, token, "rev-parse", "--verify", "--end-of-options", $"{revision}^{{commit}}")).Trim();
-
-        async Task<string> SvnUrl(string revision)
-        {
-            var xml = await CheckedAsync(repository, token, "info", "--xml", "-r", revision, "--", ".");
-            return XDocument.Parse(xml).Descendants("url").FirstOrDefault()?.Value
-                ?? throw new InvalidDataException($"找不到 r{revision} 对应的仓库路径。");
-        }
 
         static string Revision(string revision) =>
             long.TryParse(revision.TrimStart('r', 'R'), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
                 ? number.ToString(CultureInfo.InvariantCulture)
                 : throw new InvalidDataException("SVN 版本请输入修订号，例如 42 或 r42。");
+    }
+
+    internal static async Task<RevisionPair> ResolveHistoryRangeAsync(VcsRepository repository, VcsCommit oldest,
+        VcsCommit newest, CancellationToken token)
+    {
+        if (repository.Kind == RepositoryKind.Svn)
+        {
+            var previous = long.Parse(oldest.Id, CultureInfo.InvariantCulture) - 1;
+            return await ResolveSvnComparisonAsync(repository, previous.ToString(CultureInfo.InvariantCulture), newest.Id,
+                token, allowEmptyBase: true);
+        }
+        if (oldest.FirstParent is { } parent)
+            return new(parent, newest.Id);
+
+        // Git computes the correct empty-tree ID for the repository's object format without writing an object.
+        var emptyTree = (await CheckedAsync(repository, token, "hash-object", "-t", "tree", "--", "NUL")).Trim();
+        return new(emptyTree, newest.Id, EmptyBase: true);
+    }
+
+    private static async Task<RevisionPair> ResolveSvnComparisonAsync(VcsRepository repository, string from, string to,
+        CancellationToken token, bool allowEmptyBase = false)
+    {
+        var oldInfo = SvnInfo(from, allowEmptyBase);
+        var newInfo = SvnInfo(to, allowMissing: false);
+        await Task.WhenAll(oldInfo, newInfo);
+        var before = await oldInfo;
+        var after = await newInfo ?? throw new InvalidDataException($"找不到 r{to} 对应的仓库路径。");
+        if (before is not null)
+            return new(from, to, before.Value.Url, after.Url);
+        if (after.Root is null)
+            throw new InvalidDataException("无法确定 SVN 仓库根路径。");
+        return new("0", to, after.Root, after.Url, EmptyBase: true);
+
+        async Task<(string Url, string? Root)?> SvnInfo(string revision, bool allowMissing)
+        {
+            var result = await RunAsync(repository, token, "info", "--xml", "-r", revision, "--", ".");
+            if (result.ExitCode != 0)
+            {
+                if (allowMissing && (result.Error.Contains("E195012:", StringComparison.Ordinal)
+                    || result.Error.Contains("E160013:", StringComparison.Ordinal)))
+                    return null;
+                throw new IOException($"SVN 返回错误（{result.ExitCode}）。{result.Error.Trim()}");
+            }
+            var info = XDocument.Parse(result.Output).Descendants("entry").FirstOrDefault();
+            return (info?.Element("url")?.Value ?? throw new InvalidDataException($"找不到 r{revision} 对应的仓库路径。"),
+                info?.Element("repository")?.Element("root")?.Value);
+        }
     }
 
     internal static async Task<VcsChange[]> CompareFilesAsync(VcsRepository repository, RevisionPair pair, CancellationToken token)
@@ -74,10 +114,10 @@ internal static partial class VcsReader
         }).ToArray();
     }
 
-    internal static Task<string> ComparePatchAsync(VcsRepository repository, RevisionPair pair, VcsChange file,
+    internal static Task<VcsPatch> ComparePatchAsync(VcsRepository repository, RevisionPair pair, VcsChange file,
         CancellationToken token) => repository.Kind == RepositoryKind.Git
         ? PatchAsync(repository, file, AsCommit(pair.To), token, pair.From)
-        : CheckedAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
+        : ReadPatchAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
             $"--old={SvnChild(pair.SvnFromUrl!, file.Path)}@{pair.From}",
             $"--new={SvnChild(pair.SvnToUrl!, file.Path)}@{pair.To}");
 
@@ -92,11 +132,11 @@ internal static partial class VcsReader
         return path.StartsWith(prefix + "/", StringComparison.Ordinal) ? path[(prefix.Length + 1)..] : null;
     }
 
-    private static string SvnChild(string url, string file) => file == "." ? url
-        : $"{url.TrimEnd('/')}/{string.Join('/', file.Split('/').Select(Uri.EscapeDataString))}";
+    private static string SvnChild(string url, string file) => file is "" or "." ? url
+        : $"{url.TrimEnd('/')}/{string.Join('/', file.Split('/', '\\').Select(Uri.EscapeDataString))}";
 }
 
-internal sealed class RevisionPickerWindow : Window
+internal sealed class RevisionPickerWindow : WorkbenchDialog
 {
     private readonly ComboBox _from = new() { IsEditable = true, MinHeight = 29 };
     private readonly ComboBox _to = new() { IsEditable = true, MinHeight = 29 };
@@ -107,6 +147,8 @@ internal sealed class RevisionPickerWindow : Window
     internal RevisionPickerWindow(VcsRepository repository, string start, string target, string[] choices)
     {
         Title = "比较版本";
+        _from.SetResourceReference(StyleProperty, "CompactComboBox");
+        _to.SetResourceReference(StyleProperty, "CompactComboBox");
         Width = 510;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
@@ -132,6 +174,7 @@ internal sealed class RevisionPickerWindow : Window
         buttons.Children.Add(swap);
         buttons.Children.Add(new Button { Content = "取消", IsCancel = true, Padding = new(12, 4, 12, 4), Margin = new(0, 0, 8, 0) });
         var compare = new Button { Content = "比较", IsDefault = true, Padding = new(12, 4, 12, 4) };
+        compare.SetResourceReference(StyleProperty, "PrimaryButton");
         AutomationProperties.SetAutomationId(compare, "CompareRevisions");
         compare.Click += (_, _) => { if (From.Length > 0 && To.Length > 0) DialogResult = true; };
         buttons.Children.Add(compare);
@@ -142,29 +185,56 @@ internal sealed class RevisionPickerWindow : Window
 public partial class VcsView
 {
     private RevisionPair? _revisionPair;
+    private RevisionPair? _historySelectionPair;
+    private RevisionPair? ActiveComparison => _revisionPair ?? _historySelectionPair;
     private bool _comparingVersions;
 
-    private async void CompareHistory(object sender, RoutedEventArgs e)
+    private HistoryRow[] SelectedHistoryRows() => CommitList.SelectedItems.OfType<HistoryRow>()
+        .OrderBy(row => CommitList.Items.IndexOf(row)).ToArray();
+
+    private async void LoadHistorySelectionRange(VcsRepository repository, HistoryRow[] rows)
     {
-        if (_writing || _comparingVersions || Repositories.SelectedItem is not VcsRepository repository)
+        _rememberedCommit = rows[0].Commit.Id;
+        _previewFile = null;
+        SetFiles([]);
+        ClearCommitOverview();
+        ResetDiff("正在读取所选提交的差异…");
+        ChangeDetails.IsChecked = true;
+        ShowHistoryDetail();
+        await RunAsync(async token =>
+        {
+            var pair = await VcsReader.ResolveHistoryRangeAsync(repository, rows[^1].Commit, rows[0].Commit, token);
+            var files = await VcsReader.CompareFilesAsync(repository, pair, token);
+            return (Pair: pair, Files: files);
+        }, result =>
+        {
+            _historySelectionPair = result.Pair;
+            UpdateComparisonLayout();
+            ShowFiles(result.Files);
+        }, ResetDiff);
+    }
+
+    internal async void CompareHistory(object sender, RoutedEventArgs e)
+    {
+        if (_writing || _comparingVersions || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
-        var rows = CommitList.SelectedItems.OfType<HistoryRow>().OrderBy(row => CommitList.Items.IndexOf(row)).ToArray();
+        var rows = SelectedHistoryRows();
         var selected = rows.FirstOrDefault()?.Commit;
         var from = _revisionPair?.From ?? (rows.Length > 1 ? rows[^1].Commit.Id : selected?.FirstParent ?? "");
         var to = _revisionPair?.To ?? selected?.Id ?? "";
         if (repository.Kind == RepositoryKind.Svn && from.Length == 0 && long.TryParse(to, out var revision) && revision > 0)
             from = (revision - 1).ToString(CultureInfo.InvariantCulture);
         var refs = repository.Kind == RepositoryKind.Git
-            ? ReferenceList.Items.OfType<VcsReference>().Where(reference => reference.Name.Length > 0)
+            ? _references.Where(reference => reference.Name.Length > 0)
                 .Select(reference => reference.Name).Prepend("HEAD") : [];
         var choices = refs.Concat(CommitList.Items.OfType<HistoryRow>().Select(row => row.Commit.Id)).Distinct().ToArray();
         var dialog = new RevisionPickerWindow(repository, from, to, choices) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true)
             return;
 
-        ShowWriteStatus("正在比较版本…");
         _comparingVersions = true;
         CompareHistoryButton.IsEnabled = false;
+        NotifyRepositoryMenuChanged();
         try
         {
             var completed = false;
@@ -182,46 +252,49 @@ public partial class VcsView
                 CommitInfo.Text = $"{result.Endpoints.Label}\n{result.Endpoints.From}\n{result.Endpoints.To}";
                 UpdateComparisonLayout();
                 ShowHistoryDetail();
-                ShowWriteStatus($"版本比较 · {result.Endpoints.Label} · {result.Files.Length} 个文件");
+                RecordOperation(repository, "比较版本", $"版本比较 · {result.Endpoints.Label} · {result.Files.Length} 个文件");
                 ShowFiles(result.Files);
             }, error =>
             {
                 completed = true;
-                ShowWriteStatus(error);
+                RecordOperation(repository, "比较版本", error, VcsOperationResult.Failed);
             });
-            if (!completed && !_closed && WriteStatus.Text == "正在比较版本…")
-                ShowWriteStatus("");
+            if (!completed && !_closed)
+                RecordOperation(repository, "比较版本", "版本比较已取消。", VcsOperationResult.Canceled);
         }
         finally
         {
             _comparingVersions = false;
             if (!_closed)
+            {
                 CompareHistoryButton.IsEnabled = true;
+                NotifyRepositoryMenuChanged();
+            }
         }
     }
 
     private void ReturnToCommit(object sender, RoutedEventArgs e)
     {
         ClearVersionComparison();
-        LoadCommit();
+        LoadHistorySelection();
     }
 
     private void ClearVersionComparison()
     {
-        if (_revisionPair is not null || _comparingVersions && WriteStatus.Text == "正在比较版本…")
-        {
-            _revisionPair = null;
-            ShowWriteStatus("");
-        }
+        _revisionPair = null;
+        _historySelectionPair = null;
         UpdateComparisonLayout();
     }
 
     private void UpdateComparisonLayout()
     {
-        if (ReturnToCommitButton is null)
+        if (ReturnToCommitButton is null || HistorySelectionStatus is null)
             return;
+        var count = CommitList.SelectedItems.Count;
         ReturnToCommitButton.Visibility = _revisionPair is null ? Visibility.Collapsed : Visibility.Visible;
-        CommitDetails.IsEnabled = _revisionPair is null;
-        UpdateGitToolbar();
+        CommitDetails.IsEnabled = _revisionPair is null && count == 1;
+        HistorySelectionStatus.Visibility = count > 1 && _revisionPair is null ? Visibility.Visible : Visibility.Collapsed;
+        HistorySelectionStatus.Text = _historySelectionPair is { } pair ? $"已选 {count} 项 · {pair.Label}" : $"已选 {count} 项";
+        NotifyRepositoryMenuChanged();
     }
 }

@@ -1,0 +1,174 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+
+namespace DevWorkbench.Desktop;
+
+internal sealed partial class UpdateWindow : WorkbenchDialog
+{
+    private readonly DesktopSession _session;
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _check;
+    private DesktopRelease? _release;
+    private bool _closed;
+
+    internal UpdateWindow(DesktopSession session)
+    {
+        _session = session;
+        InitializeComponent();
+        var version = DesktopUpdates.CurrentVersion;
+        CurrentVersionText.Text = $"{version} · {version.Channel}";
+        ChannelBox.SelectedIndex = session.ReadUpdateChannel() == UpdateChannel.Preview ? 1 : 0;
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _closed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        base.OnClosed(e);
+    }
+
+    private async void CheckOnLoad(object sender, RoutedEventArgs e)
+    {
+        Loaded -= CheckOnLoad;
+        await CheckAsync();
+    }
+
+    private async void RetryCheck(object sender, RoutedEventArgs e) => await CheckAsync();
+
+    private UpdateChannel SelectedChannel => ChannelBox.SelectedIndex == 1 ? UpdateChannel.Preview : UpdateChannel.Release;
+
+    private async void ChangeChannel(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _closed)
+            return;
+        try
+        {
+            _session.RememberUpdateChannel(SelectedChannel);
+            ChannelBox.ToolTip = null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ChannelBox.ToolTip = $"无法记住更新渠道。{error.Message}";
+        }
+        await CheckAsync();
+    }
+
+    private async Task CheckAsync()
+    {
+        var channel = SelectedChannel;
+        _check?.Cancel();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _check = timeout;
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        _release = null;
+        RetryButton.Visibility = Visibility.Collapsed;
+        DownloadButton.Visibility = Visibility.Collapsed;
+        LatestVersionText.Text = "—";
+        SetBusy(true, allowChannelChange: true);
+        UpdateStatus.Text = $"正在检查 {channel} 渠道…";
+        try
+        {
+            var release = await DesktopUpdates.CheckAsync(channel, timeout.Token);
+            if (!IsCurrent())
+                return;
+            _release = release;
+            LatestVersionText.Text = _release?.Version.ToString() ?? "—";
+            if (_release is null)
+            {
+                UpdateStatus.Text = channel == UpdateChannel.Preview ? "暂无可用的预览版。" : "暂无正式发行版。";
+                return;
+            }
+            var comparison = _release.Version.CompareTo(DesktopUpdates.CurrentVersion);
+            DownloadButton.Visibility = comparison > 0 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateStatus.Text = comparison switch
+            {
+                > 0 => "发现新版本，可下载 Windows x64 更新包。",
+                0 => $"当前已是 {channel} 渠道的最新版本。",
+                _ => $"当前版本高于 {channel} 渠道的最新版本。"
+            };
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
+            or System.Xml.XmlException or OperationCanceledException)
+        {
+            if (IsCurrent())
+            {
+                UpdateStatus.Text = error is OperationCanceledException ? "检查更新超时。" : $"检查更新失败。{error.Message}";
+                RetryButton.Visibility = Visibility.Visible;
+            }
+        }
+        finally
+        {
+            if (IsCurrent())
+            {
+                _check = null;
+                SetBusy(false);
+            }
+        }
+
+        bool IsCurrent() => !_closed && ReferenceEquals(_check, timeout);
+    }
+
+    private async void Download(object sender, RoutedEventArgs e)
+    {
+        if (_release is not { } release)
+            return;
+        var picker = new SaveFileDialog
+        {
+            Title = "保存 DevWorkbench 更新包", FileName = release.PackageName,
+            Filter = "ZIP 文件 (*.zip)|*.zip", DefaultExt = ".zip"
+        };
+        if (picker.ShowDialog(this) != true)
+            return;
+
+        SetBusy(true);
+        UpdateStatus.Text = "正在下载并校验更新包…";
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            await DesktopUpdates.DownloadAsync(release, picker.FileName, File.Exists(picker.FileName), timeout.Token);
+            if (!_closed)
+            {
+                UpdateStatus.Text = $"下载完成，SHA-256 校验通过。将 ZIP 完整解压后运行其中的 DevWorkbench.Desktop.exe。\n{picker.FileName}";
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
+            or UnauthorizedAccessException or OperationCanceledException)
+        {
+            if (!_closed)
+                UpdateStatus.Text = error is OperationCanceledException ? "下载更新超时。" : $"下载更新失败。{error.Message}";
+        }
+        finally
+        {
+            if (!_closed)
+                SetBusy(false);
+        }
+    }
+
+    private void OpenReleasePage(object sender, RoutedEventArgs e)
+    {
+        var page = _release?.Page ?? DesktopUpdates.ReleasesPage;
+        try
+        {
+            using var browser = Process.Start(new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Win32Exception error)
+        {
+            UpdateStatus.Text = $"无法打开浏览器。{error.Message}";
+        }
+    }
+
+    private void SetBusy(bool busy, bool allowChannelChange = false)
+    {
+        ChannelBox.IsEnabled = !busy || allowChannelChange;
+        DownloadButton.IsEnabled = RetryButton.IsEnabled = ReleasePageButton.IsEnabled = !busy;
+        UpdateProgress.IsIndeterminate = busy;
+        UpdateProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+    }
+}

@@ -1,12 +1,28 @@
 # Windows 桌面交付
 
-## GitHub CI 和正式发布
+## GitHub CI 和发布渠道
 
-GitHub Actions 在主分支推送、拉取请求和版本标签上运行 Windows x64 Release 构建、任务宿主验收和桌面冒烟。发布标签使用 `vX.Y.Z`，须与 `Directory.Build.props` 的版本一致。将正式发行说明写入附注标签并推送后，标签上的测试通过才会发布受测的 Windows x64 ZIP 和 `SHA256SUMS.txt`。 [工作流](../.github/workflows/windows.yml)
+| 触发条件 | CI 执行内容 | 发行渠道 |
+| --- | --- | --- |
+| Pull Request、推送到 `main` | 还原依赖并构建 Windows 解决方案 | 日常构建 |
+| 推送 `vX.Y.Z-preview.N` 标签 | 校验版本、构建 Windows x64 发布目录、运行宿主验收和桌面冒烟、打包并核验 SHA-256 | Preview，标为 GitHub Pre-release |
+| 推送 `vX.Y.Z` 标签 | 校验版本、构建 Windows x64 发布目录、运行宿主验收和桌面冒烟、打包并核验 SHA-256 | Release，发布为 GitHub 正式发行版 |
 
-## 构建、联合发布和验证
+Preview 和 Release 均由 GitHub Actions 构建、测试并发布。测试通过后，GitHub Releases 提供同一次流水线生成的 Windows x64 ZIP 和 `SHA256SUMS.txt`。 [工作流](../.github/workflows/windows.yml)
 
-在 Windows 干净检出的仓库根目录使用 PowerShell、.NET 10 SDK 和对应架构的 .NET 10 Desktop Runtime。运行发布脚本时使用新的输出目录。`-DotNet` 可指定本地 SDK 的 `dotnet.exe`。
+1. 在 `Directory.Build.props` 设置 `Version`，将本次要发布的源码和版本号全部提交。
+2. 先推送源码分支到 GitHub，并确认远端分支包含该提交。
+3. 为已推送的提交创建附注标签，再单独推送该标签。标签去掉 `v` 后须与该提交的 `Version` 完全一致，标签附注用作发行说明。
+
+标签触发的 CI 会先核对其提交是否在 GitHub 分支的历史中。如果该提交只出现在标签上，流水线会在构建前失败。
+
+版本号采用 `主版本.次版本.修订号`。不兼容的变更提升主版本，新增功能提升次版本，修复提升修订号。同一目标版本的预览从 `preview.1` 开始，每次预览递增编号，例如 `0.1.0-preview.1`、`0.1.0-preview.2`，正式版为 `0.1.0`。当前已发布正式版是 `0.0.1`，本地开发版本是 `0.1.0-preview.1`。
+
+「工程台 → 检查更新」默认使用 Release 渠道。选择 Preview 后，应用从 GitHub 的发行动态检查预览版，并记住渠道选择。
+
+## 本地 EXE 构建和手动验证
+
+在仓库根目录使用 PowerShell、.NET 10 SDK 和对应架构的 .NET 10 Desktop Runtime。`Publish-Windows.ps1` 生成供本地运行的桌面 EXE 和任务宿主目录。运行脚本时使用新的输出目录。`-DotNet` 可指定本地 SDK 的 `dotnet.exe`。
 
 ```powershell
 dotnet restore DevWorkbench.slnx
@@ -32,8 +48,8 @@ dotnet build DevWorkbench.slnx -c Release --no-restore
 
 ## 桌面行为和下游接入
 
-- 左上「工程台」菜单用于打开和重开工作区、刷新及重连宿主。「快速打开工作区」可按路径搜索最近使用的目录。顶部的五个业务标签共用当前工作区。
-- 「版本变更」发现工作区根目录和一级子目录中的 Git/SVN 仓库。顶部仓库标签和右上角选择器同步切换仓库，应用记住每个工作区的选择。「刷新」重新发现仓库，并更新当前视图。对应的 `git.exe` 或 `svn.exe` 从 PATH 获取。
+- 左上「工程台」菜单用于打开目录、切换最近工作区、刷新及重连宿主。顶部的五个业务标签共用当前工作区。
+- 「版本变更」发现工作区根目录和一级子目录中的 Git/SVN 仓库。仓库标签切换当前工作区内的仓库。按 `F5` 或选择「刷新工作区」重新发现仓库并更新当前视图。返回窗口时会刷新当前仓库。对应的 `git.exe` 或 `svn.exe` 从 PATH 获取。
 - 「工作区变更」可查看 Git 暂存区、工作树、未跟踪文件及冲突，以及 SVN 工作副本改动。文件按目录展开，差异默认显示行内对比，可切换左右对照或补丁。
 - Git 提交在「待暂存」和「已暂存」之间逐文件或多选操作。修改过的文本文件也可按行或按块暂存和取消暂存。填写提交标题和正文后，点击「提交」将当前暂存区提交到本地。勾选「修订上次提交」可以更改最后一次提交及其说明。SVN 在文件列表选中要提交的路径后点击「提交到 SVN」。未跟踪的 SVN 文件可先加入版本控制。
 - Git 工具栏可切换和管理本地分支、建立远端跟踪分支、管理远端、获取、拉取、推送、保存及恢复贮藏。拉取默认仅快进，也可选择变基。Git 历史中的「所选提交」提供检出、拣选、撤销、提交文件树和交互式变基。变基可重排、重新命名、压缩或移除线性区间里的提交。提交图和左侧引用列表包含最近的贮藏。
@@ -48,13 +64,20 @@ dotnet build DevWorkbench.slnx -c Release --no-restore
 
 ### Fork 对齐范围
 
-Git Flow 菜单调用 PATH 中的 Git Flow 扩展。GitHub 通知使用 GitHub CLI 当前会话，可查看最近 50 条未读通知、打开对应页面和标为已读。「快速打开工作区」支持自定义分组，可查看根目录和一级子目录的仓库统计。SVN 历史按工作副本与仓库修订浏览。
+Git Flow 菜单调用 PATH 中的 Git Flow 扩展。GitHub 通知使用 GitHub CLI 当前会话，可查看最近 50 条未读通知、打开对应页面和标为已读。SVN 历史按工作副本与仓库修订浏览。
 
 ## 冒烟范围
 
 桌面冒烟需要可访问的 Windows 交互会话，在同一用户和权限级别运行。它用 UI Automation 驱动实际发布的 WPF 窗口和系统目录选择器，并通过命名管道核对持久化的工作区身份。它使用 PATH 中的 `git.exe`、`svn.exe`、`svnadmin.exe` 与 `svnlook.exe` 创建本地测试仓库并核对提交范围。每轮保留独立目录供复核。工具失败时返回非零退出码。
 
-人工 UI 检查可用 `--data-root` 启动隔离桌面。选择两个真实目录，从「工程台 → 最近工作区」选回第一个目录，记录窗口显示的 ID。关闭并重新打开同一桌面，检查路径和 ID。依次切换五个顶部标签，检查共享工作区。可移动一个已登记目录，再从最近工作区菜单重开以检查缺失。随后在旧位置创建新目录，可复现已替换状态。
+本机可用 `--isolated` 在独立 Windows 桌面验证应用启动、仓库切换与分支树状态恢复。测试窗口留在后台桌面，当前桌面可继续使用。系统目录选择器和菜单焦点等操作由 GitHub Actions 的完整桌面冒烟覆盖。
+
+```powershell
+& ./tests/DevWorkbench.DesktopSmoke/bin/Release/net10.0-windows/DevWorkbench.DesktopSmoke.exe `
+  --isolated artifacts/publish/win-x64 artifacts/desktop-smoke
+```
+
+人工 UI 检查可用 `--data-root` 启动隔离桌面。选择两个真实目录，从「工程台 → 最近工作区」选回第一个目录。关闭并重新打开桌面，悬停「工程台」查看恢复的工作区路径。依次切换顶部标签，再回到版本变更页确认仓库选择。移动已登记目录后从最近工作区重开，版本变更页会显示目录缺失。随后在旧位置创建新目录，可检查目录被替换时的提示。
 
 ## 阶段二实测记录
 

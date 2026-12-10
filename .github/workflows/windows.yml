@@ -10,18 +10,56 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Build and test Windows x64
+  build:
+    name: Windows x64 build and release validation
     runs-on: windows-2025
     timeout-minutes: 20
+    outputs:
+      channel: ${{ steps.version.outputs.channel }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+      - name: Verify release commit is on a GitHub branch
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $branch = git for-each-ref --contains HEAD --count=1 --format='%(refname:short)' refs/remotes/origin
+          if (-not $branch) {
+            throw "Push the release commit to a branch on GitHub before pushing its version tag."
+          }
+          Write-Host "Release commit is reachable from $branch."
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
+      - name: Verify release tag and determine channel
+        id: version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = dotnet msbuild src/DevWorkbench.Desktop/DevWorkbench.Desktop.csproj -nologo -getProperty:Version
+          $number = '(?:0|[1-9][0-9]*)'
+          $tagPattern = "^v$number\.$number\.$number(?<preview>-preview\.[1-9][0-9]*)?$"
+          if ($env:GITHUB_REF_NAME -cne "v$version" -or -not ($env:GITHUB_REF_NAME -cmatch $tagPattern)) {
+            throw "Release tag '$env:GITHUB_REF_NAME' does not match application version '$version'."
+          }
+          $channel = if ($Matches['preview']) { 'preview' } else { 'release' }
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+      - name: Restore and build
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore DevWorkbench.slnx
+          dotnet build DevWorkbench.slnx -c Release --no-restore
+      - name: Publish Windows x64
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: ./scripts/Publish-Windows.ps1 -OutputDirectory artifacts/publish/win-x64
       - name: Install Subversion tools
+        if: github.ref_type == 'tag'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -35,25 +73,8 @@ jobs:
           }
           & (Join-Path $bin 'svn.exe') --version --quiet
           $bin | Add-Content -LiteralPath $env:GITHUB_PATH
-      - name: Verify release version
-        if: github.ref_type == 'tag'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $version = dotnet msbuild src/DevWorkbench.Desktop/DevWorkbench.Desktop.csproj -nologo -getProperty:Version
-          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
-            throw "Release tag '$env:GITHUB_REF_NAME' does not match application version '$version'."
-          }
-      - name: Restore and build
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          dotnet restore DevWorkbench.slnx
-          dotnet build DevWorkbench.slnx -c Release --no-restore
-      - name: Publish Windows x64
-        shell: pwsh
-        run: ./scripts/Publish-Windows.ps1 -OutputDirectory artifacts/publish/win-x64
       - name: Run host acceptance tests
+        if: github.ref_type == 'tag'
         shell: pwsh
         run: |
           & ./tests/DevWorkbench.Acceptance/bin/Release/net10.0-windows/DevWorkbench.Acceptance.exe `
@@ -61,6 +82,7 @@ jobs:
             tests/DevWorkbench.TestHost/bin/Release/net10.0-windows/DevWorkbench.TestHost.exe `
             artifacts/acceptance
       - name: Run desktop smoke tests
+        if: github.ref_type == 'tag'
         shell: pwsh
         run: |
           & ./tests/DevWorkbench.DesktopSmoke/bin/Release/net10.0-windows/DevWorkbench.DesktopSmoke.exe `
@@ -84,7 +106,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: test
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -102,8 +124,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ needs.build.outputs.channel }}
         run: |
           sha256sum --strict --check SHA256SUMS.txt
+          release_flags=()
+          case "$RELEASE_CHANNEL" in
+            preview) release_flags+=(--prerelease --latest=false) ;;
+            release) ;;
+            *) echo "Unexpected release channel: $RELEASE_CHANNEL" >&2; exit 1 ;;
+          esac
           gh release create "$GITHUB_REF_NAME" \
             "DevWorkbench-$GITHUB_REF_NAME-win-x64.zip" SHA256SUMS.txt \
-            --verify-tag --title "DevWorkbench $GITHUB_REF_NAME" --notes-from-tag
+            --verify-tag --title "DevWorkbench $GITHUB_REF_NAME" --notes-from-tag "${release_flags[@]}"

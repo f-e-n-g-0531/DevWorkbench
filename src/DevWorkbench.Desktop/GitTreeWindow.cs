@@ -39,7 +39,7 @@ internal static partial class VcsReader
     }
 }
 
-internal sealed class GitTreeWindow : Window
+internal sealed class GitTreeWindow : WorkbenchDialog
 {
     internal GitTreeWindow(VcsRepository repository, VcsCommit commit)
     {
@@ -50,10 +50,6 @@ internal sealed class GitTreeWindow : Window
         MinHeight = 320;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Resources.MergedDictionaries.Add(new ResourceDictionary
-        {
-            Source = new Uri("/DevWorkbench.Desktop;component/DarkWorkbench.xaml", UriKind.Relative)
-        });
         Content = new GitTreeView(repository, commit);
     }
 }
@@ -78,6 +74,7 @@ internal sealed class GitTreeView : UserControl
     {
         _repository = repository;
         _commit = commit.Id;
+        _mode.SetResourceReference(StyleProperty, "CompactComboBox");
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new() { Width = new(266) });
         grid.ColumnDefinitions.Add(new() { Width = new(5) });

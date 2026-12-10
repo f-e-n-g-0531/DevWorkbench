@@ -22,7 +22,7 @@ public partial class VcsView
 
     private void StartHistorySearch(string query)
     {
-        if (_writing || Repositories.SelectedItem is not VcsRepository repository || HistoryView.IsChecked != true)
+        if (_writing || RepositoryTabs.SelectedItem is not VcsRepository repository || HistoryView.IsChecked != true)
             return;
         _historySearch = query;
         _searchAuthor = HistorySearchMode.SelectedIndex == 1;
@@ -82,7 +82,7 @@ public partial class VcsView
 
     private void HandleVcsKey(object sender, KeyEventArgs e)
     {
-        if (Repositories.SelectedItem is not VcsRepository)
+        if (RepositoryTabs.SelectedItem is not VcsRepository)
             return;
         if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {

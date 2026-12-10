@@ -83,7 +83,7 @@ internal static partial class VcsReader
     }
 }
 
-internal sealed class RebaseWindow : Window
+internal sealed class RebaseWindow : WorkbenchDialog
 {
     private readonly ObservableCollection<RebasePlanRow> _rows;
     internal RebaseStep[] Steps => _rows.Select(row => new RebaseStep(row.Commit.Id, row.Action, row.Message)).ToArray();
@@ -125,6 +125,7 @@ internal sealed class RebaseWindow : Window
         var up = new Button { Content = "上移", Padding = new(8, 3, 8, 3), Margin = new(0, 0, 6, 0) };
         var down = new Button { Content = "下移", Padding = new(8, 3, 8, 3) };
         var apply = new Button { Content = "开始变基", Padding = new(8, 3, 8, 3), IsDefault = true };
+        apply.SetResourceReference(StyleProperty, "PrimaryButton");
         var cancel = new Button { Content = "取消", Padding = new(8, 3, 8, 3), IsCancel = true, Margin = new(8, 0, 0, 0) };
         DockPanel.SetDock(cancel, Dock.Right);
         DockPanel.SetDock(apply, Dock.Right);
@@ -172,24 +173,24 @@ internal sealed class RebaseWindow : Window
 
 public partial class VcsView
 {
-    private async void RebaseInteractively(object sender, RoutedEventArgs e)
+    internal async void RebaseInteractively(object sender, RoutedEventArgs e)
     {
-        if (_writing || _openingGitAction || Repositories.SelectedItem is not VcsRepository { Kind: RepositoryKind.Git } repository
+        if (_writing || _openingGitAction || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Git } repository
             || CommitList.SelectedItem is not HistoryRow row)
             return;
         _openingGitAction = true;
-        UpdateGitToolbar();
+        NotifyRepositoryMenuChanged();
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             var plan = await VcsReader.PlanRebaseAsync(repository, row.Commit.Id, timeout.Token);
-            if (_closed || !Equals(Repositories.SelectedItem, repository))
+            if (_closed || !Equals(RepositoryTabs.SelectedItem, repository))
                 return;
             var window = new RebaseWindow(plan) { Owner = Window.GetWindow(this) };
             if (window.ShowDialog() != true)
                 return;
             var steps = window.Steps;
-            await RunWriteAsync(repository, async token =>
+            await RunWriteAsync(repository, "交互式变基", async token =>
             {
                 await VcsReader.ExecuteRebaseAsync(repository, plan, steps, token);
                 return "交互式变基已完成。";
@@ -197,16 +198,16 @@ public partial class VcsView
         }
         catch (OperationCanceledException)
         {
-            ShowWriteStatus("读取变基范围超时。");
+            RecordOperation(repository, "交互式变基", "读取变基范围超时。", VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or Win32Exception or UnauthorizedAccessException)
         {
-            ShowWriteStatus(error.Message);
+            RecordOperation(repository, "交互式变基", error.Message, VcsOperationResult.Failed);
         }
         finally
         {
             _openingGitAction = false;
-            UpdateGitToolbar();
+            NotifyRepositoryMenuChanged();
         }
     }
 }

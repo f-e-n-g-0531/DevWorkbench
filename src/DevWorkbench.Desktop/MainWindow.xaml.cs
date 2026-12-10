@@ -1,7 +1,10 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
@@ -11,10 +14,15 @@ namespace DevWorkbench.Desktop;
 
 public partial class MainWindow : Window
 {
+    private static readonly TimeSpan ActivationRefreshDelay = TimeSpan.FromMilliseconds(750);
+    private static readonly TimeSpan MinimumActivationRefreshInterval = TimeSpan.FromSeconds(5);
+    private VcsOperationLogWindow? _vcsOperationLog;
     private readonly DesktopSession _session;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _operations = new(1);
-    private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _poll = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
+    private readonly DispatcherTimer _activationRefresh = new(DispatcherPriority.Background);
+    private long? _lastRepositoryRefresh;
     private HostInfo? _host;
     private WorkspaceRecord? _workspace;
     private long _workspaceVersion;
@@ -39,8 +47,11 @@ public partial class MainWindow : Window
         if (layout is { IsValid: true, Maximized: true })
             WindowState = WindowState.Maximized;
         Vcs.Attach(session);
+        Vcs.RepositoryMenuChanged += UpdateRepositoryMenus;
+        UpdateRepositoryMenus();
         UpdateControls();
         _poll.Tick += Poll;
+        _activationRefresh.Tick += RefreshWhenActive;
     }
 
     private TaskHostClient Client => _session.Client;
@@ -57,14 +68,14 @@ public partial class MainWindow : Window
         if (Vcs.IsWriting || _creatingRepository)
         {
             e.Cancel = true;
-            StatusText.Text = "版本控制操作仍在进行。";
+            ShowNotice("版本控制操作仍在进行。");
             return;
         }
 
         var bounds = WindowState == WindowState.Normal
             ? new Rect(Left, Top, ActualWidth, ActualHeight)
             : RestoreBounds;
-        var layout = new WindowLayout(bounds.Left, bounds.Top, bounds.Width, bounds.Height, _restoreMaximized);
+        var layout = WindowLayout.Capture(bounds, _restoreMaximized, new WindowInteropHelper(this).Handle);
         if (!layout.IsValid)
             return;
         try
@@ -81,13 +92,22 @@ public partial class MainWindow : Window
     {
         if (WindowState != WindowState.Minimized)
             _restoreMaximized = WindowState == WindowState.Maximized;
+        else
+            _activationRefresh.Stop();
         base.OnStateChanged(e);
+    }
+
+    protected override void OnDeactivated(EventArgs e)
+    {
+        _activationRefresh.Stop();
+        base.OnDeactivated(e);
     }
 
     private void OnClosed(object? sender, EventArgs e)
     {
         _closed = true;
         _poll.Stop();
+        _activationRefresh.Stop();
         Vcs.Close();
         _lifetime.Cancel();
         _lifetime.Dispose();
@@ -95,8 +115,76 @@ public partial class MainWindow : Window
 
     private void Navigate(object sender, SelectionChangedEventArgs e)
     {
-        if (ReferenceEquals(e.Source, Navigation) && ReferenceEquals(Navigation.SelectedItem, VcsTab))
-            Vcs?.ShowWorkspace(_switching ? null : _workspace);
+        if (!ReferenceEquals(e.Source, Navigation) || Vcs is null)
+            return;
+        _activationRefresh.Stop();
+        if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
+            Vcs.ShowWorkspace(_switching ? null : _workspace);
+        UpdateRepositoryMenus();
+    }
+
+    private void UpdateRepositoryMenus()
+    {
+        var (kind, ready, gitCommit, svnAdd, svnCommit, svnCompare) = Vcs.RepositoryMenuState;
+        DefaultAuthenticationMenu.IsEnabled = ready && !_creatingRepository;
+        var active = ReferenceEquals(Navigation.SelectedItem, VcsTab);
+        var showGit = active && kind == RepositoryKind.Git;
+        var showSvn = active && kind == RepositoryKind.Svn;
+        SetRepositoryMenu(GitBranchMenu, showGit, ready);
+        SetRepositoryMenu(GitRemoteMenu, showGit, ready);
+        SetRepositoryMenu(GitStashMenu, showGit, ready);
+        SetRepositoryMenu(GitOperationsMenu, showGit, ready);
+        SetRepositoryMenu(SvnMenu, showSvn, ready);
+        GitCommitMenu.IsEnabled = gitCommit;
+        SvnAdd.IsEnabled = svnAdd;
+        SvnCommit.IsEnabled = svnCommit;
+        SvnCompare.IsEnabled = svnCompare;
+    }
+
+    private static void SetRepositoryMenu(MenuItem menu, bool visible, bool enabled)
+    {
+        if (!visible)
+            menu.IsSubmenuOpen = false;
+        menu.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        menu.IsEnabled = enabled;
+    }
+
+    private void RunGitAction(object sender, RoutedEventArgs e) => Vcs.RunGitAction(sender, e);
+    private void ShowGitTree(object sender, RoutedEventArgs e) => Vcs.ShowGitTree(sender, e);
+    private void RebaseInteractively(object sender, RoutedEventArgs e) => Vcs.RebaseInteractively(sender, e);
+    private void ShowGitHubNotifications(object sender, RoutedEventArgs e) => Vcs.ShowGitHubNotifications(sender, e);
+    private async void UpdateSvn(object sender, RoutedEventArgs e) => await Vcs.UpdateSvnAsync();
+    private void ShowSvnChanges(object sender, RoutedEventArgs e) => Vcs.ShowSvnView(history: false);
+    private void ShowSvnHistory(object sender, RoutedEventArgs e) => Vcs.ShowSvnView(history: true);
+    private void AddSvnFiles(object sender, RoutedEventArgs e) => Vcs.StageSelected(sender, e);
+    private void CommitSvnFiles(object sender, RoutedEventArgs e) => Vcs.CommitSelected(sender, e);
+    private void CompareSvnRevisions(object sender, RoutedEventArgs e) => Vcs.CompareHistory(sender, e);
+
+    private void ConfigureRepositoryAuthentication(object sender, RoutedEventArgs e) => Vcs.ConfigureAuthentication();
+
+    private void ShowUpdateWindow(object sender, RoutedEventArgs e) =>
+        new UpdateWindow(_session) { Owner = this }.ShowDialog();
+
+    private void ShowVcsOperationLog(object sender, RoutedEventArgs e)
+    {
+        if (_vcsOperationLog is { } window)
+        {
+            if (window.WindowState == WindowState.Minimized)
+                window.WindowState = WindowState.Normal;
+            window.Activate();
+            return;
+        }
+        _vcsOperationLog = new VcsOperationLogWindow(_session) { Owner = this };
+        _vcsOperationLog.Closed += (_, _) => _vcsOperationLog = null;
+        _vcsOperationLog.Show();
+    }
+
+    private void ConfigureDefaultAuthentication(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: RepositoryKind kind } && !_creatingRepository && Vcs.RepositoryMenuState.Ready
+            && RepositoryAuthenticationDialog.Edit(this, _session, kind, repository: null, out _)
+            && ReferenceEquals(Navigation.SelectedItem, VcsTab) && Vcs.RepositoryMenuState.Kind == kind)
+            Vcs.TryRefreshWhenIdle();
     }
 
     private async void Reconnect(object sender, RoutedEventArgs e) => await ConnectAsync();
@@ -107,6 +195,7 @@ public partial class MainWindow : Window
             return;
 
         _connecting = true;
+        ShowNotice();
         ConnectionText.Text = "正在连接…";
         UpdateControls();
         try
@@ -115,7 +204,6 @@ public partial class MainWindow : Window
             {
                 _host = await _session.ConnectAsync(token);
                 ConnectionText.Text = "宿主已连接";
-                StatusText.Text = "已连接本地任务宿主。";
                 var id = _workspace?.Id;
                 try
                 {
@@ -123,13 +211,13 @@ public partial class MainWindow : Window
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    StatusText.Text = $"无法读取上次的工作区。{error.Message}";
+                    ShowNotice($"无法读取上次的工作区。{error.Message}");
                 }
                 if (id is Guid saved)
                 {
                     _workspace = await Client.ReopenWorkspaceAsync(saved, token);
                     if (_workspace is null)
-                        StatusText.Text = $"找不到上次的工作区（{saved:D}）。";
+                        ShowNotice("找不到上次打开的工作区。");
                 }
                 ShowWorkspace();
                 await LoadRecentAsync(_workspaceVersion, token);
@@ -147,7 +235,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void Browse(object sender, RoutedEventArgs e)
+    private async void Browse(object sender, RoutedEventArgs e) => await BrowseWorkspaceAsync();
+
+    internal async Task BrowseWorkspaceAsync()
     {
         var picker = new OpenFolderDialog { Title = "选择工作区目录" };
         if (_workspace is { Availability: WorkspaceAvailability.Available } workspace)
@@ -162,13 +252,14 @@ public partial class MainWindow : Window
             return;
         var clone = ReferenceEquals(sender, CloneRepository);
         string? source = null;
+        RepositoryAuthentication? authentication = null;
         if (clone)
         {
-            var dialog = new GitActionDialog("克隆 Git 仓库", "", null, null, "仓库地址", null, null, inputRequired: true)
-                { Owner = this };
+            var dialog = new RepositoryAuthenticationDialog { Owner = this };
             if (dialog.ShowDialog() != true)
                 return;
-            source = dialog.Input;
+            source = dialog.Source;
+            authentication = dialog.Authentication;
         }
         var picker = new OpenFolderDialog { Title = clone ? "选择克隆目标的空目录" : "选择 Git 仓库目录" };
         if (_workspace is { Availability: WorkspaceAvailability.Available } current)
@@ -176,23 +267,47 @@ public partial class MainWindow : Window
         if (picker.ShowDialog(this) != true)
             return;
 
+        var repository = new VcsRepository(picker.FolderName, RepositoryKind.Git);
+        var operation = clone ? "克隆 Git 仓库" : "初始化 Git 仓库";
         _creatingRepository = true;
         UpdateControls();
-        StatusText.Text = clone ? "正在克隆 Git 仓库…" : "正在初始化 Git 仓库…";
+        ShowNotice($"正在{operation}…");
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            await VcsReader.CreateGitRepositoryAsync(picker.FolderName, source, timeout.Token);
+            var privateKey = authentication?.PrivateKey;
+            if (clone && privateKey is null)
+                privateKey = _session.ReadDefaultAuthentication(RepositoryKind.Git)?.PrivateKey;
+            await VcsReader.CreateGitRepositoryAsync(picker.FolderName, source, privateKey, timeout.Token);
+            _session.RecordVcsOperation(repository, operation, VcsOperationResult.Succeeded, $"{operation}已完成。");
+            string? authenticationError = null;
+            if (clone)
+            {
+                try
+                {
+                    _session.RememberAuthentication(repository, authentication);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    authenticationError = $"仓库已克隆。无法保存 SSH 设置。{error.Message}";
+                    _session.RecordVcsOperation(repository, "保存 SSH 设置", VcsOperationResult.Failed, authenticationError);
+                }
+            }
             await SwitchWorkspaceAsync(token => Client.OpenWorkspaceAsync(picker.FolderName, token));
             Navigation.SelectedItem = VcsTab;
+            if (authenticationError is not null)
+                ShowNotice(authenticationError);
         }
         catch (OperationCanceledException)
         {
-            StatusText.Text = "Git 操作超时。请核对目标目录。";
+            const string message = "Git 操作超时。请核对目标目录。";
+            _session.RecordVcsOperation(repository, operation, VcsOperationResult.TimedOut, message);
+            ShowNotice(message);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
-            StatusText.Text = error.Message;
+            _session.RecordVcsOperation(repository, operation, VcsOperationResult.Failed, error.Message);
+            ShowNotice(error.Message);
         }
         finally
         {
@@ -204,36 +319,20 @@ public partial class MainWindow : Window
     private async void Reopen(object sender, RoutedEventArgs e)
     {
         if (sender is MenuItem { Tag: Guid id })
-        {
-            await SwitchWorkspaceAsync(async token => await Client.ReopenWorkspaceAsync(id, token)
-                ?? throw new TaskHostException("workspace_not_found", $"找不到工作区（{id:D}）。"));
-        }
+            await ReopenWorkspaceAsync(id);
     }
 
-    private async void QuickOpen(object sender, RoutedEventArgs e) => await ShowWorkspacePickerAsync();
-
-    internal async Task ShowWorkspacePickerAsync()
-    {
-        WorkspaceRecord[]? workspaces = null;
-        var version = _workspaceVersion;
-        await RunAsync(async token => workspaces = await Client.ListRecentWorkspacesAsync(token), version);
-        if (!IsCurrent(version) || workspaces is null)
-            return;
-        var dialog = new WorkspacePickerWindow(workspaces, _session) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.Selected is { } selected)
-            await SwitchWorkspaceAsync(async token => await Client.ReopenWorkspaceAsync(selected.Id, token)
-                ?? throw new TaskHostException("workspace_not_found", $"找不到工作区（{selected.Id:D}）。"));
-    }
+    private Task ReopenWorkspaceAsync(Guid id) => SwitchWorkspaceAsync(async token =>
+        await Client.ReopenWorkspaceAsync(id, token) ?? throw new TaskHostException("workspace_not_found", "找不到所选工作区。"));
 
     private async Task SwitchWorkspaceAsync(Func<CancellationToken, Task<WorkspaceRecord>> open)
     {
         // Invalidate outstanding reads as soon as the user chooses another workspace.
         // The gate preserves the order of mutations and only the latest choice may update the view.
         var version = ++_workspaceVersion;
+        _activationRefresh.Stop();
         _switching = true;
-        WorkspacePath.Text = "正在切换工作区…";
-        WorkspaceAvailabilityText.Text = "";
-        WorkspaceId.Text = "";
+        ShowNotice();
         Vcs.ShowWorkspace(null);
         UpdateControls();
 
@@ -247,14 +346,13 @@ public partial class MainWindow : Window
                 _workspace = workspace;
                 _switching = false;
                 ShowWorkspace();
-                StatusText.Text = "已切换工作区。";
                 try
                 {
                     _session.RememberSelection(workspace.Id);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    StatusText.Text = $"无法保存当前工作区的 ID。{error.Message}";
+                    ShowNotice($"无法保存当前工作区，重开应用时可能需要重新选择。{error.Message}");
                 }
                 await LoadRecentAsync(version, token);
             }, version);
@@ -270,18 +368,55 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void Refresh(object sender, RoutedEventArgs e)
+    private async void Refresh(object sender, RoutedEventArgs e) => await RefreshWorkspaceAsync();
+
+    private async void HandleRefreshKey(object sender, KeyEventArgs e)
     {
+        if (e.Key != Key.F5 || Keyboard.Modifiers != ModifierKeys.None || !RefreshButton.IsEnabled)
+            return;
+        e.Handled = true;
+        if (!e.IsRepeat)
+            await RefreshWorkspaceAsync();
+    }
+
+    private void RefreshOnActivation(object? sender, EventArgs e)
+    {
+        _activationRefresh.Stop();
+        if (!CanRefreshOnActivation)
+            return;
+
+        var remaining = _lastRepositoryRefresh is { } last
+            ? MinimumActivationRefreshInterval - Stopwatch.GetElapsedTime(last) : TimeSpan.Zero;
+        _activationRefresh.Interval = remaining > ActivationRefreshDelay ? remaining : ActivationRefreshDelay;
+        _activationRefresh.Start();
+    }
+
+    private bool CanRefreshOnActivation => !_closed && IsActive && IsVisible && WindowState != WindowState.Minimized
+        && _host is not null && !_connecting && !_switching && !_creatingRepository
+        && _workspace is { Availability: WorkspaceAvailability.Available }
+        && ReferenceEquals(Navigation.SelectedItem, VcsTab);
+
+    private void RefreshWhenActive(object? sender, EventArgs e)
+    {
+        _activationRefresh.Stop();
+        if (CanRefreshOnActivation && Vcs.TryRefreshWhenIdle())
+            _lastRepositoryRefresh = Stopwatch.GetTimestamp();
+    }
+
+    private async Task RefreshWorkspaceAsync()
+    {
+        _activationRefresh.Stop();
+        ShowNotice();
         var version = _workspaceVersion;
         await RunAsync(async token =>
         {
             await CheckHostAsync(version, token);
             await LoadRecentAsync(version, token);
-            if (IsCurrent(version))
+            if (IsCurrent(version) && ReferenceEquals(Navigation.SelectedItem, VcsTab))
             {
-                StatusText.Text = "已刷新工作区。";
-                if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
-                    Vcs.ShowWorkspace(_workspace, refresh: true);
+                _activationRefresh.Stop();
+                _lastRepositoryRefresh = Stopwatch.GetTimestamp();
+                Vcs.ShowWorkspace(_workspace, refresh: true);
             }
         }, version);
     }
@@ -301,8 +436,6 @@ public partial class MainWindow : Window
         var host = await Client.PingAsync(token);
         if (!IsCurrent(version))
             return;
-        if (host.InstanceId != _host?.InstanceId)
-            StatusText.Text = "本地宿主已重启。";
         _host = host;
     }
 
@@ -322,10 +455,9 @@ public partial class MainWindow : Window
             RecentMenu.Items.Add(entry);
         }
         if (!_switching && recent.FirstOrDefault(item => item.Id == _workspace?.Id) is { } refreshed)
-        {
             _workspace = refreshed;
+        if (!_switching)
             ShowWorkspace();
-        }
     }
 
     private async Task RunAsync(Func<CancellationToken, Task> operation, long? version = null,
@@ -364,13 +496,13 @@ public partial class MainWindow : Window
                 _host = null;
                 ConnectionText.Text = "宿主未连接";
             }
-            StatusText.Text = error switch
+            ShowNotice(error switch
             {
                 TaskHostException { Code: "workspace_missing" } => "所选目录已缺失。",
                 TaskHostException { Code: "workspace_inaccessible" } => $"无法访问所选目录。{error.Message}",
                 OperationCanceledException => "等待操作响应超时。",
                 _ => error.Message
-            };
+            });
         }
         finally
         {
@@ -383,25 +515,29 @@ public partial class MainWindow : Window
 
     private void ShowWorkspace()
     {
-        WorkspacePath.Text = _workspace?.Path ?? "未打开工作区";
-        WorkspaceAvailabilityText.Text = _workspace is { } workspace ? AvailabilityLabel(workspace.Availability) : "";
-        WorkspaceId.Text = _workspace?.Id.ToString("D") ?? "";
+        WorkbenchMenu.ToolTip = _workspace?.Path;
         if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
             Vcs.ShowWorkspace(_workspace);
+    }
+
+    private void ShowNotice(string message = "")
+    {
+        ActionNotice.Text = message;
+        ActionNotice.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void UpdateControls()
     {
         var connected = _host is not null && !_connecting;
+        DefaultAuthenticationMenu.IsEnabled = Vcs.RepositoryMenuState.Ready && !_creatingRepository;
         ReconnectButton.IsEnabled = !_connecting && _host is null;
         BrowseButton.IsEnabled = connected && !_creatingRepository;
         RepositoryMenu.IsEnabled = connected && !_switching && !_creatingRepository;
-        QuickOpenWorkspace.IsEnabled = connected && !_switching && !_creatingRepository;
         RefreshButton.IsEnabled = connected && !_switching && !_creatingRepository;
         RecentMenu.IsEnabled = connected && !_creatingRepository && RecentMenu.HasItems;
     }
 
-    private static string AvailabilityLabel(WorkspaceAvailability state) => state switch
+    internal static string AvailabilityLabel(WorkspaceAvailability state) => state switch
     {
         WorkspaceAvailability.Available => "可用",
         WorkspaceAvailability.Missing => "目录缺失",

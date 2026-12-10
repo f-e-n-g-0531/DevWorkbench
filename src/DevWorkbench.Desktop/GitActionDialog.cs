@@ -4,7 +4,7 @@ using System.Windows.Controls;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed class GitActionDialog : Window
+internal sealed class GitActionDialog : WorkbenchDialog
 {
     private readonly ComboBox _choices = new();
     private readonly TextBox _input = new();
@@ -18,18 +18,24 @@ internal sealed class GitActionDialog : Window
     internal bool Option => _option.IsChecked == true;
 
     internal GitActionDialog(string title, string context, GitChoice[]? choices, string? preferred,
-        string? inputLabel, string? extraLabel, string? optionLabel, bool inputRequired)
+        string? inputLabel, string? extraLabel, string? optionLabel, bool inputRequired, string? initialInput = null)
     {
         Title = title;
+        _confirm.SetResourceReference(StyleProperty, "PrimaryButton");
+        _choices.SetResourceReference(StyleProperty, "CompactComboBox");
         Width = 475;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        var panel = new StackPanel { Margin = new(18) };
+        var panel = new StackPanel { Margin = new(22) };
         Content = panel;
         if (context.Length > 0)
-            panel.Children.Add(new TextBlock { Text = context, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 12) });
+        {
+            var summary = new TextBlock { Text = context, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 14) };
+            summary.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
+            panel.Children.Add(summary);
+        }
         if (choices is not null)
         {
             _choices.ItemsSource = choices;
@@ -37,7 +43,10 @@ internal sealed class GitActionDialog : Window
             AddField("目标", _choices, "GitActionChoice");
         }
         if (inputLabel is not null)
+        {
+            _input.Text = initialInput ?? "";
             AddField(inputLabel, _input, "GitActionInput");
+        }
         if (extraLabel is not null)
             AddField(extraLabel, _extra, "GitActionExtra");
         if (optionLabel is not null)
@@ -60,7 +69,10 @@ internal sealed class GitActionDialog : Window
         Loaded += (_, _) =>
         {
             if (inputLabel is not null)
+            {
                 _input.Focus();
+                _input.SelectAll();
+            }
             else if (choices is not null)
                 _choices.Focus();
             else
@@ -72,7 +84,7 @@ internal sealed class GitActionDialog : Window
         {
             panel.Children.Add(new Label { Content = label, Target = field, Padding = new(0, 0, 0, 4) });
             AutomationProperties.SetAutomationId(field, automationId);
-            field.MinHeight = 27;
+            field.MinHeight = 31;
             field.Margin = new(0, 0, 0, 10);
             panel.Children.Add(field);
         }

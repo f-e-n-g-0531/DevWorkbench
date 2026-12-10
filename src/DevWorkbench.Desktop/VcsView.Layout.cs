@@ -1,6 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
+using System.IO;
 
 namespace DevWorkbench.Desktop;
 
@@ -28,21 +28,34 @@ internal sealed record CommitDraft(string Subject, string Description, string Se
 
 public partial class VcsView
 {
-    private ListCollectionView? _referenceItems;
+    private VcsReference[] _references = [];
+    private VcsRepository? _referenceRepository;
+    private readonly Dictionary<string, TreeViewItem> _referenceLeaves = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
 
-    private void ChangeDiffLayout(object? sender, RoutedEventArgs? e)
+    private void SelectDiffLayout(object sender, SelectionChangedEventArgs e) => UpdateDiffLayout();
+
+    private void UpdateDiffLayout(bool keepPosition = false)
     {
-        if (InlineDiffColumn is null || SplitDiff is null || SideBySide is null)
+        if (InlineDiffColumn is null || DiffLayout is null || RawDiff is null)
             return;
-        var sideBySide = SplitDiff.IsChecked == true;
-        OldDiffColumn.Visibility = NewDiffColumn.Visibility = sideBySide ? Visibility.Visible : Visibility.Collapsed;
-        InlineDiffColumn.Visibility = sideBySide ? Visibility.Collapsed : Visibility.Visible;
-        var lines = sideBySide ? _pairedDiff : DiffLine.ToInline(_pairedDiff);
+        var canFormat = _hasDiff && _pairedDiff.Length > 0;
+        var formatted = canFormat && !ReferenceEquals(DiffLayout.SelectedItem, RawDiffLayout);
+        var split = ReferenceEquals(DiffLayout.SelectedItem, SplitDiffLayout);
+        DiffLayout.Visibility = canFormat ? Visibility.Visible : Visibility.Collapsed;
+        SideBySide.Visibility = formatted ? Visibility.Visible : Visibility.Collapsed;
+        RawDiff.Visibility = _hasDiff && !formatted ? Visibility.Visible : Visibility.Collapsed;
+        OldDiffColumn.Visibility = NewDiffColumn.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
+        InlineDiffColumn.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
+        SideBySide.HeadersVisibility = split ? DataGridHeadersVisibility.Column : DataGridHeadersVisibility.None;
+        var lines = formatted ? split ? _pairedDiff : DiffLine.ToInline(_pairedDiff) : [];
         SideBySide.ItemsSource = lines;
         PrepareHunkNavigation(lines);
-        if (lines.Length > 0)
+        if (!keepPosition && lines.Length > 0)
             SideBySide.ScrollIntoView(lines[0]);
+        UpdateHunkButton();
+        UpdateImageButton();
         UpdateHunkNavigation();
     }
 
@@ -84,10 +97,10 @@ public partial class VcsView
         UpdateWriteControls();
     }
 
-    private async void OpenWorkspacePicker(object sender, RoutedEventArgs e)
+    private async void BrowseWorkspace(object sender, RoutedEventArgs e)
     {
         if (Window.GetWindow(this) is MainWindow window)
-            await window.ShowWorkspacePickerAsync();
+            await window.BrowseWorkspaceAsync();
     }
 
     private void ShowAllCommits(object sender, RoutedEventArgs e)
@@ -102,26 +115,114 @@ public partial class VcsView
 
     private void SetReferenceList(VcsReference[] refs, VcsReference? selected)
     {
+        var repository = RepositoryTabs.SelectedItem as VcsRepository;
+        var changed = repository != _referenceRepository || !_references.SequenceEqual(refs);
+        _referenceRepository = repository;
+        _references = refs;
+        if (changed)
+            RebuildReferenceTree();
+
         _updating = true;
-        _referenceItems = new ListCollectionView(refs.Where(item => item.Name.Length > 0).ToArray());
-        _referenceItems.GroupDescriptions.Add(new PropertyGroupDescription(nameof(VcsReference.Group)));
-        _referenceItems.Filter = ReferenceMatches;
-        ReferenceList.ItemsSource = _referenceItems;
-        ReferenceList.SelectedItem = selected is { Name.Length: > 0 } ? selected : null;
+        if (ReferenceList.SelectedItem is TreeViewItem current && current.Tag is VcsReference reference
+            && reference.Name != selected?.Name)
+            current.IsSelected = false;
+        if (selected is not null && _referenceLeaves.TryGetValue(selected.Name, out var leaf))
+            leaf.IsSelected = true;
+        HistoryView.Tag = selected is { Name.Length: > 0 } ? selected : null;
         _updating = false;
     }
 
-    private bool ReferenceMatches(object item) => item is VcsReference reference
-        && reference.Display.Contains(ReferenceFilter.Text.Trim(), StringComparison.OrdinalIgnoreCase);
-
-    private void FilterReferences(object sender, TextChangedEventArgs e)
+    private void RebuildReferenceTree()
     {
-        if (_referenceItems is null)
+        if (ReferenceList is null)
             return;
         _updating = true;
-        _referenceItems.Refresh();
+        ReferenceList.Items.Clear();
+        _referenceLeaves.Clear();
+        if (_referenceRepository is { } repository)
+        {
+            var filter = ReferenceFilter.Text.Trim();
+            var groups = _references.Where(reference => reference.Name.Length > 0
+                && reference.Label.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .GroupBy(reference => reference.Group);
+            foreach (var group in groups)
+            {
+                var items = group.Key.Length == 0 ? ReferenceList.Items
+                    : AddFolder(ReferenceList.Items, repository, group.Key, "", group.Key, filter.Length > 0).Items;
+                var folders = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
+                foreach (var reference in group)
+                {
+                    var parent = items;
+                    var parts = reference.Group is "本地分支" or "远端分支" or "标签"
+                        ? reference.Label.Split('/') : [reference.Label];
+                    var path = "";
+                    foreach (var part in parts[..^1])
+                    {
+                        path += part + "/";
+                        if (!folders.TryGetValue(path, out var folder))
+                        {
+                            folder = AddFolder(parent, repository, group.Key, path, part, filter.Length > 0);
+                            folders.Add(path, folder);
+                        }
+                        parent = folder.Items;
+                    }
+
+                    var leaf = new TreeViewItem
+                    {
+                        Header = parts[^1],
+                        ToolTip = reference.Label, Tag = reference, FontWeight = reference.Current ? FontWeights.SemiBold : FontWeights.Normal
+                    };
+                    leaf.SetResourceReference(StyleProperty, "ReferenceRow");
+                    System.Windows.Automation.AutomationProperties.SetName(leaf, reference.Label);
+                    if (reference.Group is "本地分支" or "远端分支")
+                        AttachBranchMenu(leaf, repository, reference);
+                    parent.Add(leaf);
+                    _referenceLeaves.Add(reference.Name, leaf);
+                }
+            }
+            if (HistoryView.IsChecked == true && _referenceName is { } name
+                && _referenceLeaves.TryGetValue(name, out var selected))
+                selected.IsSelected = true;
+        }
         _updating = false;
     }
+
+    private TreeViewItem AddFolder(ItemCollection items, VcsRepository repository, string group, string path,
+        string title, bool filtering)
+    {
+        var repositoryKey = RepositoryKey(repository);
+        if (!_referenceExpansion.TryGetValue(repositoryKey, out var expansion))
+            _referenceExpansion.Add(repositoryKey, expansion = _session?.ReadReferenceExpansion(repositoryKey) ?? new());
+        var key = group + "\n" + path;
+        var expanded = expansion.GetValueOrDefault(key, group == "贮藏");
+        var folder = new TreeViewItem
+        {
+            Header = title, IsExpanded = filtering || expanded,
+            FontWeight = path.Length == 0 ? FontWeights.SemiBold : FontWeights.Normal
+        };
+        folder.SetResourceReference(StyleProperty, "ReferenceRow");
+        folder.Expanded += SaveExpansion;
+        folder.Collapsed += SaveExpansion;
+        items.Add(folder);
+        return folder;
+
+        void SaveExpansion(object sender, RoutedEventArgs e)
+        {
+            if (_updating || filtering || !ReferenceEquals(e.OriginalSource, folder))
+                return;
+            expansion[key] = folder.IsExpanded;
+            try
+            {
+                _session?.RememberReferenceExpansion(repositoryKey, expansion);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                ToolTip = $"无法保存引用展开状态。{error.Message}";
+            }
+        }
+    }
+
+    private void FilterReferences(object sender, TextChangedEventArgs e) => RebuildReferenceTree();
 
     private void ClearCommitOverview(string text = "")
     {

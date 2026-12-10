@@ -2,177 +2,254 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:DevWorkbench.Desktop" PreviewKeyDown="HandleVcsKey"
-             Foreground="#F0F0F0" FontSize="12" UseLayoutRounding="True" SnapsToDevicePixels="True">
+             Foreground="{DynamicResource WorkbenchText}" FontSize="12.5" UseLayoutRounding="True" SnapsToDevicePixels="True">
     <UserControl.Resources>
         <ResourceDictionary>
-            <ResourceDictionary.MergedDictionaries>
-                <ResourceDictionary Source="DarkWorkbench.xaml" />
-            </ResourceDictionary.MergedDictionaries>
+        <Style x:Key="DisclosureToggle" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="DisclosureSurface" Background="Transparent" BorderBrush="Transparent"
+                                BorderThickness="1" CornerRadius="4">
+                            <Path x:Name="DisclosureArrow" Data="M 1,1 L 4,4 L 1,7" Stroke="{TemplateBinding Foreground}"
+                                  StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="DisclosureArrow" Property="RenderTransform">
+                                    <Setter.Value><RotateTransform Angle="90" /></Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="DisclosureSurface" Property="Background" Value="{StaticResource WorkbenchHover}" />
+                                <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="DisclosureSurface" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ReferenceRow" TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HeaderTemplate">
+                <Setter.Value>
+                    <DataTemplate><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" /></DataTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TreeViewItem">
+                        <StackPanel>
+                            <Border x:Name="ReferenceSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                    Margin="0,0,1,1" Padding="2,0,6,0" MinHeight="25" CornerRadius="5" ClipToBounds="True">
+                                <DockPanel>
+                                    <ToggleButton x:Name="Expander" DockPanel.Dock="Left" Width="20" Height="20" Focusable="False"
+                                                  IsTabStop="False" Style="{StaticResource DisclosureToggle}" AutomationProperties.Name="展开或折叠"
+                                                  IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" />
+                                    <Ellipse x:Name="CurrentBranchMark" DockPanel.Dock="Left" Width="5" Height="5" Margin="0,0,5,0"
+                                             Fill="{StaticResource WorkbenchAccent}" VerticalAlignment="Center"
+                                             Visibility="Collapsed" />
+                                    <TextBlock x:Name="ReferenceIcon" DockPanel.Dock="Left" Margin="0,0,7,0"
+                                               Style="{StaticResource WorkbenchIcon}" Foreground="{StaticResource WorkbenchMuted}"
+                                               Text="&#xE943;" />
+                                    <ContentPresenter x:Name="PART_Header" ContentSource="Header" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+                            <ItemsPresenter x:Name="ItemsHost" Margin="13,0,0,0" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="HasItems" Value="False">
+                                <Setter TargetName="Expander" Property="Visibility" Value="Hidden" />
+                            </Trigger>
+                            <Trigger Property="HasItems" Value="True">
+                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE8B7;" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding Tag.Group, RelativeSource={RelativeSource TemplatedParent}}" Value="标签">
+                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE8EC;" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Tag.Group, RelativeSource={RelativeSource TemplatedParent}}" Value="远端分支">
+                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE895;" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Tag.Group, RelativeSource={RelativeSource TemplatedParent}}" Value="贮藏">
+                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE74E;" />
+                            </DataTrigger>
+                            <Trigger Property="IsExpanded" Value="False">
+                                <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger SourceName="ReferenceSurface" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ReferenceSurface" Property="Background" Value="{StaticResource WorkbenchHover}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="ReferenceSurface" Property="Background" Value="{StaticResource WorkbenchSelected}" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding ContextMenu.IsOpen, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                                <Setter TargetName="ReferenceSurface" Property="Background" Value="{StaticResource WorkbenchSelected}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Tag.Current, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                                <Setter TargetName="CurrentBranchMark" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="ReferenceSurface" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="BranchMenu" TargetType="ContextMenu">
+            <Setter Property="Background" Value="{StaticResource WorkbenchPanel}" />
+            <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+            <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="3,4" />
+            <Setter Property="MinWidth" Value="230" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"
+                                CornerRadius="5" Grid.IsSharedSizeScope="True">
+                            <ScrollViewer CanContentScroll="True" HorizontalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto">
+                                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                            </ScrollViewer>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="DiffText" TargetType="TextBlock">
-            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="Padding" Value="8,2" />
             <Setter Property="FontFamily" Value="Consolas" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="13" />
         </Style>
         <Style x:Key="RemovedText" TargetType="TextBlock" BasedOn="{StaticResource DiffText}">
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Removed}" Value="True">
-                    <Setter Property="Background" Value="#512D30" />
+                    <Setter Property="Background" Value="{StaticResource WorkbenchDiffRemoved}" />
+                    <Setter Property="Foreground" Value="{StaticResource WorkbenchDiffRemovedText}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Header}" Value="True">
-                    <Setter Property="Background" Value="#2E3339" />
-                    <Setter Property="Foreground" Value="#A6BCCC" />
+                    <Setter Property="Background" Value="{StaticResource WorkbenchPanel}" />
+                    <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="AddedText" TargetType="TextBlock" BasedOn="{StaticResource DiffText}">
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Added}" Value="True">
-                    <Setter Property="Background" Value="#284932" />
+                    <Setter Property="Background" Value="{StaticResource WorkbenchDiffAdded}" />
+                    <Setter Property="Foreground" Value="{StaticResource WorkbenchDiffAddedText}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="LineNumber" TargetType="TextBlock" BasedOn="{StaticResource DiffText}">
-            <Setter Property="Foreground" Value="#A1AFBD" />
-            <Setter Property="Background" Value="#212121" />
+            <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
+            <Setter Property="Background" Value="{StaticResource WorkbenchDiffGutter}" />
             <Setter Property="TextAlignment" Value="Right" />
         </Style>
         <Style x:Key="InlineCode" TargetType="TextBlock" BasedOn="{StaticResource DiffText}">
-            <Setter Property="Foreground" Value="#E5E5E5" />
+            <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Removed}" Value="True">
-                    <Setter Property="Background" Value="#512D30" />
-                    <Setter Property="Foreground" Value="#F4D4D6" />
+                    <Setter Property="Background" Value="{StaticResource WorkbenchDiffRemoved}" />
+                    <Setter Property="Foreground" Value="{StaticResource WorkbenchDiffRemovedText}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Added}" Value="True">
-                    <Setter Property="Background" Value="#284932" />
-                    <Setter Property="Foreground" Value="#D4F0D6" />
+                    <Setter Property="Background" Value="{StaticResource WorkbenchDiffAdded}" />
+                    <Setter Property="Foreground" Value="{StaticResource WorkbenchDiffAddedText}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Header}" Value="True">
-                    <Setter Property="Background" Value="#2E3339" />
-                    <Setter Property="Foreground" Value="#A6BCCC" />
+                    <Setter Property="Background" Value="{StaticResource WorkbenchPanel}" />
+                    <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+        <Style x:Key="CommitMetadata" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
+            <Setter Property="Margin" Value="7,0,4,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="PaneSplitter" TargetType="GridSplitter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="GridSplitter">
+                        <Grid Background="{TemplateBinding Background}">
+                            <Border x:Name="Grip" Width="24" Height="2" CornerRadius="1" IsHitTestVisible="False"
+                                    Background="{StaticResource WorkbenchLine}"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="ResizeDirection" Value="Columns">
+                                <Setter TargetName="Grip" Property="Width" Value="2" />
+                                <Setter TargetName="Grip" Property="Height" Value="24" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Grip" Property="Background" Value="{StaticResource WorkbenchAccent}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Grip" Property="Background" Value="{StaticResource WorkbenchAccent}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         </ResourceDictionary>
     </UserControl.Resources>
-    <Grid Background="#212121">
+    <Grid Background="{StaticResource WorkbenchEditor}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Border Background="{StaticResource WorkbenchChrome}" BorderBrush="#444444" BorderThickness="0,0,0,1" Padding="7,4">
-            <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <ComboBox x:Name="Repositories" Width="208" MinHeight="30" Margin="0,0,8,0"
-                              AutomationProperties.Name="选择仓库" DisplayMemberPath="Label"
-                              ToolTip="{Binding SelectedItem.Path, RelativeSource={RelativeSource Self}}"
-                              SelectionChanged="SelectRepository" />
-                    <Button x:Name="VcsRefresh" Content="刷新" Click="Refresh" Margin="0" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal">
-                    <Button Style="{StaticResource ToolbarButton}" Content="快速打开" Click="OpenWorkspacePicker" />
-                    <StackPanel x:Name="GitSyncButtons" Orientation="Horizontal" Visibility="Collapsed">
-                        <Button Style="{StaticResource ToolbarButton}" Content="获取" Tag="Fetch" Click="RunGitAction" />
-                        <Button Style="{StaticResource ToolbarButton}" Content="拉取" Tag="Pull" Click="RunGitAction" />
-                        <Button Style="{StaticResource ToolbarButton}" Content="推送" Tag="Push" Click="RunGitAction" />
-                    </StackPanel>
-                    <Menu x:Name="GitToolbar" IsMainMenu="False" Background="Transparent"
-                          Margin="10,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
-                        <MenuItem x:Name="GitBranchMenu" Header="分支">
-                            <MenuItem x:Name="GitSwitchBranch" Header="切换分支…" Tag="SwitchBranch" Click="RunGitAction" />
-                            <MenuItem x:Name="GitNewBranch" Header="新建分支…" Tag="NewBranch" Click="RunGitAction" />
-                            <MenuItem Header="跟踪远端分支…" Tag="TrackBranch" Click="RunGitAction" />
-                            <MenuItem Header="重命名分支…" Tag="RenameBranch" Click="RunGitAction" />
-                            <MenuItem Header="删除分支…" Tag="DeleteBranch" Click="RunGitAction" />
-                            <Separator />
-                            <MenuItem Header="合并分支…" Tag="Merge" Click="RunGitAction" />
-                            <MenuItem Header="变基到分支…" Tag="Rebase" Click="RunGitAction" />
-                        </MenuItem>
-                        <MenuItem x:Name="GitRemoteMenu" Header="远端">
-                            <MenuItem x:Name="GitFetch" Header="获取…" Tag="Fetch" Click="RunGitAction" />
-                            <MenuItem x:Name="GitPull" Header="拉取…" Tag="Pull" Click="RunGitAction" />
-                            <MenuItem x:Name="GitPush" Header="推送…" Tag="Push" Click="RunGitAction" />
-                            <Separator />
-                            <MenuItem x:Name="GitAddRemote" Header="添加远端…" Tag="AddRemote" Click="RunGitAction" />
-                            <MenuItem Header="重命名远端…" Tag="RenameRemote" Click="RunGitAction" />
-                            <MenuItem Header="移除远端…" Tag="RemoveRemote" Click="RunGitAction" />
-                        </MenuItem>
-                        <MenuItem x:Name="GitStashMenu" Header="贮藏">
-                            <MenuItem x:Name="GitSaveStash" Header="保存贮藏…" Tag="SaveStash" Click="RunGitAction" />
-                            <MenuItem x:Name="GitApplyStash" Header="应用贮藏…" Tag="ApplyStash" Click="RunGitAction" />
-                            <MenuItem Header="弹出贮藏…" Tag="PopStash" Click="RunGitAction" />
-                            <MenuItem Header="删除贮藏…" Tag="DropStash" Click="RunGitAction" />
-                        </MenuItem>
-                        <MenuItem Header="操作">
-                            <MenuItem x:Name="GitCommitMenu" Header="所选提交">
-                                <MenuItem Header="浏览文件树…" Click="ShowGitTree" />
-                                <MenuItem Header="检出提交…" Tag="CheckoutCommit" Click="RunGitAction" />
-                                <MenuItem Header="拣选提交…" Tag="CherryPick" Click="RunGitAction" />
-                                <MenuItem Header="撤销提交…" Tag="Revert" Click="RunGitAction" />
-                                <MenuItem Header="从此处交互式变基…" Click="RebaseInteractively" />
-                                <MenuItem Header="验证提交签名…" Tag="VerifySignature" Click="RunGitAction" />
-                            </MenuItem>
-                            <MenuItem Header="创建标签…" Tag="NewTag" Click="RunGitAction" />
-                            <MenuItem Header="删除标签…" Tag="DeleteTag" Click="RunGitAction" />
-                            <MenuItem Header="从引用日志恢复…" Tag="RecoverBranch" Click="RunGitAction" />
-                            <MenuItem Header="子模块">
-                                <MenuItem Header="初始化或更新子模块…" Tag="UpdateSubmodule" Click="RunGitAction" />
-                                <MenuItem Header="同步子模块地址…" Tag="SyncSubmodule" Click="RunGitAction" />
-                            </MenuItem>
-                            <MenuItem Header="Git LFS">
-                                <MenuItem Header="拉取 LFS 内容…" Tag="LfsPull" Click="RunGitAction" />
-                                <MenuItem Header="添加 LFS 跟踪模式…" Tag="LfsTrack" Click="RunGitAction" />
-                                <MenuItem Header="取消 LFS 跟踪模式…" Tag="LfsUntrack" Click="RunGitAction" />
-                            </MenuItem>
-                            <MenuItem Header="Git Flow">
-                                <MenuItem Header="初始化 Git Flow…" Tag="GitFlowInit" Click="RunGitAction" />
-                                <MenuItem Header="开始功能分支…" Tag="GitFlowFeatureStart" Click="RunGitAction" />
-                                <MenuItem Header="完成功能分支…" Tag="GitFlowFeatureFinish" Click="RunGitAction" />
-                                <MenuItem Header="开始发布分支…" Tag="GitFlowReleaseStart" Click="RunGitAction" />
-                                <MenuItem Header="完成发布分支…" Tag="GitFlowReleaseFinish" Click="RunGitAction" />
-                                <MenuItem Header="开始热修复分支…" Tag="GitFlowHotfixStart" Click="RunGitAction" />
-                                <MenuItem Header="完成热修复分支…" Tag="GitFlowHotfixFinish" Click="RunGitAction" />
-                            </MenuItem>
-                            <MenuItem Header="GitHub 通知…" Click="ShowGitHubNotifications" />
-                            <Separator />
-                            <MenuItem Header="继续当前操作…" Tag="Continue" Click="RunGitAction" />
-                            <MenuItem Header="中止当前操作…" Tag="Abort" Click="RunGitAction" />
-                        </MenuItem>
-                    </Menu>
-                </StackPanel>
-            </DockPanel>
-        </Border>
-        <ListBox x:Name="RepositoryTabs" Grid.Row="1" Background="{StaticResource WorkbenchChrome}"
-                 BorderBrush="#444444" BorderThickness="0,0,0,1" Padding="0" Visibility="Collapsed"
-                 ItemsSource="{Binding ItemsSource, ElementName=Repositories}"
-                 SelectedIndex="{Binding SelectedIndex, ElementName=Repositories, Mode=TwoWay}"
-                 ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                 AutomationProperties.Name="仓库标签">
+        <Border x:Name="RepositoryBar" Visibility="Collapsed" BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,0,0,1">
+        <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="12,5"
+                 SelectionChanged="SelectRepository"
+                 ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 ScrollViewer.CanContentScroll="False" AutomationProperties.Name="仓库标签">
             <ListBox.ItemsPanel>
-                <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>
             </ListBox.ItemsPanel>
             <ListBox.ItemContainerStyle>
                 <Style TargetType="ListBoxItem">
                     <Setter Property="MinWidth" Value="125" />
-                    <Setter Property="Height" Value="24" />
-                    <Setter Property="Padding" Value="11,2" />
+                    <Setter Property="MinHeight" Value="28" />
+                    <Setter Property="Margin" Value="0,0,5,3" />
+                    <Setter Property="Padding" Value="10,4" />
+                    <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ListBoxItem">
-                                <Border x:Name="Tab" Background="{StaticResource WorkbenchChrome}" BorderBrush="#444444"
-                                        BorderThickness="0,0,1,0" Padding="{TemplateBinding Padding}">
-                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" CornerRadius="4,4,0,0"
+                                        BorderThickness="0,0,0,2" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="Tab" Property="Background" Value="#303030" />
+                                        <Setter TargetName="Tab" Property="Background" Value="{StaticResource WorkbenchHover}" />
                                     </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="Tab" Property="Background" Value="#393939" />
+                                        <Setter TargetName="Tab" Property="Background" Value="{StaticResource WorkbenchSelected}" />
+                                        <Setter TargetName="Tab" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                                        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
                                         <Setter Property="FontWeight" Value="SemiBold" />
+                                    </Trigger>
+                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                        <Setter TargetName="Tab" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                                    </Trigger>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                        <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
                                     </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
@@ -181,62 +258,88 @@
                 </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
-                <DataTemplate><TextBlock Text="{Binding Label}" ToolTip="{Binding Path}" /></DataTemplate>
+                <DataTemplate>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE8B7;" Margin="0,0,8,0" />
+                        <TextBlock Text="{Binding Label}" ToolTip="{Binding Path}" />
+                    </StackPanel>
+                </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>
-        <TextBlock x:Name="RepositoryStatus" Grid.Row="2" Foreground="#BCBCBC" TextWrapping="Wrap" Margin="10,3"
-                   AutomationProperties.LiveSetting="Polite" />
-        <TextBlock x:Name="WriteStatus" Grid.Row="3" Foreground="#BCBCBC" TextWrapping="Wrap" Margin="10,0,10,4"
-                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
-        <Grid x:Name="Browser" Grid.Row="4" Visibility="Collapsed">
+        </Border>
+        <Border Grid.Row="1" MaxWidth="420" Margin="20" Padding="28" CornerRadius="10"
+                Background="{StaticResource WorkbenchSidebar}" BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="1"
+                HorizontalAlignment="Center" VerticalAlignment="Center">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=Browser}" Value="Collapsed">
+                            <Setter Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <StackPanel HorizontalAlignment="Center">
+                <Border Width="44" Height="44" CornerRadius="10" Background="{StaticResource WorkbenchSelected}">
+                    <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE838;" FontSize="20" HorizontalAlignment="Center" />
+                </Border>
+                <TextBlock Text="版本变更" FontSize="20" FontWeight="SemiBold" Margin="0,12,0,5" HorizontalAlignment="Center" />
+                <TextBlock x:Name="EmptyWorkspaceMessage" Text="{Binding Text, ElementName=RepositoryStatus}" Foreground="{StaticResource WorkbenchMuted}"
+                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,16" />
+                <Button Content="打开工作区…" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Center"
+                        Tag="&#xED25;" ContentTemplate="{StaticResource IconButtonContent}"
+                        Click="BrowseWorkspace" Padding="14,6" />
+            </StackPanel>
+        </Border>
+        <Grid x:Name="Browser" Grid.Row="1" Visibility="Collapsed">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <Border Width="205" Background="{StaticResource WorkbenchSidebar}" BorderBrush="#444444" BorderThickness="0,0,1,0">
+            <Border Width="196" Background="{StaticResource WorkbenchSidebar}"
+                    BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,0,1,0">
                 <DockPanel>
-                    <StackPanel DockPanel.Dock="Top" Margin="5,4,5,5">
-                        <TextBlock Text="{Binding SelectedItem.Label, ElementName=Repositories}" Margin="8,1,4,4"
-                                   FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <Border DockPanel.Dock="Top" Padding="12,9" BorderBrush="{StaticResource WorkbenchLine}"
+                            BorderThickness="0,0,0,1">
+                        <TextBlock x:Name="RepositoryStatus" Foreground="{StaticResource WorkbenchMuted}" FontSize="12"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                   AutomationProperties.LiveSetting="Polite" />
+                    </Border>
+                    <Border DockPanel.Dock="Top" BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,0,0,1"
+                            Padding="7,5,7,6">
+                    <StackPanel>
                         <RadioButton x:Name="WorkingView" Content="工作区变更" Style="{StaticResource SidebarChoice}"
-                                     GroupName="VcsMainView" IsChecked="True" Checked="SelectView" />
-                        <RadioButton x:Name="HistoryView" Content="全部提交" Style="{StaticResource SidebarChoice}"
-                                     Tag="{Binding SelectedItem, ElementName=ReferenceList}"
-                                     GroupName="VcsMainView" Checked="SelectView" Click="ShowAllCommits" />
+                                     GroupName="VcsMainView" IsChecked="True" Checked="SelectView">
+                            <RadioButton.ContentTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE8F1;" Margin="0,0,9,0" />
+                                        <TextBlock Text="{Binding}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </RadioButton.ContentTemplate>
+                        </RadioButton>
+                        <RadioButton x:Name="HistoryView" Content="全部提交" Style="{StaticResource SidebarChoice}" Margin="0,2,0,0"
+                                     GroupName="VcsMainView" Checked="SelectView" Click="ShowAllCommits">
+                            <RadioButton.ContentTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE81C;" Margin="0,0,9,0" />
+                                        <TextBlock Text="{Binding}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </RadioButton.ContentTemplate>
+                        </RadioButton>
                     </StackPanel>
+                    </Border>
                     <DockPanel x:Name="ReferencePanel" Visibility="Collapsed">
-                        <TextBox x:Name="ReferenceFilter" DockPanel.Dock="Top" Padding="5,2" Margin="5,1,5,3"
+                        <TextBox x:Name="ReferenceFilter" DockPanel.Dock="Top" Padding="8,4" Margin="8,8,8,4"
                                  Style="{StaticResource HintTextBox}" Tag="筛选分支和标签"
                                  ToolTip="筛选分支、标签或贮藏" AutomationProperties.Name="筛选引用" TextChanged="FilterReferences" />
-                <ListBox x:Name="ReferenceList" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="SelectReference"
-                         AutomationProperties.Name="提交范围">
-                    <ListBox.GroupStyle>
-                        <GroupStyle>
-                            <GroupStyle.HeaderTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding Name}" Foreground="#BCBCBC" Padding="8,7,6,3" FontWeight="SemiBold">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding Name}" Value="">
-                                                        <Setter Property="Visibility" Value="Collapsed" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                </DataTemplate>
-                            </GroupStyle.HeaderTemplate>
-                        </GroupStyle>
-                    </ListBox.GroupStyle>
-                    <ListBox.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock Text="{Binding Display}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis"
-                                       Padding="5,3" />
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
+                        <TreeView x:Name="ReferenceList" BorderThickness="0" FontSize="13" Padding="4,3"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectedItemChanged="SelectReference"
+                                  AutomationProperties.Name="提交范围" />
                     </DockPanel>
                 </DockPanel>
             </Border>
@@ -246,26 +349,33 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <DockPanel x:Name="HistoryPanel" Visibility="Collapsed" Background="#292929">
-                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,5">
+                <Border x:Name="HistoryPanel" Visibility="Collapsed" Background="{StaticResource WorkbenchEditor}">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="8,6,8,6">
                         <Button x:Name="CompareHistoryButton" DockPanel.Dock="Right" Margin="5,0,0,0"
+                                Tag="&#xE8AB;" ContentTemplate="{StaticResource IconButtonContent}"
                                 Padding="8,3" Content="比较版本…" Click="CompareHistory" />
                         <Button x:Name="ClearSearchButton" DockPanel.Dock="Right" Margin="5,0,0,0"
                                 Padding="8,3" Content="清除" Click="ClearHistorySearch" Visibility="Collapsed" />
                         <Button x:Name="SearchHistoryButton" DockPanel.Dock="Right" Margin="5,0,0,0"
+                                Tag="&#xE721;" ContentTemplate="{StaticResource IconButtonContent}"
                                 Padding="8,3" Content="搜索" Click="SearchHistory" />
-                        <ComboBox x:Name="HistorySearchMode" DockPanel.Dock="Left" Width="94" Margin="0,0,5,0"
+                        <ComboBox x:Name="HistorySearchMode" DockPanel.Dock="Left" Width="96" Margin="0,0,5,0"
+                                  Style="{StaticResource CompactComboBox}"
                                   SelectedIndex="0" AutomationProperties.Name="搜索字段">
                             <ComboBoxItem Content="提交说明" />
                             <ComboBoxItem Content="作者" />
                         </ComboBox>
-                        <TextBox x:Name="HistorySearchBox" VerticalContentAlignment="Center" Padding="6,2"
+                        <TextBox x:Name="HistorySearchBox" VerticalContentAlignment="Center" Padding="8,4"
+                                 Style="{StaticResource HintTextBox}" Tag="搜索提交历史"
                                  ToolTip="搜索所选引用的提交历史（Ctrl+F）" AutomationProperties.Name="提交搜索" />
                     </DockPanel>
                     <Button x:Name="MoreHistoryButton" DockPanel.Dock="Bottom" Click="LoadMoreHistory"
-                            Content="载入更早记录" Visibility="Collapsed" Margin="0" />
+                            Content="载入更早记录" Visibility="Collapsed" Margin="6,4" Style="{StaticResource ToolbarButton}" />
                     <DataGrid x:Name="CommitList" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False"
-                              CanUserSortColumns="False" GridLinesVisibility="None" RowHeight="22" HeadersVisibility="Column"
+                              EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                              CanUserSortColumns="False" GridLinesVisibility="None" RowHeight="27" HeadersVisibility="Column"
+                              AlternationCount="2" AlternatingRowBackground="{StaticResource WorkbenchHistoryStripe}"
                               SelectionMode="Extended" SelectionChanged="SelectCommit" AutomationProperties.Name="提交历史">
                         <DataGrid.Columns>
                             <DataGridTemplateColumn x:Name="GraphColumn" Header="" Width="52" CanUserResize="False">
@@ -279,11 +389,12 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <DockPanel Margin="4,2">
-                                            <TextBlock x:Name="ReferenceLabel" DockPanel.Dock="Left" MaxWidth="144"
-                                                       Text="{Binding Commit.References}" Padding="4,1" Margin="0,0,6,0"
-                                                       Foreground="#FFDF89" Background="#553E15" FontSize="11"
-                                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                       ToolTip="{Binding Commit.References}" />
+                                            <Border x:Name="ReferenceLabel" DockPanel.Dock="Left" MaxWidth="144" Padding="5,1"
+                                                    Margin="0,0,7,0" VerticalAlignment="Center" CornerRadius="4"
+                                                    Background="{StaticResource WorkbenchSelected}" ToolTip="{Binding Commit.References}">
+                                                <TextBlock Text="{Binding Commit.References}" FontSize="11" TextTrimming="CharacterEllipsis"
+                                                           Foreground="{StaticResource WorkbenchAccent}" />
+                                            </Border>
                                             <TextBlock Text="{Binding Commit.Subject}" VerticalAlignment="Center"
                                                        TextTrimming="CharacterEllipsis" ToolTip="{Binding Commit.Subject}" />
                                         </DockPanel>
@@ -295,26 +406,35 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTextColumn Header="作者" Binding="{Binding Commit.Author}" Width="108" />
-                            <DataGridTextColumn Header="提交 / 修订" Binding="{Binding Commit.Abbreviation}" Width="103" />
-                            <DataGridTextColumn Header="时间" Binding="{Binding Commit.Date, StringFormat=yyyy-MM-dd HH:mm}" Width="137" />
+                            <DataGridTextColumn Header="作者" Binding="{Binding Commit.Author}" Width="108"
+                                                ElementStyle="{StaticResource CommitMetadata}" />
+                            <DataGridTextColumn Header="提交 / 修订" Binding="{Binding Commit.Abbreviation}" Width="103"
+                                                FontFamily="Consolas" ElementStyle="{StaticResource CommitMetadata}" />
+                            <DataGridTextColumn Header="时间" Binding="{Binding Commit.Date, StringFormat=yyyy-MM-dd HH:mm}" Width="137"
+                                                ElementStyle="{StaticResource CommitMetadata}" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>
-                <GridSplitter x:Name="HistorySplitter" Grid.Row="1" Height="6" HorizontalAlignment="Stretch"
-                              VerticalAlignment="Center" Background="Transparent" ResizeDirection="Rows"
+                </Border>
+                <GridSplitter x:Name="HistorySplitter" Grid.Row="1" Height="7" HorizontalAlignment="Stretch"
+                              VerticalAlignment="Center" Style="{StaticResource PaneSplitter}" ResizeDirection="Rows"
                               ResizeBehavior="PreviousAndNext" Visibility="Collapsed" />
                 <Grid Grid.Row="2">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Border x:Name="HistoryActions" Background="#292929" BorderBrush="#444444"
-                            BorderThickness="0,1,0,1" Padding="2,0" Visibility="Collapsed">
+                    <Border x:Name="HistoryActions" Background="{StaticResource WorkbenchSidebar}"
+                            BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,1,0,1"
+                            Padding="8,4" Visibility="Collapsed">
                         <DockPanel>
                             <Button x:Name="ReturnToCommitButton" DockPanel.Dock="Right" Padding="8,3" Margin="6,0,0,0"
                                     Content="返回提交" Click="ReturnToCommit" Visibility="Collapsed" />
+                            <TextBlock x:Name="HistorySelectionStatus" DockPanel.Dock="Right" Margin="8,0,4,0"
+                                       VerticalAlignment="Center" Foreground="{StaticResource WorkbenchMuted}"
+                                       Visibility="Collapsed" />
                             <ComboBox x:Name="ComparisonParent" DockPanel.Dock="Right" Width="195" DisplayMemberPath="Label"
+                                      Style="{StaticResource CompactComboBox}"
                                       SelectionChanged="SelectParent" Visibility="Collapsed"
                                       AutomationProperties.Name="差异基准父提交"
                                       ToolTip="{Binding SelectedItem.Id, RelativeSource={RelativeSource Self}}">
@@ -336,7 +456,7 @@
                     </Border>
                     <ContentControl x:Name="InlineTree" Grid.Row="1" Visibility="Collapsed"
                                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
-                    <ScrollViewer x:Name="CommitOverview" Grid.Row="1" Background="{StaticResource WorkbenchPanel}"
+                    <ScrollViewer x:Name="CommitOverview" Grid.Row="1" Background="{StaticResource WorkbenchEditor}"
                                   Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel Margin="19,11">
                             <Grid x:Name="CommitPeople">
@@ -369,21 +489,37 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="266" MinWidth="163" />
+                            <ColumnDefinition Width="248" MinWidth="190" />
                             <ColumnDefinition Width="6" />
                             <ColumnDefinition Width="*" MinWidth="280" />
                         </Grid.ColumnDefinitions>
-                            <Border Background="#292929" BorderBrush="#444444" BorderThickness="1">
+                            <Border Background="{StaticResource WorkbenchSidebar}">
                                 <Border.Resources>
                                     <DataTemplate DataType="{x:Type local:VcsChange}">
-                                        <DockPanel Margin="0,2" ToolTip="{Binding Label}">
+                                        <DockPanel ToolTip="{Binding Label}">
                                             <Border DockPanel.Dock="Left" Width="{Binding DisplayIndent}" />
-                                            <Border DockPanel.Dock="Left" Background="#815917" CornerRadius="2"
-                                                    Margin="0,0,6,0" Width="17">
-                                                <TextBlock Text="{Binding Status}" Foreground="#FFF1C8" TextAlignment="Center"
+                                            <Border DockPanel.Dock="Right" CornerRadius="3" Margin="6,0,0,0" Width="18" Height="17"
+                                                    VerticalAlignment="Center">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Background" Value="{StaticResource WorkbenchPanel}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Status}" Value="A">
+                                                                <Setter Property="Background" Value="{StaticResource WorkbenchDiffAdded}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding Status}" Value="D">
+                                                                <Setter Property="Background" Value="{StaticResource WorkbenchDiffRemoved}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBlock Text="{Binding Status}" Foreground="{StaticResource WorkbenchText}" TextAlignment="Center"
+                                                           VerticalAlignment="Center"
                                                            FontWeight="SemiBold" FontFamily="Consolas" FontSize="11" />
                                             </Border>
-                                            <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource WorkbenchIcon}" Text="&#xE8A5;"
+                                                       Foreground="{StaticResource WorkbenchMuted}" Margin="0,0,6,0" />
+                                            <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                         </DockPanel>
                                     </DataTemplate>
                                     <DataTemplate DataType="{x:Type local:ChangeFolder}">
@@ -391,12 +527,13 @@
                                             <Border DockPanel.Dock="Left" Width="{Binding Indent}" />
                                             <Button Style="{StaticResource ToolbarButton}" HorizontalAlignment="Left"
                                                     MinHeight="20" Padding="1,0" Click="ToggleChangeFolder"
-                                                    Content="{Binding Label}" AutomationProperties.Name="{Binding Name}" />
+                                                    Content="{Binding Label}" AutomationProperties.Name="{Binding Name}"
+                                                    Tag="&#xE8B7;" ContentTemplate="{StaticResource IconButtonContent}" />
                                         </DockPanel>
                                     </DataTemplate>
                                 </Border.Resources>
                                 <DockPanel>
-                                    <TextBox x:Name="FileFilter" DockPanel.Dock="Top" Margin="7,5,7,0" Padding="5,2"
+                                    <TextBox x:Name="FileFilter" DockPanel.Dock="Top" Margin="8,7,8,0" Padding="8,4"
                                              Style="{StaticResource HintTextBox}" Tag="筛选文件路径"
                                              AutomationProperties.Name="筛选文件路径" ToolTip="筛选文件路径"
                                              TextChanged="ChangeFileFilter" />
@@ -406,12 +543,16 @@
                                         <RowDefinition x:Name="StagedRow" Height="0" />
                                     </Grid.RowDefinitions>
                                     <DockPanel>
-                                        <DockPanel DockPanel.Dock="Top" Margin="8,5">
+                                        <Border DockPanel.Dock="Top" Padding="10,5" BorderBrush="{StaticResource WorkbenchLine}"
+                                                BorderThickness="0,0,0,1">
+                                        <DockPanel>
                                             <Button x:Name="StageButton" DockPanel.Dock="Right" Content="暂存所选"
                                                     Click="StageSelected" Padding="7,2" MinHeight="24" Margin="4,0,0,0" />
                                             <TextBlock x:Name="UnstagedHeading" Text="文件" FontWeight="SemiBold" VerticalAlignment="Center" />
                                         </DockPanel>
+                                        </Border>
                                         <ListBox x:Name="ChangedFiles" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
+                                                 VirtualizingPanel.VirtualizationMode="Recycling"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.IsVirtualizingWhenGrouping="True"
                                                  SelectionMode="Extended"
                                                  SelectionChanged="SelectFile" AutomationProperties.Name="变更文件">
@@ -419,7 +560,7 @@
                                                 <GroupStyle>
                                                     <GroupStyle.HeaderTemplate>
                                                         <DataTemplate>
-                                                            <TextBlock Text="{Binding Name}" Background="#303030" Foreground="#BCBCBC"
+                                                            <TextBlock Text="{Binding Name}" Background="{StaticResource WorkbenchPanel}" Foreground="{StaticResource WorkbenchMuted}"
                                                                        Padding="10,6" FontWeight="SemiBold" />
                                                         </DataTemplate>
                                                     </GroupStyle.HeaderTemplate>
@@ -428,7 +569,7 @@
                                         </ListBox>
                                     </DockPanel>
                                     <DockPanel x:Name="StagedPanel" Grid.Row="1" Visibility="Collapsed">
-                                        <Border DockPanel.Dock="Top" BorderBrush="#444444" BorderThickness="0,1,0,0" Padding="8,5">
+                                        <Border DockPanel.Dock="Top" BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,1,0,0" Padding="8,5">
                                             <DockPanel>
                                                 <Button x:Name="UnstageButton" DockPanel.Dock="Right" Content="取消暂存"
                                                         Click="UnstageSelected" Padding="7,2" MinHeight="24" Margin="4,0,0,0" />
@@ -436,6 +577,7 @@
                                             </DockPanel>
                                         </Border>
                                         <ListBox x:Name="StagedFiles" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
+                                                 VirtualizingPanel.VirtualizationMode="Recycling"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionMode="Extended"
                                                  SelectionChanged="SelectFile"
                                                  AutomationProperties.Name="已暂存文件" />
@@ -443,15 +585,20 @@
                                 </Grid>
                                 </DockPanel>
                             </Border>
-                        <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch" Background="Transparent" />
-                        <Border Grid.Column="2" Background="#292929" BorderBrush="#444444" BorderThickness="1">
+                        <GridSplitter Grid.Column="1" Grid.RowSpan="2" Width="8" HorizontalAlignment="Stretch"
+                                      ResizeDirection="Columns" Style="{StaticResource PaneSplitter}" />
+                        <Border Grid.Column="2" Grid.RowSpan="2" Background="{StaticResource WorkbenchEditor}">
                             <DockPanel>
-                                <Border DockPanel.Dock="Top" Padding="6,3" BorderBrush="#444444" BorderThickness="0,0,0,1">
+                                <Border DockPanel.Dock="Top" Padding="10,6" Background="{StaticResource WorkbenchSidebar}"
+                                        BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,0,0,1">
                                     <DockPanel>
-                                        <ToggleButton x:Name="RawView" DockPanel.Dock="Right" Padding="9,4" Margin="8,0,0,0"
-                                                      Content="补丁" Checked="ToggleDiff" Unchecked="ToggleDiff" IsEnabled="False" />
-                                        <ToggleButton x:Name="SplitDiff" DockPanel.Dock="Right" Padding="8,3" Margin="6,0,0,0"
-                                                      Content="左右对照" Checked="ChangeDiffLayout" Unchecked="ChangeDiffLayout" />
+                                        <ComboBox x:Name="DiffLayout" DockPanel.Dock="Right" Width="102" Margin="6,0,0,0"
+                                                  Style="{StaticResource CompactComboBox}" SelectedIndex="0" Visibility="Collapsed"
+                                                  SelectionChanged="SelectDiffLayout" AutomationProperties.Name="差异视图">
+                                            <ComboBoxItem Content="单栏差异" />
+                                            <ComboBoxItem x:Name="SplitDiffLayout" Content="左右对照" />
+                                            <ComboBoxItem x:Name="RawDiffLayout" Content="原始补丁" />
+                                        </ComboBox>
                                         <Button x:Name="ApplyHunkButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="暂存此块" Click="ApplyHunk" Visibility="Collapsed" />
                                         <Button x:Name="ApplyLinesButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
@@ -459,12 +606,25 @@
                                         <Button x:Name="ResolveConflictButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="解决冲突…" Click="ResolveConflict" Visibility="Collapsed" />
                                         <Button x:Name="ShowImageButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
+                                                Tag="&#xE8B9;" ContentTemplate="{StaticResource IconButtonContent}"
                                                 Content="图片对比…" Click="CompareImage" Visibility="Collapsed" />
-                                        <TextBlock x:Name="DiffTitle" Text="文件差异" FontWeight="SemiBold" VerticalAlignment="Center"
+                                        <TextBlock DockPanel.Dock="Left" Style="{StaticResource WorkbenchIcon}"
+                                                   Text="&#xE8A5;" Margin="0,0,8,0" />
+                                        <TextBlock x:Name="DiffTitle" Text="文件差异" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                     </DockPanel>
                                 </Border>
-                                <DockPanel DockPanel.Dock="Top" Margin="6,2,6,2">
+                                <Border DockPanel.Dock="Top" BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,0,0,1"
+                                        Padding="10,5">
+                                <DockPanel>
+                                    <ComboBox x:Name="EncodingChoice" DockPanel.Dock="Right" Width="102" Margin="6,0,0,0"
+                                              SelectedIndex="0" IsEnabled="False" Style="{StaticResource CompactComboBox}"
+                                              ToolTip="差异文本编码" AutomationProperties.Name="差异文本编码"
+                                              SelectionChanged="ChangePatchEncoding">
+                                        <ComboBoxItem Content="自动识别" />
+                                        <ComboBoxItem Content="UTF-8 / BOM" />
+                                        <ComboBoxItem Content="GBK" />
+                                    </ComboBox>
                                     <StackPanel x:Name="HunkNavigation" DockPanel.Dock="Right" Orientation="Horizontal"
                                                 Visibility="Collapsed">
                                         <Button x:Name="PreviousHunk" Content="上一处" Click="JumpDiffHunk"
@@ -473,22 +633,24 @@
                                         <Button x:Name="NextHunk" Content="下一处" Click="JumpDiffHunk"
                                                 MinHeight="23" Padding="5,1" Margin="3,0,0,0" />
                                     </StackPanel>
-                                    <TextBlock x:Name="DiffStatus" Foreground="#BCBCBC" TextWrapping="Wrap" VerticalAlignment="Center"
+                                    <TextBlock x:Name="DiffStatus" Foreground="{StaticResource WorkbenchMuted}" TextWrapping="Wrap" VerticalAlignment="Center"
                                                AutomationProperties.LiveSetting="Polite" />
                                 </DockPanel>
+                                </Border>
                                 <Grid>
                                     <DataGrid x:Name="SideBySide" AutoGenerateColumns="False" IsReadOnly="True"
-                                              SelectionMode="Extended" RowHeight="19" SelectionChanged="SelectDiffLine"
+                                              EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                              SelectionMode="Extended" RowHeight="23" SelectionChanged="SelectDiffLine"
                                               CanUserAddRows="False" CanUserReorderColumns="False" CanUserSortColumns="False"
-                                              HeadersVisibility="None" GridLinesVisibility="Vertical" VerticalGridLinesBrush="#373737"
-                                              Background="#292929" BorderThickness="0" Visibility="Collapsed"
+                                              HeadersVisibility="None" GridLinesVisibility="Vertical" VerticalGridLinesBrush="{StaticResource WorkbenchLine}"
+                                              Background="{StaticResource WorkbenchEditor}" BorderThickness="0" Visibility="Collapsed"
                                               AutomationProperties.Name="左右差异">
                                         <DataGrid.Columns>
-                                            <DataGridTextColumn Header="" Binding="{Binding LeftNumber}" Width="47"
+                                            <DataGridTextColumn Header="" Binding="{Binding LeftNumber}" Width="44"
                                                                 ElementStyle="{StaticResource LineNumber}" />
                                             <DataGridTextColumn x:Name="OldDiffColumn" Header="之前" Binding="{Binding Left}" Width="*"
                                                                 ElementStyle="{StaticResource RemovedText}" />
-                                            <DataGridTextColumn Header="" Binding="{Binding RightNumber}" Width="47"
+                                            <DataGridTextColumn Header="" Binding="{Binding RightNumber}" Width="44"
                                                                 ElementStyle="{StaticResource LineNumber}" />
                                             <DataGridTextColumn x:Name="NewDiffColumn" Header="之后" Binding="{Binding Right}" Width="*"
                                                                 ElementStyle="{StaticResource AddedText}" />
@@ -502,41 +664,29 @@
                                 </Grid>
                             </DockPanel>
                         </Border>
-                            <Border x:Name="CommitPanel" Grid.Row="1" Grid.Column="2" Background="#292929"
-                                    BorderBrush="#444444" BorderThickness="1" Margin="0" Padding="7"
-                                    Visibility="Collapsed">
-                                <Grid>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-                                    <DockPanel>
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                            <CheckBox x:Name="SignCommit" Content="签名" Padding="4,0" Margin="0,0,9,0" />
-                                            <CheckBox x:Name="AmendCommit" Content="修订上次提交"
-                                                      Checked="ChangeAmend" Unchecked="ChangeAmend" Padding="4,0" />
-                                        </StackPanel>
-                                        <Label Content="提交说明" Target="{Binding ElementName=CommitMessage}" Padding="0,0,0,4" />
-                                    </DockPanel>
-                                    <DockPanel Grid.Row="1">
-                                        <StackPanel DockPanel.Dock="Right" Width="160" Margin="8,0,0,0">
-                                            <Button x:Name="CommitButton" Click="CommitSelected" Content="提交" Margin="0"
-                                                    IsEnabled="False" />
-                                            <TextBlock x:Name="CommitScope" Foreground="#BCBCBC" FontSize="12"
-                                                       TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,0" />
-                                        </StackPanel>
-                                        <StackPanel>
-                                            <TextBox x:Name="CommitMessage" Padding="5,3" TextChanged="CommitMessageChanged"
-                                                     Style="{StaticResource HintTextBox}" Tag="提交标题"
-                                                     ToolTip="提交标题" AutomationProperties.Name="提交标题" />
-                                            <TextBox x:Name="CommitDescription" Height="39" TextWrapping="Wrap" AcceptsReturn="True"
-                                                     Style="{StaticResource HintTextBox}" Tag="提交正文（可选）"
-                                                     Margin="0,3,0,0" Padding="5,3" VerticalScrollBarVisibility="Auto"
-                                                     TextChanged="CommitMessageChanged" ToolTip="提交正文" AutomationProperties.Name="提交正文" />
-                                        </StackPanel>
-                                    </DockPanel>
-                                </Grid>
-                            </Border>
+                        <Border x:Name="CommitPanel" Grid.Row="1" Padding="10" Visibility="Collapsed"
+                                Background="{StaticResource WorkbenchSidebar}" BorderBrush="{StaticResource WorkbenchLine}"
+                                BorderThickness="0,1,0,0">
+                            <StackPanel>
+                                <TextBox x:Name="CommitMessage" Padding="7,5" TextChanged="CommitMessageChanged"
+                                         Style="{StaticResource HintTextBox}" Tag="提交标题"
+                                         ToolTip="提交标题" AutomationProperties.Name="提交标题" />
+                                <TextBox x:Name="CommitDescription" Height="52" TextWrapping="Wrap" AcceptsReturn="True"
+                                         Style="{StaticResource HintTextBox}" Tag="提交正文（可选）"
+                                         Margin="0,5,0,0" Padding="7,5" VerticalScrollBarVisibility="Auto"
+                                         TextChanged="CommitMessageChanged" ToolTip="提交正文" AutomationProperties.Name="提交正文" />
+                                <WrapPanel Margin="0,6,0,0">
+                                    <CheckBox x:Name="AmendCommit" Content="修订上次提交" Margin="0,1,10,1"
+                                              Checked="ChangeAmend" Unchecked="ChangeAmend" />
+                                    <CheckBox x:Name="SignCommit" Content="签名" Margin="0,1" />
+                                </WrapPanel>
+                                <Button x:Name="CommitButton" Click="CommitSelected" Content="提交" Margin="0,7,0,0"
+                                        Tag="&#xE8FB;" ContentTemplate="{StaticResource IconButtonContent}"
+                                        Style="{StaticResource PrimaryButton}" IsEnabled="False" />
+                                <TextBlock x:Name="CommitScope" Foreground="{StaticResource WorkbenchMuted}" FontSize="12"
+                                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,5,0,0" />
+                            </StackPanel>
+                        </Border>
                     </Grid>
                 </Grid>
             </Grid>

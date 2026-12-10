@@ -48,7 +48,7 @@ public partial class VcsView
         if (CommitButton is null || StagedFiles is null || CommitDescription is null)
             return;
 
-        var git = Repositories.SelectedItem is VcsRepository { Kind: RepositoryKind.Git };
+        var git = RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git };
         var working = HistoryView.IsChecked != true;
         var state = _working;
         var files = state?.Changes ?? [];
@@ -79,13 +79,11 @@ public partial class VcsView
             && (git ? !conflict && (amend && AmendCommit.IsEnabled || !amend && stageCount > 0)
                 : svnCount > 0 && svnCount == selected.Length);
         CommitMessage.IsReadOnly = CommitDescription.IsReadOnly = _writing;
-        Repositories.IsEnabled = !_writing && Repositories.HasItems;
-        RepositoryTabs.IsEnabled = Repositories.IsEnabled;
+        RepositoryTabs.IsEnabled = !_writing && RepositoryTabs.HasItems;
         ReferenceList.IsEnabled = !_writing;
-        VcsRefresh.IsEnabled = !_writing && _workspace is { Availability: WorkspaceAvailability.Available };
-        WorkingView.IsEnabled = HistoryView.IsEnabled = !_writing && Repositories.SelectedItem is VcsRepository;
+        WorkingView.IsEnabled = HistoryView.IsEnabled = !_writing && RepositoryTabs.SelectedItem is VcsRepository;
         ChangedFiles.IsEnabled = StagedFiles.IsEnabled = !_writing;
-        UpdateGitToolbar();
+        NotifyRepositoryMenuChanged();
         UpdateHunkButton();
         UpdateConflictButton();
         UpdateImageButton();
@@ -95,7 +93,7 @@ public partial class VcsView
     {
         UpdateWriteControls();
         if (AmendCommit?.IsChecked != true || _working?.Index is not { Head: not "(initial)" } index
-            || Repositories.SelectedItem is not VcsRepository repository
+            || RepositoryTabs.SelectedItem is not VcsRepository repository
             || CommitMessage.Text.Length > 0 || CommitDescription.Text.Length > 0)
             return;
         try
@@ -113,21 +111,21 @@ public partial class VcsView
         }
         catch (OperationCanceledException)
         {
-            ShowWriteStatus("读取上次提交说明超时。");
+            RecordOperation(repository, "读取上次提交说明", "读取上次提交说明超时。", VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or Win32Exception)
         {
-            ShowWriteStatus(error.Message);
+            RecordOperation(repository, "读取上次提交说明", error.Message, VcsOperationResult.Failed);
         }
     }
 
-    private async void StageSelected(object sender, RoutedEventArgs e) => await ChangeStageAsync(unstage: false);
+    internal async void StageSelected(object sender, RoutedEventArgs e) => await ChangeStageAsync(unstage: false);
     private async void UnstageSelected(object sender, RoutedEventArgs e) => await ChangeStageAsync(unstage: true);
 
     private async Task ChangeStageAsync(bool unstage)
     {
         var button = unstage ? UnstageButton : StageButton;
-        if (!button.IsEnabled || Repositories.SelectedItem is not VcsRepository repository)
+        if (!button.IsEnabled || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
 
         var list = unstage ? StagedFiles : ChangedFiles;
@@ -136,23 +134,24 @@ public partial class VcsView
         var result = unstage ? "已取消暂存。" : git ? "已暂存所选文件。" : "已将所选项加入版本控制。";
         if (git && _previewFile is { } file)
             _rememberedFile = file with { Area = unstage ? ChangeArea.Working : ChangeArea.Staged };
-        await RunWriteAsync(repository, async token =>
+        var operation = unstage ? "取消暂存" : git ? "暂存文件" : "加入版本控制";
+        await RunWriteAsync(repository, operation, async token =>
         {
             await VcsReader.StageAsync(repository, chosen, unstage, token);
             return result;
         });
     }
 
-    private async void CommitSelected(object sender, RoutedEventArgs e)
+    internal async void CommitSelected(object sender, RoutedEventArgs e)
     {
-        if (!CommitButton.IsEnabled || _working is not { } state || Repositories.SelectedItem is not VcsRepository repository)
+        if (!CommitButton.IsEnabled || _working is not { } state || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
 
         var message = (_drafts.GetValueOrDefault(repository) ?? new(CommitMessage.Text, CommitDescription.Text)).Message;
         var amend = repository.Kind == RepositoryKind.Git && AmendCommit.IsChecked == true;
         var sign = repository.Kind == RepositoryKind.Git && SignCommit.IsChecked == true;
         var selected = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
-        await RunWriteAsync(repository, async token =>
+        await RunWriteAsync(repository, amend ? "修订提交" : "提交", async token =>
         {
             var result = await VcsReader.CommitAsync(repository, state.Index, selected, message, token, amend, sign);
             var output = result.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -161,7 +160,23 @@ public partial class VcsView
         }, committed: true);
     }
 
-    private async Task RunWriteAsync(VcsRepository repository, Func<CancellationToken, Task<string>> write, bool committed = false)
+    internal async Task UpdateSvnAsync()
+    {
+        if (_writing || _comparingVersions || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Svn } repository)
+            return;
+        if (MessageBox.Show(Window.GetWindow(this), $"将工作副本更新到最新修订？\n\n{repository.Path}",
+                "SVN 更新", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        await RunWriteAsync(repository, "更新工作副本", async token =>
+        {
+            await VcsReader.UpdateSvnAsync(repository, token);
+            return "SVN 工作副本更新完成。";
+        });
+    }
+
+    private async Task RunWriteAsync(VcsRepository repository, string operation,
+        Func<CancellationToken, Task<string>> write, bool committed = false)
     {
         if (_closed || _writing)
             return;
@@ -171,7 +186,7 @@ public partial class VcsView
         ResetRead();
         _writing = true;
         UpdateWriteControls();
-        ShowWriteStatus(committed ? "正在提交…" : "正在更新文件状态…");
+        var outcome = VcsOperationResult.Succeeded;
         string result;
         try
         {
@@ -191,11 +206,13 @@ public partial class VcsView
         }
         catch (OperationCanceledException)
         {
+            outcome = VcsOperationResult.TimedOut;
             result = "操作超时。列表将刷新，请核对当前状态和历史。";
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or Win32Exception or XmlException)
         {
+            outcome = VcsOperationResult.Failed;
             result = error.Message;
         }
         finally
@@ -203,25 +220,22 @@ public partial class VcsView
             _writing = false;
         }
 
+        RecordOperation(repository, operation, result, outcome);
         if (_closed)
             return;
         UpdateWriteControls();
-        if (_workspace?.Id == workspace && Equals(Repositories.SelectedItem, repository))
+        if (_workspace?.Id == workspace && Equals(RepositoryTabs.SelectedItem, repository))
         {
             if (didCommit)
             {
                 _rememberedCommit = null;
                 ResetHistoryScope();
             }
-            ShowWriteStatus(result);
             LoadRepository();
         }
     }
 
-    private void ShowWriteStatus(string message)
-    {
-        WriteStatus.Text = message;
-        WriteStatus.ToolTip = message;
-        WriteStatus.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
+    private void RecordOperation(VcsRepository? repository, string operation, string message,
+        VcsOperationResult result = VcsOperationResult.Succeeded) =>
+        _session?.RecordVcsOperation(repository, operation, result, message);
 }

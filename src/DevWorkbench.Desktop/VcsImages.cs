@@ -63,7 +63,7 @@ internal static partial class VcsReader
     }
 }
 
-internal sealed class ImageComparisonWindow : Window
+internal sealed class ImageComparisonWindow : WorkbenchDialog
 {
     internal ImageComparisonWindow(string path, BitmapSource? before, BitmapSource? after)
     {
@@ -87,7 +87,8 @@ internal sealed class ImageComparisonWindow : Window
 
         if (before is not null && after is not null)
         {
-            var overlay = new Grid { Background = Brushes.WhiteSmoke };
+            var overlay = new Grid();
+            overlay.SetResourceReference(Panel.BackgroundProperty, "WorkbenchChrome");
             var back = new Image { Source = before, Stretch = Stretch.Uniform, Margin = new(8) };
             var front = new Image { Source = after, Stretch = Stretch.Uniform, Opacity = .5, Margin = new(8) };
             overlay.Children.Add(back);
@@ -120,7 +121,8 @@ internal sealed class ImageComparisonWindow : Window
 
     private static DockPanel CreateSide(string label, BitmapSource? source)
     {
-        var panel = new DockPanel { Margin = new(7), Background = Brushes.WhiteSmoke };
+        var panel = new DockPanel { Margin = new(7) };
+        panel.SetResourceReference(Panel.BackgroundProperty, "WorkbenchChrome");
         var header = new TextBlock { Text = label, Padding = new Thickness(6, 4, 6, 4) };
         DockPanel.SetDock(header, Dock.Top);
         panel.Children.Add(header);
@@ -138,7 +140,7 @@ public partial class VcsView
         if (ShowImageButton is null)
             return;
         var available = _previewFile is { Area: not ChangeArea.Conflict } file && VcsReader.IsImage(file.Path)
-            && Repositories.SelectedItem is VcsRepository { Kind: RepositoryKind.Git };
+            && RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git };
         ShowImageButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         ShowImageButton.IsEnabled = available && !_writing && !_openingGitAction;
     }
@@ -146,14 +148,14 @@ public partial class VcsView
     private async void CompareImage(object sender, RoutedEventArgs e)
     {
         if (!ShowImageButton.IsEnabled || _previewFile is not { } file
-            || Repositories.SelectedItem is not VcsRepository repository)
+            || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
         var commit = HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null;
         var parent = ComparisonParent.SelectedItem as ParentChoice;
-        var pair = _revisionPair;
+        var pair = ActiveComparison;
         _openingGitAction = true;
         UpdateImageButton();
-        UpdateGitToolbar();
+        NotifyRepositoryMenuChanged();
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -161,23 +163,24 @@ public partial class VcsView
                 pair is null ? commit : VcsReader.AsCommit(pair.To), pair?.From ?? parent?.Id, timeout.Token);
             var before = ImageComparisonWindow.Decode(bytes.Before);
             var after = ImageComparisonWindow.Decode(bytes.After);
-            if (!_closed && Equals(Repositories.SelectedItem, repository) && _previewFile == file)
+            if (!_closed && Equals(RepositoryTabs.SelectedItem, repository) && _previewFile == file
+                && ActiveComparison == pair)
                 new ImageComparisonWindow(file.Label, before, after) { Owner = Window.GetWindow(this) }.ShowDialog();
         }
         catch (OperationCanceledException)
         {
-            ShowWriteStatus("读取图片超时。");
+            RecordOperation(repository, "图片对比", "读取图片超时。", VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or Win32Exception or NotSupportedException or FormatException)
         {
-            ShowWriteStatus($"无法预览图片。{error.Message}");
+            RecordOperation(repository, "图片对比", $"无法预览图片。{error.Message}", VcsOperationResult.Failed);
         }
         finally
         {
             _openingGitAction = false;
             UpdateImageButton();
-            UpdateGitToolbar();
+            NotifyRepositoryMenuChanged();
         }
     }
 }

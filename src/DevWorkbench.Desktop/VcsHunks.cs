@@ -12,8 +12,8 @@ internal static partial class VcsReader
     internal static bool CanApplyHunk(VcsChange file) => file is
         { Status: "M", OldPath: null, Area: ChangeArea.Working or ChangeArea.Staged };
 
-    internal static async Task ApplyHunkAsync(VcsRepository repository, VcsChange file, string preview, int hunk,
-        GitIndexState expected, CancellationToken token, DiffLine[]? selection = null)
+    internal static async Task ApplyHunkAsync(VcsRepository repository, VcsChange file, VcsPatch preview, int hunk,
+        GitIndexState expected, CancellationToken token, DiffLine[]? selection = null, bool discard = false)
     {
         await RequireGitRootAsync(repository, token);
         var working = await WorkingAsync(repository, token);
@@ -22,29 +22,31 @@ internal static partial class VcsReader
         var patch = await PatchAsync(repository, file, null, token);
         if (patch != preview)
             throw new InvalidDataException("文件差异已变化，请重新选择变更块。");
-        if (patch.Contains('\uFFFD'))
-            throw new InvalidDataException("文本编码无法无损转换。可以按文件暂存。");
-
-        var lines = patch.Split('\n');
+        var lines = patch.Content.Split('\n');
         var starts = Enumerable.Range(0, lines.Length).Where(i => lines[i].StartsWith("@@ ", StringComparison.Ordinal)).ToArray();
         if (!CanApplyHunk(file) || hunk < 0 || hunk >= starts.Length
             || lines.Count(line => line.StartsWith("diff --git ", StringComparison.Ordinal)) != 1)
             throw new InvalidDataException("无法从当前差异中提取所选变更块。");
+        if (discard && (file.Area != ChangeArea.Working
+            || lines.Take(starts[0]).Any(line => line.StartsWith("index ", StringComparison.Ordinal)
+                && (line.EndsWith(" 120000", StringComparison.Ordinal) || line.EndsWith(" 160000", StringComparison.Ordinal)))))
+            throw new InvalidDataException("只能撤销普通文件的未暂存文本改动。");
 
         // Keep only the file headers so a simultaneous mode change does not enter the index with the text.
         var headers = lines.Take(starts[0]).Where(line => line.StartsWith("diff --git ", StringComparison.Ordinal)
             || line.StartsWith("--- ", StringComparison.Ordinal) || line.StartsWith("+++ ", StringComparison.Ordinal));
         var end = hunk + 1 < starts.Length ? starts[hunk + 1] : lines.Length;
-        var reverse = file.Area == ChangeArea.Staged;
+        var reverse = discard || file.Area == ChangeArea.Staged;
         var block = lines[starts[hunk]..end];
         var body = selection is null ? block : SelectLines(block, selection, reverse);
         var selected = string.Join('\n', headers.Concat(body)).TrimEnd('\n') + "\n";
         var temp = Path.Combine(Path.GetTempPath(), $"DevWorkbench-hunk-{Guid.NewGuid():N}.diff");
         try
         {
-            await File.WriteAllTextAsync(temp, selected, token);
+            await File.WriteAllBytesAsync(temp, System.Text.Encoding.Latin1.GetBytes(selected), token);
             string[] direction = reverse && selection is null ? ["--reverse"] : [];
-            await CheckedAsync(repository, token, ["apply", "--cached", "--whitespace=nowarn", .. direction, "--", temp]);
+            string[] destination = discard ? [] : ["--cached"];
+            await CheckedAsync(repository, token, ["apply", .. destination, "--whitespace=nowarn", .. direction, "--", temp]);
         }
         finally
         {
@@ -150,14 +152,14 @@ public partial class VcsView
         if (ApplyHunkButton is null || ApplyLinesButton is null || SideBySide is null)
             return;
         var available = _previewFile is { } file && VcsReader.CanApplyHunk(file) && _working?.Index is not null
-            && Repositories.SelectedItem is VcsRepository { Kind: RepositoryKind.Git }
-            && SideBySide.Visibility == Visibility.Visible && HistoryView.IsChecked != true;
+            && RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git }
+            && SideBySide.Visibility == Visibility.Visible && HistoryView.IsChecked != true && _previewPatch is { IsRaw: true };
         ApplyHunkButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         ApplyLinesButton.Visibility = ApplyHunkButton.Visibility;
         var details = SideBySide.SelectedItems.OfType<DiffLine>().ToArray();
         var singleHunk = details.Length > 0 && details[0].HunkIndex >= 0
             && details.All(line => line.HunkIndex == details[0].HunkIndex);
-        ApplyHunkButton.IsEnabled = available && !_writing && singleHunk;
+        ApplyHunkButton.IsEnabled = available && !_writing && !_refreshingPreview && singleHunk;
         ApplyLinesButton.IsEnabled = ApplyHunkButton.IsEnabled && details.Any(line => line.Added || line.Removed);
         var staged = _previewFile?.Area == ChangeArea.Staged;
         ApplyHunkButton.Content = staged ? "取消暂存此块" : "暂存此块";
@@ -167,18 +169,27 @@ public partial class VcsView
     private async void ApplyHunk(object sender, RoutedEventArgs e) => await ApplyDiffSelection(linesOnly: false);
     private async void ApplyLines(object sender, RoutedEventArgs e) => await ApplyDiffSelection(linesOnly: true);
 
-    private async Task ApplyDiffSelection(bool linesOnly)
+    private async Task ApplyDiffSelection(bool linesOnly, bool discard = false)
     {
         if (!(linesOnly ? ApplyLinesButton : ApplyHunkButton).IsEnabled
             || _previewFile is not { } file || _working?.Index is not { } index
-            || Repositories.SelectedItem is not VcsRepository repository || SideBySide.SelectedItem is not DiffLine line)
+            || RepositoryTabs.SelectedItem is not VcsRepository repository || SideBySide.SelectedItem is not DiffLine line)
             return;
-        var preview = RawDiff.Text;
+        if (_previewPatch is not { } preview)
+            return;
         var selection = linesOnly ? SideBySide.SelectedItems.OfType<DiffLine>().ToArray() : null;
-        await RunWriteAsync(repository, async token =>
+        var target = linesOnly ? "所选行" : "所选变更块";
+        if (discard && (file.Area != ChangeArea.Working || MessageBox.Show(Window.GetWindow(this),
+            $"要撤销「{file.DisplayName}」中的{target}吗？这些改动将恢复为暂存区版本。",
+            "撤销未暂存改动", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes))
+            return;
+
+        var operation = discard ? "撤销" : file.Area == ChangeArea.Staged ? "取消暂存" : "暂存";
+        await RunWriteAsync(repository, $"{operation}{target}", async token =>
         {
-            await VcsReader.ApplyHunkAsync(repository, file, preview, line.HunkIndex, index, token, selection);
-            var target = linesOnly ? "所选行" : "所选变更块";
+            await VcsReader.ApplyHunkAsync(repository, file, preview, line.HunkIndex, index, token, selection, discard);
+            if (discard)
+                return $"已撤销{target}的未暂存改动。";
             return file.Area == ChangeArea.Staged ? $"已取消暂存{target}。" : $"已暂存{target}。";
         });
     }

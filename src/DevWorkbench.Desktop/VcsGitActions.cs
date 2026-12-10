@@ -11,7 +11,9 @@ internal enum GitAction
     CheckoutCommit, NewTag, DeleteTag, RecoverBranch, Merge, Rebase, CherryPick, Revert, Continue, Abort,
     UpdateSubmodule, SyncSubmodule, LfsPull, LfsTrack, LfsUntrack, VerifySignature,
     GitFlowInit, GitFlowFeatureStart, GitFlowFeatureFinish, GitFlowReleaseStart, GitFlowReleaseFinish,
-    GitFlowHotfixStart, GitFlowHotfixFinish
+    GitFlowHotfixStart, GitFlowHotfixFinish,
+    CheckoutWorktree, FastForwardBranch, SetBranchUpstream, UnsetBranchUpstream, CreatePullRequest,
+    TrackRemoteUpstream, DeleteRemoteBranch
 }
 
 internal sealed record GitChoice(string Value, string Label, string? ObjectId = null)
@@ -19,11 +21,36 @@ internal sealed record GitChoice(string Value, string Label, string? ObjectId = 
     public override string ToString() => Label;
 }
 
+internal sealed record GitLocalBranch(string Name, string Head, string UpstreamRemote, string UpstreamRef);
+
 internal sealed record GitRepositoryState(VcsReference[] References, string[] Remotes, GitChoice[] Stashes,
-    string Branch, string UpstreamRemote, string UpstreamRef, string? Operation, string Head, GitChoice[] Reflog)
+    string Branch, string? Operation, string Head, GitChoice[] Reflog, GitLocalBranch[] LocalBranches)
 {
     public bool HasCommit => Head.Length > 0;
+    public GitLocalBranch? CurrentBranch => LocalBranches.FirstOrDefault(item => item.Name == Branch);
+    public string UpstreamRemote => CurrentBranch?.UpstreamRemote ?? "";
+
+    public IEnumerable<GitRemoteBranch> RemoteBranches(string remote)
+    {
+        const string prefix = "refs/remotes/";
+        var remotePrefix = $"{prefix}{remote}/";
+        return References.Where(reference => reference.Name.StartsWith(remotePrefix, StringComparison.Ordinal)
+                && !Remotes.Any(other => other.Length > remote.Length && reference.Name.StartsWith($"{prefix}{other}/", StringComparison.Ordinal)))
+            .Select(reference => new GitRemoteBranch(remote, $"refs/heads/{reference.Name[remotePrefix.Length..]}", reference.Target));
+    }
 }
+
+internal sealed record GitRemoteBranch(string Remote, string Ref, string? Head = null)
+{
+    public string Name => Ref["refs/heads/".Length..];
+    public string Label => $"{Remote}/{Name}";
+}
+
+internal abstract record GitRemoteRequest;
+internal sealed record GitFetchRequest(string? Remote) : GitRemoteRequest;
+internal sealed record GitPullRequest(GitRemoteBranch Source, bool Rebase, bool Autostash) : GitRemoteRequest;
+internal sealed record GitPushRequest(GitLocalBranch Source, GitRemoteBranch Target, bool Tags, bool Force) : GitRemoteRequest;
+internal sealed record GitDeleteRemoteBranchRequest(VcsReference Reference, GitRemoteBranch Target) : GitRemoteRequest;
 
 internal static partial class VcsReader
 {
@@ -36,24 +63,82 @@ internal static partial class VcsReader
         var reflog = CheckedAsync(repository, token, "reflog", "show", "--all", "--date=iso-strict",
             "--format=%gd%x00%H%x00%gs", "-n", "150");
         var gitDir = CheckedAsync(repository, token, "rev-parse", "--absolute-git-dir");
-        await Task.WhenAll(refs, remotes, stashes, reflog, gitDir);
+        var localBranches = CheckedAsync(repository, token, "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)", "refs/heads");
+        await Task.WhenAll(refs, remotes, stashes, reflog, gitDir, localBranches);
         var references = await refs;
         var current = references.FirstOrDefault(reference => reference.Current);
         var symbolic = await RunAsync(repository, token, "symbolic-ref", "--quiet", "HEAD");
         var branchRef = symbolic.Output.TrimEnd('\r', '\n');
         var branch = symbolic.ExitCode == 0 && branchRef.StartsWith("refs/heads/", StringComparison.Ordinal)
             ? BranchName(branchRef) : "";
-        var upstream = branch.Length == 0 ? [] : (await CheckedAsync(repository, token, "for-each-ref",
-            "--format=%(upstream:remotename)%00%(upstream:remoteref)", $"refs/heads/{branch}"))
-            .TrimEnd('\r', '\n').Split('\0');
+        var branches = (await localBranches).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.TrimEnd('\r').Split('\0'))
+            .Where(fields => fields.Length == 4)
+            .Select(fields => new GitLocalBranch(BranchName(fields[0]), fields[1], fields[2], fields[3])).ToArray();
         var path = (await gitDir).TrimEnd('\r', '\n');
         var operation = Directory.Exists(Path.Combine(path, "rebase-merge")) || Directory.Exists(Path.Combine(path, "rebase-apply")) ? "rebase"
             : File.Exists(Path.Combine(path, "MERGE_HEAD")) ? "merge"
             : File.Exists(Path.Combine(path, "CHERRY_PICK_HEAD")) ? "cherry-pick"
             : File.Exists(Path.Combine(path, "REVERT_HEAD")) ? "revert" : null;
         return new(references, (await remotes).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-            ParseReflog(await stashes), branch, upstream.FirstOrDefault() ?? "", upstream.ElementAtOrDefault(1) ?? "",
-            operation, current?.Target ?? "", ParseReflog(await reflog));
+            ParseReflog(await stashes), branch, operation, current?.Target ?? "", ParseReflog(await reflog), branches);
+    }
+
+    internal static async Task GitRemoteActionAsync(VcsRepository repository, GitRepositoryState expected,
+        GitRemoteRequest request, CancellationToken token)
+    {
+        var current = await GitRepositoryAsync(repository, token);
+        var remote = request switch
+        {
+            GitFetchRequest fetch => fetch.Remote,
+            GitPullRequest pull => pull.Source.Remote,
+            GitPushRequest push => push.Target.Remote,
+            GitDeleteRemoteBranchRequest delete => delete.Target.Remote,
+            _ => throw new InvalidDataException("当前仓库状态不支持此操作。")
+        };
+        if (remote is not null && !current.Remotes.Contains(remote, StringComparer.Ordinal))
+            throw new InvalidDataException("所选远端已不存在。");
+
+        string[] arguments;
+        switch (request)
+        {
+            case GitFetchRequest { Remote: null }:
+                arguments = ["fetch", "--all"];
+                break;
+            case GitFetchRequest fetch:
+                arguments = ["fetch", "--", fetch.Remote!];
+                break;
+            case GitPullRequest pull:
+                if (expected.Branch.Length == 0 || expected.Branch != current.Branch || expected.Head != current.Head
+                    || current.Operation is not null)
+                    throw new InvalidDataException("当前分支或操作状态已变化，请重新发起拉取。");
+                string[] strategy = pull.Rebase ? ["--rebase"] : ["--no-rebase", "--ff", "--no-edit"];
+                arguments = ["pull", .. strategy, pull.Autostash ? "--autostash" : "--no-autostash",
+                    "--", pull.Source.Remote, pull.Source.Ref];
+                break;
+            case GitPushRequest push:
+                if (!current.LocalBranches.Contains(push.Source))
+                    throw new InvalidDataException("所选本地分支或其上游已变化，请重新发起推送。");
+                var target = push.Target;
+                arguments = ["-c", $"remote.{target.Remote}.mirror=false", "push", "--no-follow-tags", "--recurse-submodules=no",
+                    .. push.Tags ? new[] { "--tags" } : [],
+                    .. push.Force ? new[] { $"--force-with-lease={target.Ref}:{target.Head}" } : [],
+                    .. push.Source.UpstreamRef.Length == 0 ? new[] { "--set-upstream" } : [],
+                    "--", target.Remote, $"refs/heads/{push.Source.Name}:{target.Ref}"];
+                break;
+            case GitDeleteRemoteBranchRequest delete:
+                var deleteTarget = delete.Target;
+                if (!current.References.Any(reference => reference.Name == delete.Reference.Name && reference.Target == deleteTarget.Head)
+                    || await ResolveRemoteBranchAsync(repository, current, delete.Reference, token) != deleteTarget)
+                    throw new InvalidDataException("所选远端分支已变化，请重新发起删除。");
+                arguments = ["-c", $"remote.{deleteTarget.Remote}.mirror=false", "push", "--no-follow-tags", "--recurse-submodules=no",
+                    $"--force-with-lease={deleteTarget.Ref}:{deleteTarget.Head}", "--", deleteTarget.Remote, $":{deleteTarget.Ref}"];
+                break;
+            default:
+                throw new InvalidDataException("当前仓库状态不支持此操作。");
+        }
+        await CheckedAsync(repository, token, arguments);
     }
 
     internal static async Task<string> GitActionAsync(VcsRepository repository, GitAction action, GitRepositoryState expected,
@@ -75,12 +160,9 @@ internal static partial class VcsReader
             if (!live)
                 throw new InvalidDataException("所选分支、标签或贮藏已变化，请重新选择。");
         }
-        if (action is GitAction.Fetch or GitAction.Pull or GitAction.Push or GitAction.RenameRemote or GitAction.RemoveRemote
+        if (action is GitAction.RenameRemote or GitAction.RemoveRemote
             && !current.Remotes.Contains(selected, StringComparer.Ordinal))
             throw new InvalidDataException("所选远端已不存在。");
-        if (action is GitAction.Pull or GitAction.Push &&
-            (current.UpstreamRemote != expected.UpstreamRemote || current.UpstreamRef != expected.UpstreamRef))
-            throw new InvalidDataException("上游分支已变化，请重新发起同步。");
         if (action is GitAction.UpdateSubmodule or GitAction.SyncSubmodule
             && !(await GitSubmodulesAsync(repository, token)).Any(module => module.Value == selected))
             throw new InvalidDataException("所选子模块已不存在。");
@@ -93,6 +175,9 @@ internal static partial class VcsReader
                 throw new InvalidDataException("请输入 Git Flow 分支名称。");
         }
 
+        if (action is GitAction.SwitchBranch or GitAction.TrackBranch or GitAction.FastForwardBranch && current.Operation is not null)
+            throw new InvalidDataException("请先完成当前 Git 操作。");
+        var branch = current.References.FirstOrDefault(reference => reference.Name == selected);
         string[] arguments = action switch
         {
             GitAction.SwitchBranch => ["switch", "--no-guess", "--no-overwrite-ignore", "--", BranchName(selected)],
@@ -101,10 +186,20 @@ internal static partial class VcsReader
             GitAction.TrackBranch => ["switch", "--no-overwrite-ignore", "--track", "-c", input, "--", selected],
             GitAction.RenameBranch => ["branch", "-m", "--", BranchName(selected), input],
             GitAction.DeleteBranch => ["branch", "-d", "--", BranchName(selected)],
-            GitAction.Fetch => ["fetch", "--", selected],
-            GitAction.Pull when current.UpstreamRef.StartsWith("refs/heads/", StringComparison.Ordinal)
-                && selected == current.UpstreamRemote => ["pull", option ? "--rebase" : "--ff-only", "--", selected, current.UpstreamRef],
-            GitAction.Push when current.Branch.Length > 0 => PushArguments(current, selected),
+            GitAction.CheckoutWorktree when branch is not null =>
+                ["worktree", "add", .. option ? new[] { "--detach" } : [], "--", input,
+                    option ? startPoint : BranchName(branch.Name)],
+            GitAction.FastForwardBranch when branch is { Current: true, Upstream.Length: > 0 }
+                && expected.References.Any(reference => reference.Name == selected && reference.Upstream == branch.Upstream)
+                && current.References.FirstOrDefault(reference => reference.Name == branch.Upstream)?.Target is { } upstream =>
+                ["merge", "--ff-only", "--no-overwrite-ignore", "--", upstream],
+            GitAction.FastForwardBranch when branch is { Group: "远端分支", Target: not null } && current.Branch.Length > 0 =>
+                ["merge", "--ff-only", "--no-overwrite-ignore", "--", branch.Target],
+            GitAction.SetBranchUpstream when current.References.Any(reference => reference.Name == input) =>
+                ["branch", $"--set-upstream-to={input}", "--", BranchName(selected)],
+            GitAction.TrackRemoteUpstream when branch is { Group: "远端分支" } && current.Branch.Length > 0 =>
+                ["branch", $"--set-upstream-to={branch.Name}", "--", current.Branch],
+            GitAction.UnsetBranchUpstream => ["branch", "--unset-upstream", "--", BranchName(selected)],
             GitAction.AddRemote => ["remote", "add", "--", input, selected],
             GitAction.RenameRemote => ["remote", "rename", "--", selected, input],
             GitAction.RemoveRemote => ["remote", "remove", "--", selected],
@@ -147,12 +242,106 @@ internal static partial class VcsReader
         return verification.Error.Trim();
     }
 
-    internal static Task CreateGitRepositoryAsync(string destination, string? source, CancellationToken token)
+    internal static Task CreateGitRepositoryAsync(string destination, string? source, string? privateKey, CancellationToken token)
     {
         var local = new VcsRepository(destination, RepositoryKind.Git);
         if (source is not null)
-            return CheckedAsync(local, token, "clone", "--", source, ".");
+        {
+            var environment = privateKey is null ? null : new Dictionary<string, string>
+            {
+                ["GIT_SSH_COMMAND"] = GitSshCommand(privateKey),
+                ["GIT_SSH_VARIANT"] = "ssh"
+            };
+            return CheckedAsync(local, token, ["clone", "--", source, "."], environment);
+        }
         return CheckedAsync(local, token, "init");
+    }
+
+    internal static async Task<GitRemoteBranch> ResolveRemoteBranchAsync(VcsRepository repository, GitRepositoryState state,
+        VcsReference reference, CancellationToken token)
+    {
+        var config = await RunAsync(repository, token, "config", "--null", "--get-regexp", "^remote\\..*\\.fetch$");
+        if (config.ExitCode != 0 && (config.ExitCode != 1 || config.Error.Length > 0))
+            throw new IOException(config.Error.Trim());
+        var specs = config.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            .Select(entry => entry.Split('\n', 2)).Where(fields => fields.Length == 2)
+            .ToLookup(fields => fields[0], fields => fields[1], StringComparer.Ordinal);
+        var matches = new HashSet<GitRemoteBranch>();
+        foreach (var remote in state.Remotes)
+        {
+            var remoteSpecs = specs[$"remote.{remote}.fetch"];
+            foreach (var spec in remoteSpecs.Where(spec => !spec.StartsWith('^')))
+            {
+                var sides = spec.TrimStart('+').Split(':', 2);
+                if (sides.Length != 2 || !MatchRef(sides[1], reference.Name, out var wildcard))
+                    continue;
+                var source = sides[0].Replace("*", wildcard, StringComparison.Ordinal);
+                if (source.StartsWith("refs/heads/", StringComparison.Ordinal)
+                    && !remoteSpecs.Any(negative => negative.StartsWith('^') && MatchRef(negative[1..], source, out _)))
+                    matches.Add(new(remote, source, reference.Target));
+            }
+        }
+        if (matches.Count != 1)
+            throw new InvalidDataException("无法从抓取规则唯一确定此远端分支。");
+        return matches.Single();
+
+        static bool MatchRef(string pattern, string referenceName, out string wildcard)
+        {
+            wildcard = "";
+            var star = pattern.IndexOf('*');
+            if (star < 0)
+                return pattern == referenceName;
+            var suffix = pattern[(star + 1)..];
+            if (referenceName.Length < star + suffix.Length
+                || !referenceName.StartsWith(pattern[..star], StringComparison.Ordinal)
+                || !referenceName.EndsWith(suffix, StringComparison.Ordinal))
+                return false;
+            wildcard = referenceName.Substring(star, referenceName.Length - star - suffix.Length);
+            return true;
+        }
+    }
+
+    internal static Task<Uri> PullRequestUrlAsync(VcsRepository repository, GitRepositoryState state,
+        GitLocalBranch branch, CancellationToken token)
+    {
+        var remote = state.Remotes.Contains(branch.UpstreamRemote, StringComparer.Ordinal) ? branch.UpstreamRemote
+            : state.Remotes.FirstOrDefault(name => name == "origin") ?? state.Remotes.FirstOrDefault();
+        if (remote is null)
+            throw new InvalidDataException("当前仓库没有配置远端。");
+        const string branchPrefix = "refs/heads/";
+        var branchName = remote == branch.UpstreamRemote && branch.UpstreamRef.StartsWith(branchPrefix, StringComparison.Ordinal)
+            ? branch.UpstreamRef[branchPrefix.Length..] : branch.Name;
+        return PullRequestUrlAsync(repository, remote, branchName, token);
+    }
+
+    internal static async Task<Uri> PullRequestUrlAsync(VcsRepository repository, string remote,
+        string branchName, CancellationToken token)
+    {
+        var address = (await CheckedAsync(repository, token, "remote", "get-url", "--", remote)).Trim();
+        if (!address.Contains("://", StringComparison.Ordinal))
+        {
+            // Git also accepts an SSH address written as user@host:owner/repository.
+            var colon = address.IndexOf(':');
+            if (colon > 0)
+                address = $"ssh://{address[..colon]}/{address[(colon + 1)..].TrimStart('/')}";
+        }
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("ssh" or "https" or "http" or "git"))
+            throw new InvalidDataException("此远端没有可用的 Pull Request 页面。");
+
+        var path = uri.AbsolutePath.TrimEnd('/');
+        if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+            path = path[..^4];
+        if (path.Split('/', StringSplitOptions.RemoveEmptyEntries).Length < 2)
+            throw new InvalidDataException("无法识别远端仓库路径。");
+        var source = Uri.EscapeDataString(branchName);
+        var route = uri.Host switch
+        {
+            "github.com" => $"/compare/{source}?expand=1",
+            "gitlab.com" => $"/-/merge_requests/new?merge_request%5Bsource_branch%5D={source}",
+            "bitbucket.org" => $"/pull-requests/new?source={source}",
+            _ => throw new InvalidDataException("Pull Request 页面支持 GitHub、GitLab.com 和 Bitbucket Cloud。")
+        };
+        return new Uri($"https://{uri.Host}{path}{route}");
     }
 
     internal static async Task<GitChoice[]> GitSubmodulesAsync(VcsRepository repository, CancellationToken token)
@@ -177,12 +366,4 @@ internal static partial class VcsReader
 
     private static string[] Mainline(string input) => input.Length > 0 ? ["--mainline", input] : [];
 
-    private static string[] PushArguments(GitRepositoryState state, string remote)
-    {
-        var source = $"refs/heads/{state.Branch}";
-        var tracksSelection = remote == state.UpstreamRemote && state.UpstreamRef.StartsWith("refs/heads/", StringComparison.Ordinal);
-        var target = tracksSelection ? state.UpstreamRef : source;
-        return ["-c", $"remote.{remote}.mirror=false", "push", "--no-follow-tags", "--recurse-submodules=no",
-            .. state.UpstreamRef.Length == 0 ? new[] { "--set-upstream" } : [], "--", remote, $"{source}:{target}"];
-    }
 }

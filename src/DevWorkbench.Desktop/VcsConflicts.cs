@@ -164,29 +164,29 @@ public partial class VcsView
         if (ResolveConflictButton is null)
             return;
         var conflict = _previewFile?.Area == ChangeArea.Conflict && HistoryView.IsChecked != true
-            && Repositories.SelectedItem is VcsRepository { Kind: RepositoryKind.Git };
+            && RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git };
         ResolveConflictButton.Visibility = conflict ? Visibility.Visible : Visibility.Collapsed;
         ResolveConflictButton.IsEnabled = conflict && !_writing && !_openingGitAction;
     }
 
     private async void ResolveConflict(object sender, RoutedEventArgs e)
     {
-        if (!ResolveConflictButton.IsEnabled || Repositories.SelectedItem is not VcsRepository repository
+        if (!ResolveConflictButton.IsEnabled || RepositoryTabs.SelectedItem is not VcsRepository repository
             || _previewFile is not { } file)
             return;
         _openingGitAction = true;
-        UpdateGitToolbar();
+        NotifyRepositoryMenuChanged();
         UpdateConflictButton();
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             var conflict = await VcsReader.GitConflictAsync(repository, file, timeout.Token);
-            if (_closed || !Equals(Repositories.SelectedItem, repository) || _previewFile != file)
+            if (_closed || !Equals(RepositoryTabs.SelectedItem, repository) || _previewFile != file)
                 return;
             var dialog = CreateConflictDialog(file, conflict, out var sources, out var editor);
             if (dialog.ShowDialog() != true || sources.SelectedItem is not ConflictSide side)
                 return;
-            await RunWriteAsync(repository, async token =>
+            await RunWriteAsync(repository, "解决冲突", async token =>
             {
                 await VcsReader.ResolveGitConflictAsync(repository, file, conflict, side, token,
                     side.Stage == -1 ? editor.Text : null);
@@ -195,16 +195,16 @@ public partial class VcsView
         }
         catch (OperationCanceledException)
         {
-            ShowWriteStatus("读取冲突版本超时。");
+            RecordOperation(repository, "解决冲突", "读取冲突版本超时。", VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
-            ShowWriteStatus(error.Message);
+            RecordOperation(repository, "解决冲突", error.Message, VcsOperationResult.Failed);
         }
         finally
         {
             _openingGitAction = false;
-            UpdateGitToolbar();
+            NotifyRepositoryMenuChanged();
             UpdateConflictButton();
         }
     }
@@ -262,7 +262,7 @@ public partial class VcsView
             panel.Children.Add(workingEditor);
             tabs.Items.Add(new TabItem { Header = "编辑工作文件", Content = panel });
         }
-        var window = new Window
+        var window = new WorkbenchDialog
         {
             Owner = Window.GetWindow(this), Title = $"解决冲突 · {file.Path}", Width = 750, Height = 510,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false

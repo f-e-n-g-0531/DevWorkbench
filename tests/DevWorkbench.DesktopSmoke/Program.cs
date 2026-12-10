@@ -5,13 +5,27 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows.Automation;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
 
-if (args.Length != 2)
+var isolated = args.Length == 5 && args[0] == "--desktop-worker";
+if (isolated)
 {
-    Console.Error.WriteLine("Usage: DevWorkbench.DesktopSmoke <joint publish directory> <test output parent>");
+    var log = new StreamWriter(args[2]) { AutoFlush = true };
+    Console.SetOut(log);
+    Console.SetError(log);
+    IsolatedDesktop.Verify(args[1]);
+    args = args[3..];
+}
+else if (args.Length == 3 && args[0] == "--isolated")
+{
+    return IsolatedDesktop.Run(args[1], args[2]);
+}
+else if (args.Length != 2)
+{
+    Console.Error.WriteLine("Usage: DevWorkbench.DesktopSmoke [--isolated] <joint publish directory> <test output parent>");
     return 1;
 }
 
@@ -34,8 +48,8 @@ const string unicodeSvnPath = "改动 @svn.txt";
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 var svnPathEncoding = Encoding.GetEncoding((int)GetACP());
 // Windows Subversion builds can pass paths through the system ANSI code page.
-var svnPath = svnPathEncoding.GetString(svnPathEncoding.GetBytes(unicodeSvnPath)) == unicodeSvnPath
-    ? unicodeSvnPath : "changes @svn.txt";
+var svnPath = Path.Combine("nested folder", svnPathEncoding.GetString(svnPathEncoding.GetBytes(unicodeSvnPath)) == unicodeSvnPath
+    ? unicodeSvnPath : "changes @svn.txt");
 Console.WriteLine($"Smoke data: {root}; session {Process.GetCurrentProcess().SessionId}; interactive {Environment.UserInteractive}");
 Console.WriteLine($"SVN fixture path: {svnPath}; Windows ANSI code page {svnPathEncoding.CodePage}");
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
@@ -53,29 +67,78 @@ try
     Require(FindPublishedHost(hostPath), "The packaged independent task host process did not start.");
     Console.WriteLine($"PASS: published WPF window started packaged host {host.InstanceId:D}");
 
+    if (isolated)
+    {
+        var first = await client.OpenWorkspaceAsync(firstPath, token);
+        await CloseWindow(app, window, token);
+        app.Dispose();
+        app = null;
+        await File.WriteAllTextAsync(Path.Combine(profile.DataRoot, "desktop-workspace-id.txt"), first.Id.ToString("D"), token);
+        app = StartDesktop(profile);
+        window = await MainWindow(app, token);
+        await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
+        Require(window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "Workspaces")) is null,
+            "The redundant workspace dropdown is still in the window.");
+        var refs = await Control(window, "ReferenceList", token);
+        var branches = (ExpandCollapsePattern)(await TreeItem(refs, "本地分支", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        var tags = (ExpandCollapsePattern)(await TreeItem(refs, "标签", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        Require(branches.Current.ExpandCollapseState == ExpandCollapseState.Collapsed
+            && tags.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Branch and tag groups should start collapsed.");
+        branches.Expand();
+        tags.Expand();
+        await TreeItem(refs, "smoke", token);
+        await TreeItem(refs, "release-smoke", token);
+        tags.Collapse();
+        var tabs = await Control(window, "RepositoryTabs", token);
+        await SelectItem(tabs, "svn-working · SVN", token);
+        await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
+        await SelectItem(tabs, "first workspace · Git", token);
+        await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
+        await TreeItem(await Control(window, "ReferenceList", token), "smoke", token);
+        await CloseWindow(app, window, token);
+        app.Dispose();
+        app = null;
+        app = StartDesktop(profile);
+        window = await MainWindow(app, token);
+        await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
+        refs = await Control(window, "ReferenceList", token);
+        branches = (ExpandCollapsePattern)(await TreeItem(refs, "本地分支", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        tags = (ExpandCollapsePattern)(await TreeItem(refs, "标签", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        Require(branches.Current.ExpandCollapseState == ExpandCollapseState.Expanded
+            && tags.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Branch and tag states should survive restart.");
+        Console.WriteLine("PASS: reference groups default to collapsed and retain their state across switch and restart");
+        await Until(() => window.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "DiffLayout"),
+            new PropertyCondition(AutomationElement.IsOffscreenProperty, false))), "initial repository diff loaded", token);
+        await File.WriteAllTextAsync(Path.Combine(firstPath, "external-change.txt"), "external edit\n", token);
+        IsolatedDesktop.NotifyActivation(new IntPtr(window.Current.NativeWindowHandle));
+        await WaitText(window, "RepositoryStatus", "smoke · 4 项变更", token);
+        Require(branches.Current.ExpandCollapseState == ExpandCollapseState.Expanded
+            && tags.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Refreshing should preserve expansion state.");
+        Console.WriteLine("PASS: window activation refreshed external changes and preserved branch and tag state");
+        // The inactive desktop can keep a popup open during a UI Automation close request.
+        // The shared cleanup terminates only this test process and shuts down its isolated host.
+        return 0;
+    }
+
     await PickDirectory(app, window, firstPath, token);
-    var firstId = await WorkspaceId(window, firstPath, token);
+    var firstId = await WorkspaceId(firstPath);
     await CheckVcs(app, window, firstPath, root, svnPath, token);
-    await CheckNavigation(window, firstId, token);
+    await CheckNavigation(window, token);
     await PickDirectory(app, window, secondPath, token);
-    var secondId = await WorkspaceId(window, secondPath, token);
+    var secondId = await WorkspaceId(secondPath);
     Require(firstId != secondId, "Two real directories shared an ID.");
     var recent = await client.ListRecentWorkspacesAsync(token);
     Require(recent.Length == 2 && recent[0].Id == secondId && recent[1].Id == firstId,
         "IPC recents do not match the folders opened in the desktop.");
     Console.WriteLine($"PASS: native folder picker switched real paths, {firstId:D} and {secondId:D}");
-
-    await InvokeMenu(window, "QuickOpenWorkspace", token);
-    var quickOpen = await FindDialog(app, window, "快速打开工作区", token);
-    SetCommitMessage(await Control(quickOpen, "WorkspaceQuickFilter", token), "first workspace");
-    SetCommitMessage(await Control(quickOpen, "WorkspaceGroupName", token), "验证分组");
-    await Invoke(quickOpen, "SaveWorkspaceGroup", token);
-    await Invoke(quickOpen, "SummarizeWorkspace", token);
-    await WaitValue(quickOpen, "WorkspaceRepositorySummary", "个可达提交", token);
-    await Invoke(quickOpen, "WorkspaceQuickOpen", token);
-    Require(await WorkspaceId(window, firstPath, token) == firstId, "Recent reopened with a different ID.");
+    await ReopenRecent(window, firstPath, token);
+    Require(await WorkspaceId(firstPath) == firstId, "Recent reopened with a different ID.");
     var originalBounds = window.Current.BoundingRectangle;
-    var workArea = System.Windows.Forms.Screen.FromHandle(new IntPtr(window.Current.NativeWindowHandle)).WorkingArea;
+    var openingDisplay = System.Windows.Forms.Screen.FromHandle(new IntPtr(window.Current.NativeWindowHandle));
+    var otherDisplay = System.Windows.Forms.Screen.AllScreens.FirstOrDefault(screen => screen.DeviceName != openingDisplay.DeviceName);
+    var targetDisplay = otherDisplay ?? openingDisplay;
+    var workArea = targetDisplay.WorkingArea;
     var targetBounds = new System.Windows.Rect(workArea.Left + 16, workArea.Top + 16,
         Math.Min(originalBounds.Width - 64, workArea.Width - 32),
         Math.Min(originalBounds.Height - 48, workArea.Height - 32));
@@ -86,24 +149,29 @@ try
     await CloseWindow(app, window, token);
     app.Dispose();
     app = null;
+    var layoutPath = Path.Combine(profile.DataRoot, "desktop-window-layout.json");
+    var savedLayout = JsonNode.Parse(await File.ReadAllTextAsync(layoutPath, token))!.AsObject();
+    var savedMonitor = savedLayout["Monitor"]!.AsObject();
+    Require(savedMonitor["DeviceName"]!.GetValue<string>() == targetDisplay.DeviceName,
+        $"Window placement did not save its display ({targetDisplay.DeviceName}).");
     Require((await client.PingAsync(token)).InstanceId == host.InstanceId, "Ordinary window close stopped the host.");
 
     app = StartDesktop(profile);
     window = await MainWindow(app, token);
     await WaitWindowBounds(window, rememberedBounds, token);
-    Require(await WorkspaceId(window, firstPath, token) == firstId, "Desktop restart did not restore the same workspace ID.");
+    Require(await WorkspaceId(firstPath) == firstId, "Desktop restart did not restore the same workspace ID.");
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
     Require((await client.PingAsync(token)).InstanceId == host.InstanceId, "Desktop restart replaced the existing host.");
     Console.WriteLine("PASS: recent reopened by original ID; ordinary close kept the host; desktop restart restored the same ID");
 
     Directory.Move(secondPath, secondPath + " moved");
     await ReopenRecent(window, secondPath, token);
-    Require(await WorkspaceId(window, secondPath, token) == secondId, "Missing history lost its ID.");
-    await WaitText(window, "WorkspaceAvailabilityText", "目录缺失", token);
+    Require(await WorkspaceId(secondPath) == secondId, "Missing history lost its ID.");
+    await WaitText(window, "EmptyWorkspaceMessage", "目录缺失。请选择可用的工作区。", token);
     Directory.CreateDirectory(secondPath);
     await ReopenRecent(window, secondPath, token);
-    await WaitText(window, "WorkspaceAvailabilityText", "目录已被替换", token);
-    Require(await WorkspaceId(window, secondPath, token) == secondId, "Replacement inherited the old identity.");
+    await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
+    Require(await WorkspaceId(secondPath) == secondId, "Replacement inherited the old identity.");
     var firstDirectory = new DirectoryInfo(firstPath);
     var originalAccess = firstDirectory.GetAccessControl(AccessControlSections.Access);
     var deniedAccess = new DirectorySecurity();
@@ -117,8 +185,8 @@ try
         Require(denied?.Availability == WorkspaceAvailability.Inaccessible,
             $"The access-denied test directory was reported as {denied?.Availability}.");
         await ReopenRecent(window, firstPath, token);
-        await WaitText(window, "WorkspaceAvailabilityText", "目录无法访问", token);
-        Require(await WorkspaceId(window, firstPath, token) == firstId, "Inaccessible workspace lost its ID.");
+        await WaitText(window, "EmptyWorkspaceMessage", "目录无法访问。请选择可用的工作区。", token);
+        Require(await WorkspaceId(firstPath) == firstId, "Inaccessible workspace lost its ID.");
     }
     finally
     {
@@ -126,15 +194,15 @@ try
         firstDirectory.SetAccessControl(originalAccess);
     }
     await ReopenRecent(window, secondPath, token);
-    await WaitText(window, "WorkspaceAvailabilityText", "目录已被替换", token);
+    await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
     Console.WriteLine("PASS: missing, replaced and access-denied directories kept their original historical workspace IDs");
 
     await client.ShutdownAsync(token);
     await WaitText(window, "ConnectionText", "宿主未连接", token);
     await InvokeMenu(window, "ReconnectButton", token);
     await WaitText(window, "ConnectionText", "宿主已连接", token);
-    await WaitText(window, "WorkspaceAvailabilityText", "目录已被替换", token);
-    Require(await WorkspaceId(window, secondPath, token) == secondId, "Reconnect lost the selected workspace ID.");
+    await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
+    Require(await WorkspaceId(secondPath) == secondId, "Reconnect lost the selected workspace ID.");
     Require((await client.PingAsync(token)).InstanceId != host.InstanceId, "Reconnect did not start a different host instance.");
     Console.WriteLine("PASS: desktop detected disconnect and reconnected to a new host by original workspace ID");
 
@@ -150,11 +218,42 @@ try
     await WaitVisualState(window, WindowVisualState.Maximized, token);
     ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Normal);
     await WaitWindowBounds(window, rememberedBounds, token);
-    Console.WriteLine("PASS: window reopened at its previous position and size and restored maximize after closing minimized");
+    Require(System.Windows.Forms.Screen.FromHandle(new IntPtr(window.Current.NativeWindowHandle)).DeviceName == targetDisplay.DeviceName,
+        "The maximized window returned to a different display when restored.");
+    Console.WriteLine("PASS: window reopened on its previous display at its previous size and position and restored maximize");
     await CloseWindow(app, window, token);
     app.Dispose();
 
-    var layoutPath = Path.Combine(profile.DataRoot, "desktop-window-layout.json");
+    // Simulate a rearrangement by making the saved absolute position point to the other screen.
+    savedLayout["Left"] = otherDisplay is null ? 1000000 : originalBounds.Left;
+    savedLayout["Top"] = otherDisplay is null ? 1000000 : originalBounds.Top;
+    var hasDevicePath = !string.IsNullOrWhiteSpace(savedMonitor["DevicePath"]?.GetValue<string>());
+    if (hasDevicePath && otherDisplay is not null)
+        savedMonitor["DeviceName"] = openingDisplay.DeviceName;
+    await File.WriteAllTextAsync(layoutPath, savedLayout.ToJsonString(), token);
+    app = StartDesktop(profile);
+    window = await MainWindow(app, token);
+    await WaitWindowBounds(window, rememberedBounds, token);
+    await CloseWindow(app, window, token);
+    app.Dispose();
+    Console.WriteLine($"PASS: saved display and relative position override stale absolute coordinates (device path: {hasDevicePath})");
+
+    savedMonitor["DeviceName"] = targetDisplay.DeviceName;
+    savedMonitor["DevicePath"] = "disconnected-monitor-fixture";
+    if (otherDisplay is not null)
+    {
+        savedLayout["Left"] = rememberedBounds.Left;
+        savedLayout["Top"] = rememberedBounds.Top;
+    }
+    await File.WriteAllTextAsync(layoutPath, savedLayout.ToJsonString(), token);
+    app = StartDesktop(profile);
+    window = await MainWindow(app, token);
+    Require(System.Windows.Forms.Screen.FromHandle(new IntPtr(window.Current.NativeWindowHandle)).Primary,
+        "An unavailable saved display should fall back to the primary display.");
+    await CloseWindow(app, window, token);
+    app.Dispose();
+    Console.WriteLine("PASS: unavailable saved display fell back to the primary display");
+
     await File.WriteAllTextAsync(layoutPath,
         """{"Left":1000000,"Top":1000000,"Width":1050,"Height":690,"Maximized":false}""", token);
     app = StartDesktop(profile);
@@ -221,24 +320,23 @@ static Process StartForProfile(string executable, HostProfile target)
     return Process.Start(start) ?? throw new InvalidOperationException($"Could not start {executable}.");
 }
 
-static async Task CheckNavigation(AutomationElement window, Guid expectedId, CancellationToken token)
+static async Task CheckNavigation(AutomationElement window, CancellationToken token)
 {
-    string[] modules = ["版本变更", "代码审查", "发布报告", "调试与性能", "图形诊断"];
+    string[] modules = ["版本变更", "发布报告", "调试与性能", "图形诊断"];
     var navigation = await Control(window, "Navigation", token);
     var tabs = navigation.FindAll(TreeScope.Children,
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
     Require(tabs.Cast<AutomationElement>().Select(tab => tab.Current.Name).SequenceEqual(modules),
-        "Top navigation must contain exactly the five product modules in order.");
+        "Top navigation must contain the configured product modules in order.");
     foreach (var label in modules.Skip(1))
     {
         await SelectTab(window, label, token);
         await Until(() => window.FindFirst(TreeScope.Descendants,
             new PropertyCondition(AutomationElement.NameProperty, $"{label}尚未接入。")), label, token);
-        await WaitValue(window, "WorkspaceId", expectedId.ToString("D"), token);
     }
     await SelectTab(window, "版本变更", token);
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
-    Console.WriteLine("PASS: all five top tabs shared the same workspace and preserved the selected repository");
+    Console.WriteLine("PASS: top tabs shared the same workspace and preserved the selected repository");
 }
 
 static async Task SelectTab(AutomationElement window, string name, CancellationToken token)
@@ -270,6 +368,7 @@ static async Task CreateVcsFixture(string workspace, string root, string svnPath
     await RunTool("git", workspace, token, "-c", "user.name=Desktop Smoke", "-c", "user.email=smoke@example.invalid",
         "commit", "-m", "Topic change");
     await RunTool("git", workspace, token, "update-ref", "refs/remotes/origin/topic", "HEAD");
+    await RunTool("git", workspace, token, "update-ref", "refs/remotes/origin/release/2026/nested", "HEAD");
     await RunTool("git", workspace, token, "-c", "user.name=Desktop Smoke", "-c", "user.email=smoke@example.invalid",
         "tag", "-a", "release-smoke", "-m", "Test tag");
     await RunTool("git", workspace, token, "switch", "smoke");
@@ -286,12 +385,15 @@ static async Task CreateVcsFixture(string workspace, string root, string svnPath
     var working = Path.Combine(workspace, "svn-working");
     await RunTool("svn", root, token, "checkout", new Uri(server).AbsoluteUri, working);
     var svnFile = Path.Combine(working, svnPath);
-    await File.WriteAllTextAsync(svnFile, "svn-baseline\n", token);
-    await RunTool("svn", working, token, "add", $"{Path.GetFileName(svnFile)}@");
+    Directory.CreateDirectory(Path.GetDirectoryName(svnFile)!);
+    var svnEncoding = Encoding.GetEncoding(936);
+    await File.WriteAllTextAsync(svnFile, "svn-baseline\n旧版雾效参数\n", svnEncoding, token);
+    await RunTool("svn", working, token, "add", "--parents", $"{svnPath}@");
+    await RunTool("svn", working, token, "propset", "svn:mime-type", "text/plain", $"{svnPath}@");
     await RunTool("svn", working, token, "commit", "-m", "SVN initial");
-    await File.WriteAllTextAsync(svnFile, "svn-committed\n", token);
+    await File.WriteAllTextAsync(svnFile, "svn-committed\n新版雾效参数\n", svnEncoding, token);
     await RunTool("svn", working, token, "commit", "-m", "SVN update");
-    await File.WriteAllTextAsync(svnFile, "svn-uncommitted\n", token);
+    await File.WriteAllTextAsync(svnFile, "svn-uncommitted\n工作区雾效参数\n", svnEncoding, token);
     Directory.CreateDirectory(Path.Combine(workspace, "deep", "too deep", ".git"));
 }
 
@@ -318,7 +420,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
     await WaitText(window, "DiffTitle", "改动 @git.txt", token);
     await Control(window, "SideBySide", token);
-    await ToggleRaw(window, token);
+    await SelectDiffLayout(window, "原始补丁", token);
     await WaitValue(window, "RawDiff", "-git-staged", token);
     await WaitValue(window, "RawDiff", "+git-uncommitted", token);
     var files = await Control(window, "ChangedFiles", token);
@@ -369,6 +471,11 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     var oldest = TreeWalker.ControlViewWalker.GetParent(grid.GetItem(3, 1));
     ((SelectionItemPattern)newest.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
     ((SelectionItemPattern)oldest.GetCurrentPattern(SelectionItemPattern.Pattern)).AddToSelection();
+    SetCommitMessage(await Control(window, "FileFilter", token), "改动");
+    await WaitText(window, "DiffTitle", "改动 @git.txt", token);
+    await WaitValue(window, "RawDiff", "new file mode", token);
+    await WaitValue(window, "RawDiff", "+git-committed", token);
+    SetCommitMessage(await Control(window, "FileFilter", token), "");
     await Invoke(window, "CompareHistoryButton", token);
     var prefilled = await FindDialog(app, window, "比较版本", token);
     await WaitValue(prefilled, "RevisionFrom", (await RunTool("git", workspace, token, "rev-parse", "HEAD~2")).Trim(), token);
@@ -377,7 +484,30 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await WaitValue(window, "RawDiff", "+topic-only", token);
     await Invoke(window, "ReturnToCommitButton", token);
     var refs = await Control(window, "ReferenceList", token);
-    await SelectItem(refs, "release-smoke", token);
+    var remotes = await TreeItem(refs, "远端分支", token);
+    var remoteExpansion = (ExpandCollapsePattern)remotes.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+    Require(remoteExpansion.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Remote branches should start collapsed.");
+    var referenceFilter = await Control(window, "ReferenceFilter", token);
+    SetCommitMessage(referenceFilter, "2026/nested");
+    await TreeItem(refs, "origin/release/2026/nested", token);
+    SetCommitMessage(referenceFilter, "");
+    remotes = await TreeItem(refs, "远端分支", token);
+    remoteExpansion = (ExpandCollapsePattern)remotes.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+    Require(remoteExpansion.Current.ExpandCollapseState == ExpandCollapseState.Collapsed,
+        "Filtering should restore the remote tree's previous expansion.");
+    remoteExpansion.Expand();
+    foreach (var group in new[] { "origin", "release", "2026" })
+    {
+        var folder = await TreeItem(refs, group, token);
+        ((ExpandCollapsePattern)folder.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+    }
+    var nested = await TreeItem(refs, "origin/release/2026/nested", token);
+    ((SelectionItemPattern)nested.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+    await WaitText(window, "RepositoryStatus", "2 条近期记录 · origin/release/2026/nested", token);
+    var tagsGroup = await TreeItem(refs, "标签", token);
+    ((ExpandCollapsePattern)tagsGroup.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+    var tag = await TreeItem(refs, "release-smoke", token);
+    ((SelectionItemPattern)tag.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
     await WaitText(window, "RepositoryStatus", "2 条近期记录 · release-smoke", token);
     await WaitValue(window, "RawDiff", "+topic-only", token);
 
@@ -403,7 +533,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     var gitPath = "改动 @git.txt";
     await RunTool("git", workspace, token, "add", "--", gitPath);
     await Invoke(window, "CommitButton", token);
-    await WaitText(window, "WriteStatus", "分支或暂存区已变化，请检查刷新后的变更再提交。", token);
+    await WaitOperation(app, window, "分支或暂存区已变化，请检查刷新后的变更再提交。", token);
     await WaitValue(window, "CommitMessage", "测试 Git 提交", token);
     await WaitValue(window, "CommitDescription", "保留工作区内容。", token);
     await WaitText(window, "StagedHeading", "已暂存 (1)", token);
@@ -412,7 +542,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await File.WriteAllTextAsync(Path.Combine(workspace, gitPath), "git-staged\n", token);
     await RunTool("git", workspace, token, "add", "--", gitPath);
     await File.WriteAllTextAsync(Path.Combine(workspace, gitPath), "git-uncommitted\n", token);
-    await Invoke(window, "VcsRefresh", token);
+    await InvokeMenu(window, "RefreshButton", token);
     await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
     await Invoke(window, "CommitButton", token);
     await WaitText(window, "StagedHeading", "已暂存 (0)", token);
@@ -425,30 +555,29 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await CheckGitActions(app, window, workspace, root, token);
 
     await SelectRadio(window, "HistoryView", token);
-    var combo = await Control(window, "Repositories", token);
-    var dropdown = (ExpandCollapsePattern)combo.GetCurrentPattern(ExpandCollapsePattern.Pattern);
-    dropdown.Expand();
-    var choices = combo.FindAll(TreeScope.Descendants,
+    repositoryTabs = await Control(window, "RepositoryTabs", token);
+    var choices = repositoryTabs.FindAll(TreeScope.Descendants,
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
     Require(choices.Count == 2, $"Repository discovery returned {choices.Count} choices.");
-    await SelectItem(combo, "svn-working · SVN", token);
-    dropdown.Collapse();
+    await SelectItem(repositoryTabs, "svn-working · SVN", token);
     await WaitText(window, "RepositoryStatus", "2 条近期记录 · SVN", token);
     await WaitValue(window, "RawDiff", "-svn-baseline", token);
     await WaitValue(window, "RawDiff", "+svn-committed", token);
+    await WaitValue(window, "RawDiff", "+新版雾效参数", token);
     await SelectRadio(window, "WorkingView", token);
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
     await WaitValue(window, "RawDiff", "+svn-uncommitted", token);
-    await Invoke(window, "VcsRefresh", token);
+    await WaitValue(window, "RawDiff", "+工作区雾效参数", token);
+    await InvokeMenu(window, "RefreshButton", token);
     await WaitValue(window, "RawDiff", "+svn-uncommitted", token);
     var working = Path.Combine(workspace, "svn-working");
     await File.WriteAllTextAsync(Path.Combine(working, "svn-notes.txt"), "retain this file\n", token);
-    await Invoke(window, "VcsRefresh", token);
+    await InvokeMenu(window, "RefreshButton", token);
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 2 项变更", token);
     await SelectItem(await Control(window, "ChangedFiles", token), "svn-notes.txt", token);
     await Invoke(window, "StageButton", token);
-    await WaitText(window, "WriteStatus", "已将所选项加入版本控制。", token);
-    await SelectItem(await Control(window, "ChangedFiles", token), svnPath, token);
+    await WaitOperation(app, window, "已将所选项加入版本控制。", token);
+    await SelectItem(await Control(window, "ChangedFiles", token), Path.GetFileName(svnPath), token);
     const string svnMessage = "测试 SVN 提交\n\n只提交选中的文件。";
     SetCommitMessage(await Control(window, "CommitMessage", token), "测试 SVN 提交");
     SetCommitMessage(await Control(window, "CommitDescription", token), "只提交选中的文件。");
@@ -468,6 +597,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await CompareRevisions("r1", "r3");
     await WaitValue(window, "RawDiff", "-svn-baseline", token);
     await WaitValue(window, "RawDiff", "+svn-uncommitted", token);
+    await WaitValue(window, "RawDiff", "+工作区雾效参数", token);
     await CompareRevisions("3", "1");
     await WaitValue(window, "RawDiff", "-svn-uncommitted", token);
     await WaitValue(window, "RawDiff", "+svn-baseline", token);
@@ -482,11 +612,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
         SetCommitMessage(await Control(dialog, "RevisionFrom", token), from);
         SetCommitMessage(await Control(dialog, "RevisionTo", token), to);
         await Invoke(dialog, "CompareRevisions", token);
-        await Until(() => window.FindFirst(TreeScope.Descendants, new AndCondition(
-            new PropertyCondition(AutomationElement.AutomationIdProperty, "WriteStatus"),
-            new PropertyCondition(AutomationElement.IsOffscreenProperty, false))) is { } status
-            && status.Current.Name.StartsWith("版本比较 · ", StringComparison.Ordinal) ? status : null,
-            "version comparison completed", token);
+        await WaitOperation(app, window, "版本比较 · ", token, prefix: true);
     }
 }
 
@@ -507,16 +633,16 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
         "Amend must replace the last commit with the same parent.");
     Require((await RunTool("git", workspace, token, "log", "-1", "--format=%B")).ReplaceLineEndings("\n").TrimEnd()
         == "修订 Git 提交\n\n保留工作区内容。", "Amend must preserve the draft description.");
-    await GitDialog("GitStashMenu", "GitSaveStash", "保存贮藏", "UI test stash", option: true);
+    await GitDialog("GitStashMenu", "GitSaveStash", "保存贮藏", "UI test stash");
     await WaitText(window, "RepositoryStatus", "smoke · 工作目录干净", token);
     await GitDialog("GitBranchMenu", "GitNewBranch", "新建分支", "ui-branch", option: true);
     await WaitText(window, "RepositoryStatus", "ui-branch · 工作目录干净", token);
     var remote = Path.Combine(root, "git-remote.git");
     await RunTool("git", root, token, "init", "--bare", remote);
     await GitDialog("GitRemoteMenu", "GitAddRemote", "添加远端", "origin", extra: remote);
-    await WaitText(window, "WriteStatus", "添加远端已完成。", token);
+    await WaitOperation(app, window, "添加远端已完成。", token);
     await GitDialog("GitRemoteMenu", "GitPush", "推送");
-    await WaitText(window, "WriteStatus", "推送已完成。", token);
+    await WaitOperation(app, window, "推送已完成。", token);
     Require(await RunTool("git", workspace, token, "rev-parse", "HEAD") ==
         await RunTool("git", remote, token, "rev-parse", "refs/heads/ui-branch"), "Push must update the chosen bare remote.");
     var clone = Path.Combine(root, "git-clone");
@@ -525,13 +651,13 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
         "commit", "--allow-empty", "-m", "Remote advance");
     await RunTool("git", clone, token, "push", "origin", "ui-branch");
     await GitDialog("GitRemoteMenu", "GitFetch", "获取");
-    await WaitText(window, "WriteStatus", "获取已完成。", token);
+    await WaitOperation(app, window, "获取已完成。", token);
     await GitDialog("GitRemoteMenu", "GitPull", "拉取");
-    await WaitText(window, "WriteStatus", "拉取已完成。", token);
+    await WaitOperation(app, window, "拉取已完成。", token);
     Require(await RunTool("git", workspace, token, "rev-parse", "HEAD") ==
         await RunTool("git", clone, token, "rev-parse", "HEAD"), "Pull must fast-forward to the remote commit.");
     await GitDialog("GitStashMenu", "GitApplyStash", "应用贮藏", option: true);
-    await WaitText(window, "WriteStatus", "应用贮藏已完成。", token);
+    await WaitOperation(app, window, "应用贮藏已完成。", token);
     await WaitText(window, "RepositoryStatus", "ui-branch → origin/ui-branch · 2 项变更", token);
     await SelectItem(await Control(window, "ChangedFiles", token), "改动 @git.txt", token);
     await WaitValue(window, "RawDiff", "+git-uncommitted", token);
@@ -548,39 +674,67 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     baseline[2] = "second edit";
     baseline[22] = "third edit across hunks";
     await File.WriteAllLinesAsync(patchFile, baseline, token);
-    await Invoke(window, "VcsRefresh", token);
+    await InvokeMenu(window, "RefreshButton", token);
     await WaitText(window, "RepositoryStatus", "ui-branch → origin/ui-branch [+1 -0] · 3 项变更", token);
     await SelectItem(await Control(window, "ChangedFiles", token), patchPath, token);
     await WaitValue(window, "RawDiff", "+third edit across hunks", token);
-    await ToggleRaw(window, token);
+    await SelectDiffLayout(window, "单栏差异", token);
     await WaitText(window, "HunkPosition", "1 / 2", token);
     await Invoke(window, "NextHunk", token);
     await WaitText(window, "HunkPosition", "2 / 2", token);
     await Invoke(window, "PreviousHunk", token);
     await WaitText(window, "HunkPosition", "1 / 2", token);
     await SelectDiffRow(window, "+ first edit", token, 2);
-    await ToggleCheckbox(window, "SplitDiff", token);
+    await SelectDiffLayout(window, "左右对照", token);
     await SelectDiffRow(window, "first edit", token);
     await Invoke(window, "ApplyLinesButton", token);
-    await WaitText(window, "WriteStatus", "已暂存所选行。", token);
+    await WaitOperation(app, window, "已暂存所选行。", token);
+    await WaitText(window, "StagedHeading", "已暂存 (1)", token);
     var patch = await RunTool("git", workspace, token, "diff", "--cached", "--", patchPath);
     Require(patch.Contains("+first edit") && !patch.Contains("+second edit") && !patch.Contains("+third edit"),
         "Staging a line must keep other lines out of the index.");
     await SelectItem(await Control(window, "StagedFiles", token), patchPath, token);
     await SelectDiffRow(window, "first edit", token);
     await Invoke(window, "ApplyLinesButton", token);
-    await WaitText(window, "WriteStatus", "已取消暂存所选行。", token);
+    await WaitOperation(app, window, "已取消暂存所选行。", token);
+    await WaitText(window, "RepositoryStatus", "ui-branch → origin/ui-branch [+1 -0] · 3 项变更", token);
     Require((await RunTool("git", workspace, token, "diff", "--cached", "--", patchPath)).Length == 0,
         "Unstaging the selected line must clear its index diff.");
     await SelectItem(await Control(window, "ChangedFiles", token), patchPath, token);
-    await SelectDiffRow(window, "first edit", token);
+    await SelectDiffLayout(window, "原始补丁", token);
+    await WaitValue(window, "RawDiff", "+second edit", token);
+    await SelectDiffLayout(window, "左右对照", token);
+    await WaitText(window, "HunkPosition", "1 / 2", token);
+    await Invoke(window, "NextHunk", token);
+    await WaitText(window, "HunkPosition", "2 / 2", token);
+    await Invoke(window, "PreviousHunk", token);
+    await WaitText(window, "HunkPosition", "1 / 2", token);
     await Invoke(window, "ApplyHunkButton", token);
-    await WaitText(window, "WriteStatus", "已暂存所选变更块。", token);
+    await WaitOperation(app, window, "已暂存所选变更块。", token);
     patch = await RunTool("git", workspace, token, "diff", "--cached", "--", patchPath);
     Require(patch.Contains("+first edit") && patch.Contains("+second edit") && !patch.Contains("+third edit"),
         "Hunk staging must target one hunk.");
-    await ToggleRaw(window, token);
+    await SelectDiffLayout(window, "原始补丁", token);
     Console.WriteLine("PASS: line stage/unstage and hunk stage preserved unrelated worktree edits");
+    var encodingPath = Path.Combine(workspace, "encoding.txt");
+    var gbk = Encoding.GetEncoding(936);
+    var utf8Bom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+    await File.WriteAllTextAsync(encodingPath, "旧版颜色参数\n", gbk, token);
+    await RunTool("git", workspace, token, "add", "--", "encoding.txt");
+    await File.WriteAllTextAsync(encodingPath, "新版着色参数\n", utf8Bom, token);
+    await InvokeMenu(window, "RefreshButton", token);
+    await SelectItem(await Control(window, "ChangedFiles", token), "encoding.txt", token);
+    await WaitValue(window, "RawDiff", "旧版颜色参数", token);
+    await WaitValue(window, "RawDiff", "新版着色参数", token);
+    await SelectDiffLayout(window, "左右对照", token);
+    await SelectDiffRow(window, "\uFEFF新版着色参数", token);
+    await Invoke(window, "ApplyHunkButton", token);
+    await WaitOperation(app, window, "已暂存所选变更块。", token);
+    var expectedBlob = await RunTool("git", workspace, token, "hash-object", "--no-filters", encodingPath);
+    var stagedBlob = await RunTool("git", workspace, token, "rev-parse", ":encoding.txt");
+    Require(stagedBlob == expectedBlob, "Staging an encoded hunk changed the original bytes.");
+    await SelectDiffLayout(window, "原始补丁", token);
+    Console.WriteLine("PASS: GBK and UTF-8 BOM preview and byte-exact hunk staging");
 
     async Task GitDialog(string menuId, string commandId, string title, string? input = null, string? extra = null,
         bool option = false)
@@ -630,12 +784,25 @@ static async Task ToggleCheckbox(AutomationElement window, string id, Cancellati
 static void SetCommitMessage(AutomationElement input, string text) =>
     ((ValuePattern)input.GetCurrentPattern(ValuePattern.Pattern)).SetValue(text);
 
-static async Task ToggleRaw(AutomationElement window, CancellationToken token)
+static async Task SelectDiffLayout(AutomationElement window, string label, CancellationToken token)
 {
-    var raw = await Until(() => window.FindFirst(TreeScope.Descendants, new AndCondition(
-        new PropertyCondition(AutomationElement.AutomationIdProperty, "RawView"),
-        new PropertyCondition(AutomationElement.IsEnabledProperty, true))), "enabled unified diff toggle", token);
-    ((TogglePattern)raw.GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+    var layout = await Until(() => window.FindFirst(TreeScope.Descendants, new AndCondition(
+        new PropertyCondition(AutomationElement.AutomationIdProperty, "DiffLayout"),
+        new PropertyCondition(AutomationElement.IsOffscreenProperty, false))), "diff layout selector", token);
+    var expansion = (ExpandCollapsePattern)layout.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+    expansion.Expand();
+    try
+    {
+        var option = await Until(() => layout.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
+            new PropertyCondition(AutomationElement.NameProperty, label))), label, token);
+        ((SelectionItemPattern)option.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+    }
+    finally
+    {
+        if (expansion.Current.ExpandCollapseState == ExpandCollapseState.Expanded)
+            expansion.Collapse();
+    }
 }
 
 static async Task SelectRadio(AutomationElement window, string id, CancellationToken token)
@@ -785,6 +952,11 @@ static async Task SelectItem(AutomationElement list, string text, CancellationTo
     ((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
 }
 
+static Task<AutomationElement> TreeItem(AutomationElement tree, string name, CancellationToken token) =>
+    Until(() => tree.FindFirst(TreeScope.Descendants, new AndCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem),
+        new PropertyCondition(AutomationElement.NameProperty, name))), $"tree item {name}", token);
+
 static Task<AutomationElement> WaitValue(AutomationElement window, string id, string text, CancellationToken token) => Until(() =>
 {
     var control = window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id));
@@ -794,16 +966,21 @@ static Task<AutomationElement> WaitValue(AutomationElement window, string id, st
     return value.Contains(text, StringComparison.Ordinal) ? control : null;
 }, $"{id} contains {text}", token);
 
-static async Task<Guid> WorkspaceId(AutomationElement window, string path, CancellationToken token)
+async Task<Guid> WorkspaceId(string path)
 {
-    await WaitText(window, "WorkspacePath", path, token);
-    var idBox = await Control(window, "WorkspaceId", token);
-    var value = await Until(() =>
+    var selection = Path.Combine(profile.DataRoot, "desktop-workspace-id.txt");
+    var elapsed = Stopwatch.StartNew();
+    while (elapsed.Elapsed < TimeSpan.FromSeconds(15))
     {
-        var text = ((ValuePattern)idBox.GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
-        return Guid.TryParse(text, out _) ? text : null;
-    }, "workspace ID", token);
-    return Guid.Parse(value);
+        if (File.Exists(selection) && Guid.TryParse(await File.ReadAllTextAsync(selection, token), out var id))
+        {
+            var recent = await client.ListRecentWorkspacesAsync(token);
+            if (recent.Any(record => record.Id == id && record.Path == path))
+                return id;
+        }
+        await Task.Delay(100, token);
+    }
+    throw new TimeoutException($"The desktop did not save the workspace selection for {path}.");
 }
 
 static async Task CloseWindow(Process app, AutomationElement window, CancellationToken token)
@@ -844,6 +1021,28 @@ static Task<AutomationElement> WaitText(AutomationElement window, string id, str
     var control = window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id));
     return control?.Current.Name == text ? control : null;
 }, $"{id} = {text}", token);
+
+static async Task WaitOperation(Process app, AutomationElement window, string expected, CancellationToken token, bool prefix = false)
+{
+    await InvokeMenu(window, "OpenVcsOperationLog", token);
+    var log = await FindDialog(app, window, "版本控制日志", token);
+    try
+    {
+        await Until(() =>
+        {
+            var detail = log.FindFirst(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.AutomationIdProperty, "OperationLogDetail"));
+            if (detail?.GetCurrentPattern(ValuePattern.Pattern) is not ValuePattern value)
+                return null;
+            var message = value.Current.Value;
+            return (prefix ? message.StartsWith(expected, StringComparison.Ordinal) : message == expected) ? detail : null;
+        }, $"operation log = {expected}", token);
+    }
+    finally
+    {
+        ((WindowPattern)log.GetCurrentPattern(WindowPattern.Pattern)).Close();
+    }
+}
 
 static async Task<T> Until<T>(Func<T?> read, string expectation, CancellationToken token) where T : class
 {

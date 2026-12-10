@@ -8,6 +8,9 @@ internal static partial class VcsReader
     internal static bool CanCommitSvnFile(VcsChange file) => file.Area == ChangeArea.Working
         && file.Status is "A" or "D" or "M" or "R";
 
+    internal static Task<string> UpdateSvnAsync(VcsRepository repository, CancellationToken token) =>
+        CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone", "--quiet", "--", ".");
+
     internal static async Task StageAsync(VcsRepository repository, VcsChange[] files, bool unstage, CancellationToken token)
     {
         if (files.Length == 0)
