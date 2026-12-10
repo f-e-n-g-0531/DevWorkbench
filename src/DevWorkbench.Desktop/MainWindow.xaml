@@ -58,10 +58,6 @@
                 <Setter Property="Padding" Value="11,6" />
                 <Setter Property="Margin" Value="0,0,2,0" />
             </Style>
-            <DataTemplate x:Key="PendingModule">
-                <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource WorkbenchMuted}"
-                           FontSize="15" Text="{Binding}" />
-            </DataTemplate>
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel Background="{DynamicResource WorkbenchEditor}">
@@ -100,6 +96,7 @@
                             <MenuItem x:Name="InitRepository" Header="{local:Text '初始化 Git 仓库…'}" Click="CreateRepository" />
                             <MenuItem x:Name="CloneRepository" Header="{local:Text '克隆 Git 仓库…'}" Click="CreateRepository" />
                         </MenuItem>
+                        <MenuItem x:Name="CheckoutSvnRepository" Header="{local:Text '拉取 SVN 仓库…'}" Click="CreateRepository" />
                         <MenuItem x:Name="RecentMenu" Header="{local:Text '最近工作区'}" />
                         <MenuItem x:Name="RefreshButton" Header="{local:Text '刷新工作区'}" InputGestureText="F5" Click="Refresh">
                             <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE72C;" /></MenuItem.Icon>
@@ -223,7 +220,7 @@
                     </MenuItem>
                     <MenuItem x:Name="SvnMenu" Header="SVN" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <Separator />
-                        <MenuItem x:Name="SvnUpdate" Header="{local:Text '更新工作副本…'}" Click="UpdateSvn">
+                        <MenuItem x:Name="SvnUpdate" Header="{local:Text '拉取（更新工作副本）…'}" Click="UpdateSvn">
                             <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE896;" /></MenuItem.Icon>
                         </MenuItem>
                         <Separator />
@@ -261,9 +258,6 @@
             <TabItem x:Name="VcsTab" Header="{local:Text '版本变更'}" Tag="&#xE943;">
                 <local:VcsView x:Name="Vcs" />
             </TabItem>
-            <TabItem Header="{local:Text '发布报告'}" Tag="&#xE8A5;" Content="{local:Text '发布报告尚未接入。'}" ContentTemplate="{StaticResource PendingModule}" />
-            <TabItem Header="{local:Text '调试与性能'}" Tag="&#xE9D9;" Content="{local:Text '调试与性能尚未接入。'}" ContentTemplate="{StaticResource PendingModule}" />
-            <TabItem Header="{local:Text '图形诊断'}" Tag="&#xE8B9;" Content="{local:Text '图形诊断尚未接入。'}" ContentTemplate="{StaticResource PendingModule}" />
         </TabControl>
     </DockPanel>
 </Window>

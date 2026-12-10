@@ -11,6 +11,20 @@ internal static partial class VcsReader
     internal static Task<string> UpdateSvnAsync(VcsRepository repository, CancellationToken token) =>
         CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone", "--quiet", "--", ".");
 
+    internal static Task<string> CheckoutSvnRepositoryAsync(string destination, string source,
+        RepositoryAuthentication? authentication, CancellationToken token) =>
+        CheckedAsync(new VcsRepository(Path.GetDirectoryName(destination)!, RepositoryKind.Svn), token,
+            ["checkout", "--ignore-externals", "--quiet", "--", source, destination], null, authentication);
+
+    internal static async Task TestSvnConnectionAsync(string parentFolder, string source,
+        RepositoryAuthentication? authentication, CancellationToken token)
+    {
+        var kind = await CheckedAsync(new VcsRepository(parentFolder, RepositoryKind.Svn), token,
+            ["info", "--show-item", "kind", "--", source], null, authentication);
+        if (kind.Trim() != "dir")
+            throw new InvalidDataException(UiText.Get("请选择 SVN 仓库中的目录。"));
+    }
+
     internal static async Task StageAsync(VcsRepository repository, VcsChange[] files, bool unstage, CancellationToken token)
     {
         if (files.Length == 0)

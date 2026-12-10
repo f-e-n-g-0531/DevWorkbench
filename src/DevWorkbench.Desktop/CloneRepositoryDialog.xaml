@@ -15,8 +15,8 @@
                        Style="{StaticResource WorkbenchIcon}" />
         </Border>
         <StackPanel Grid.Column="1">
-            <TextBlock Text="{local:Text '克隆 Git 仓库'}" FontSize="16" FontWeight="SemiBold" />
-            <TextBlock Text="{local:Text '将远端仓库克隆到本地文件夹'}" Margin="0,2,0,11"
+            <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="16" FontWeight="SemiBold" />
+            <TextBlock x:Name="Description" Text="{local:Text '将远端仓库克隆到本地文件夹'}" Margin="0,2,0,11"
                        Foreground="{DynamicResource WorkbenchMuted}" />
             <Grid x:Name="Form">
                 <Grid.ColumnDefinitions>
@@ -56,13 +56,24 @@
                 <TextBox x:Name="RepositoryName" Grid.Row="3" Grid.Column="1" Margin="0,6,0,0"
                          Style="{StaticResource HintTextBox}" Tag="{local:Text '仓库名称'}" Padding="7,4" MinHeight="28"
                          TextChanged="ChangeName" />
-                <Expander Grid.Row="4" Grid.Column="1" Header="{local:Text 'SSH 认证'}" Margin="0,8,0,0"
+                <Expander x:Name="GitAuthentication" Grid.Row="4" Grid.Column="1" Header="{local:Text 'SSH 认证'}" Margin="0,8,0,0"
                           Foreground="{DynamicResource WorkbenchMuted}">
                     <DockPanel Margin="0,5,0,0">
                         <Button DockPanel.Dock="Right" Content="{local:Text '浏览…'}" Click="BrowsePrivateKey" Margin="4,0,0,0" />
                         <TextBox x:Name="SshKey" Style="{StaticResource HintTextBox}" Tag="{local:Text 'SSH 私钥（留空使用默认设置）'}"
                                  AutomationProperties.Name="{local:Text 'SSH 私钥'}" Padding="7,4" MinHeight="28" TextChanged="ChangeField" />
                     </DockPanel>
+                </Expander>
+                <Expander x:Name="SvnAuthentication" Grid.Row="4" Grid.Column="1" Header="{local:Text 'SVN 认证'}" Margin="0,8,0,0"
+                          Foreground="{DynamicResource WorkbenchMuted}" Visibility="Collapsed">
+                    <StackPanel Margin="0,5,0,0">
+                        <Label Content="{local:Text '用户名（留空使用默认认证）'}" Target="{Binding ElementName=SvnUsername}" />
+                        <TextBox x:Name="SvnUsername" Padding="7,4" MinHeight="28" TextChanged="ChangeField" />
+                        <Label Content="{local:Text '密码'}" Target="{Binding ElementName=SvnPassword}" />
+                        <PasswordBox x:Name="SvnPassword" Padding="7,4" MinHeight="28" PasswordChanged="ChangeField"
+                                     Foreground="{DynamicResource WorkbenchText}" Background="{DynamicResource WorkbenchEditor}"
+                                     BorderBrush="{DynamicResource WorkbenchLine}" />
+                    </StackPanel>
                 </Expander>
             </Grid>
             <TextBlock x:Name="ValidationMessage" TextWrapping="Wrap" Margin="0,7,0,0"

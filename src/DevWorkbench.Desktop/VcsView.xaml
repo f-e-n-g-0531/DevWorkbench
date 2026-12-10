@@ -144,6 +144,8 @@
         <Style x:Key="SelectableDiffText" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
             <Setter Property="IsReadOnly" Value="True" />
             <Setter Property="IsUndoEnabled" Value="False" />
+            <Setter Property="IsInactiveSelectionHighlightEnabled" Value="True" />
+            <Setter Property="TextWrapping" Value="{Binding Tag.Wrapping, RelativeSource={RelativeSource AncestorType=DataGrid}}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="{StaticResource DiffCodePadding}" />
             <Setter Property="FontFamily" Value="{StaticResource DiffCodeFont}" />
@@ -155,11 +157,30 @@
                     <ControlTemplate TargetType="TextBox">
                         <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
                             <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
-                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" />
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="TextWrapping" Value="Wrap">
+                                <Setter TargetName="PART_ContentHost" Property="HorizontalScrollBarVisibility" Value="Disabled" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+        <Style x:Key="DiffToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+            <Setter Property="Width" Value="25" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Margin" Value="1,0" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
+        </Style>
+        <Style x:Key="DiffToolButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+            <Setter Property="Width" Value="25" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Margin" Value="1,0" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
         </Style>
         <Style x:Key="RemovedText" TargetType="TextBox" BasedOn="{StaticResource SelectableDiffText}">
             <Style.Triggers>
@@ -655,6 +676,20 @@
                                 <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1"
                                         Padding="10,5">
                                 <DockPanel>
+                                    <StackPanel x:Name="DiffTools" DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0" Visibility="Collapsed">
+                                        <ToggleButton x:Name="IgnoreWhitespaceButton" Content="␣" Style="{StaticResource DiffToolToggle}"
+                                                      ToolTip="{local:Text '忽略空白差异'}" Click="ReloadDiffOptions" />
+                                        <ToggleButton x:Name="WhitespaceCharactersButton" Content="¶" Style="{StaticResource DiffToolToggle}"
+                                                      ToolTip="{local:Text '显示空白字符'}" Click="ChangeDiffWrapping" />
+                                        <ToggleButton x:Name="WrapDiffButton" Content="↵" Style="{StaticResource DiffToolToggle}"
+                                                      ToolTip="{local:Text '自动换行'}" Click="ChangeDiffWrapping" />
+                                        <Button x:Name="LessContextButton" Content="−" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
+                                        <Button x:Name="MoreContextButton" Content="+" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
+                                        <ToggleButton x:Name="FullContextButton" Content="↕" Style="{StaticResource DiffToolToggle}"
+                                                      ToolTip="{local:Text '显示完整上下文'}" Click="ReloadDiffOptions" />
+                                        <ToggleButton x:Name="SplitViewButton" Content="◫" Style="{StaticResource DiffToolToggle}"
+                                                      ToolTip="{local:Text '切换左右对照'}" Click="ToggleDiffColumns" />
+                                    </StackPanel>
                                     <ComboBox x:Name="EncodingChoice" DockPanel.Dock="Right" Width="102" Margin="6,0,0,0"
                                               SelectedIndex="0" IsEnabled="False" Style="{StaticResource CompactComboBox}"
                                               ToolTip="{local:Text '差异文本编码'}" AutomationProperties.Name="{local:Text '差异文本编码'}"
@@ -680,7 +715,9 @@
                                               EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                               SelectionMode="Extended" RowHeight="23" SelectionChanged="SelectDiffLine"
-                                              PreviewKeyDown="CopyDiffSelection" ClipboardCopyMode="None"
+                                              PreviewKeyDown="CopyDiffSelection" ClipboardCopyMode="None" MinRowHeight="23"
+                                              PreviewMouseLeftButtonDown="BeginDiffTextSelection" PreviewMouseMove="DragDiffTextSelection"
+                                              PreviewMouseLeftButtonUp="EndDiffTextSelection" LostMouseCapture="LoseDiffTextCapture"
                                               CanUserAddRows="False" CanUserReorderColumns="False" CanUserSortColumns="False"
                                               HeadersVisibility="None" GridLinesVisibility="Vertical" VerticalGridLinesBrush="{DynamicResource WorkbenchLine}"
                                               Background="{DynamicResource WorkbenchEditor}" BorderThickness="0" Visibility="Collapsed"
@@ -691,7 +728,9 @@
                                             <DataGridTemplateColumn x:Name="OldDiffColumn" Header="{local:Text '之前'}" Width="*">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBox Text="{Binding DisplayLeft, Mode=OneWay}" Tag="Before"
+                                                        <local:DiffCodeTextBox SourceText="{Binding DisplayLeft}" Tag="Before"
+                                                                 ShowWhitespace="{Binding Tag.ShowWhitespace, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                                 Loaded="LoadDiffCodeBox"
                                                                  ToolTip="{Binding HunkContext}"
                                                                  AutomationProperties.Name="{Binding DisplayLeft}"
                                                                  Style="{StaticResource RemovedText}" />
@@ -703,7 +742,9 @@
                                             <DataGridTemplateColumn x:Name="NewDiffColumn" Header="{local:Text '之后'}" Width="*">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBox Text="{Binding DisplayRight, Mode=OneWay}" Tag="After"
+                                                        <local:DiffCodeTextBox SourceText="{Binding DisplayRight}" Tag="After"
+                                                                 ShowWhitespace="{Binding Tag.ShowWhitespace, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                                 Loaded="LoadDiffCodeBox"
                                                                  ToolTip="{Binding HunkContext}"
                                                                  AutomationProperties.Name="{Binding DisplayRight}"
                                                                  Style="{StaticResource AddedText}" />
@@ -713,7 +754,9 @@
                                             <DataGridTemplateColumn x:Name="InlineDiffColumn" Width="*">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBox Text="{Binding InlineText, Mode=OneWay}"
+                                                        <local:DiffCodeTextBox SourceText="{Binding InlineText}" Tag="Inline"
+                                                                 ShowWhitespace="{Binding Tag.ShowWhitespace, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                                 Loaded="LoadDiffCodeBox"
                                                                  ToolTip="{Binding HunkContext}"
                                                                  AutomationProperties.Name="{Binding InlineText}"
                                                                  Style="{StaticResource InlineCode}" />

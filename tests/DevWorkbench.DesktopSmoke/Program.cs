@@ -324,30 +324,13 @@ static Process StartForProfile(string executable, HostProfile target)
 
 static async Task CheckNavigation(AutomationElement window, CancellationToken token)
 {
-    string[] modules = ["版本变更", "发布报告", "调试与性能", "图形诊断"];
     var navigation = await Control(window, "Navigation", token);
     var tabs = navigation.FindAll(TreeScope.Children,
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-    Require(tabs.Cast<AutomationElement>().Select(tab => tab.Current.Name).SequenceEqual(modules),
-        "Top navigation must contain the configured product modules in order.");
-    foreach (var label in modules.Skip(1))
-    {
-        await SelectTab(window, label, token);
-        await Until(() => window.FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.NameProperty, $"{label}尚未接入。")), label, token);
-    }
-    await SelectTab(window, "版本变更", token);
+    Require(tabs.Count == 1 && tabs[0].Current.Name == "版本变更",
+        "Top navigation must show only the Version Changes module.");
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
-    Console.WriteLine("PASS: top tabs shared the same workspace and preserved the selected repository");
-}
-
-static async Task SelectTab(AutomationElement window, string name, CancellationToken token)
-{
-    var navigation = await Control(window, "Navigation", token);
-    var tab = await Until(() => navigation.FindFirst(TreeScope.Descendants, new AndCondition(
-        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem),
-        new PropertyCondition(AutomationElement.NameProperty, name))), $"tab {name}", token);
-    ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+    Console.WriteLine("PASS: top navigation opened directly to Version Changes");
 }
 
 static async Task CreateVcsFixture(string workspace, string root, string svnPath, CancellationToken token)

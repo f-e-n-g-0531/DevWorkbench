@@ -681,6 +681,7 @@ public partial class VcsView : UserControl
         var commit = HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null;
         var parent = commit is null ? null : ComparisonParent.SelectedItem as ParentChoice;
         var pair = ActiveComparison;
+        var options = CurrentDiffOptions;
         _rememberedFile = file;
         keepPreview = keepPreview && _previewPatch is not null && DiffTitle.Text == file.Label;
         if (keepPreview)
@@ -697,17 +698,19 @@ public partial class VcsView : UserControl
         await RunAsync(async token =>
         {
             var patch = pair is null
-                ? await VcsReader.PatchAsync(repository, file, commit, token, parent?.Id).ConfigureAwait(false)
-                : await VcsReader.ComparePatchAsync(repository, pair, file, token).ConfigureAwait(false);
+                ? await VcsReader.PatchAsync(repository, file, commit, token, parent?.Id, options).ConfigureAwait(false)
+                : await VcsReader.ComparePatchAsync(repository, pair, file, token, options).ConfigureAwait(false);
             return patch;
         }, patch =>
         {
             _refreshingPreview = false;
+            _loadedDiffOptions = options;
             DiffStatus.ToolTip = null;
             var comparison = pair?.Label ?? (parent is not null ? $"{parent.Label} → {commit!.Abbreviation}"
                 : commit?.Abbreviation ?? file.Group);
             if (keepPreview && _previewPatch == patch && comparison == _diffComparison)
             {
+                UpdateDiffTools();
                 UpdateHunkButton();
                 return;
             }

@@ -352,12 +352,13 @@ internal static partial class VcsReader
     }
 
     internal static async Task<VcsPatch> PatchAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
-        CancellationToken token, string? gitParent = null)
+        CancellationToken token, string? gitParent = null, DiffOptions? options = null)
     {
+        var display = options ?? DiffOptions.Default;
         if (file.Area == ChangeArea.Untracked)
             return await NewFileAsync(repository.Path, file.Path, token);
         if (repository.Kind == RepositoryKind.Svn)
-            return await SvnPatchAsync(repository, file, commit, token);
+            return await SvnPatchAsync(repository, file, commit, token, display);
 
         var parent = gitParent ?? commit?.FirstParent;
         string[] sides = commit switch
@@ -368,19 +369,19 @@ internal static partial class VcsReader
             _ when file.Area == ChangeArea.Conflict => ["--ours"],
             _ => []
         };
-        string[] options = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--unified=3",
-            "--src-prefix=a/", "--dst-prefix=b/", "-M"];
+        string[] arguments = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", $"--unified={display.Context}",
+            "--src-prefix=a/", "--dst-prefix=b/", "-M", .. display.IgnoreWhitespace ? new[] { "--ignore-all-space" } : []];
         string[] paths = file.OldPath is { } old ? [old, file.Path] : [file.Path];
         return commit is not null && parent is null
-            ? await ReadPatchAsync(repository, token, ["diff-tree", "-r", "-p", "--no-commit-id", .. options, .. sides, "--", .. paths])
-            : await ReadPatchAsync(repository, token, ["diff", .. options, .. sides, "--", .. paths]);
+            ? await ReadPatchAsync(repository, token, ["diff-tree", "-r", "-p", "--no-commit-id", .. arguments, .. sides, "--", .. paths])
+            : await ReadPatchAsync(repository, token, ["diff", .. arguments, .. sides, "--", .. paths]);
     }
 
     private static async Task<VcsPatch> SvnPatchAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
-        CancellationToken token)
+        CancellationToken token, DiffOptions options)
     {
         if (commit is null)
-            return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--extensions=-p", "--depth", "empty",
+            return await ReadPatchAsync(repository, token, "diff", "--internal-diff", options.SvnExtensions, "--depth", "empty",
                 $"--old={file.Path}@BASE", $"--new={file.Path}@");
 
         var revision = long.Parse(commit.Id, System.Globalization.CultureInfo.InvariantCulture);
@@ -389,7 +390,7 @@ internal static partial class VcsReader
         var url = XDocument.Parse(info).Descendants("url").FirstOrDefault()?.Value
             ?? throw new InvalidDataException(UiText.Get("无法确定 SVN 工作副本对应的仓库地址。"));
         var target = SvnChild(url, file.Path);
-        return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--extensions=-p", "--depth", "empty",
+        return await ReadPatchAsync(repository, token, "diff", "--internal-diff", options.SvnExtensions, "--depth", "empty",
             "-c", commit.Id, "--", $"{target}@{peg}");
     }
 
@@ -467,9 +468,9 @@ internal static partial class VcsReader
         => await CheckedAsync(repository, token, arguments, null);
 
     private static async Task<string> CheckedAsync(VcsRepository repository, CancellationToken token, string[] arguments,
-        IReadOnlyDictionary<string, string>? environment)
+        IReadOnlyDictionary<string, string>? environment, RepositoryAuthentication? authenticationOverride = null)
     {
-        var result = await RunAsync(repository, token, arguments, environment);
+        var result = await RunAsync(repository, token, arguments, environment, authenticationOverride: authenticationOverride);
         if (result.ExitCode != 0)
             throw new IOException(UiText.Format("{0} 返回错误（{1}）。{2}",
                 repository.Kind == RepositoryKind.Git ? "Git" : "SVN", result.ExitCode, result.Error.Trim()));
@@ -482,12 +483,12 @@ internal static partial class VcsReader
 
     private static async Task<(int ExitCode, string Output, string Error)> RunAsync(VcsRepository repository,
         CancellationToken token, string[] arguments, IReadOnlyDictionary<string, string>? environment,
-        bool binary = false, bool patchBytes = false)
+        bool binary = false, bool patchBytes = false, RepositoryAuthentication? authenticationOverride = null)
     {
         token.ThrowIfCancellationRequested();
         var git = repository.Kind == RepositoryKind.Git;
-        var authentication = git || arguments[0] is not ("status" or "add")
-            ? repository.Session?.ResolveAuthentication(repository) : null;
+        var authentication = authenticationOverride ?? (git || arguments[0] is not ("status" or "add")
+            ? repository.Session?.ResolveAuthentication(repository) : null);
         var svnPassword = git ? null : authentication?.Password;
         var executable = git ? "git.exe" : "svn.exe";
         var start = new ProcessStartInfo(executable)

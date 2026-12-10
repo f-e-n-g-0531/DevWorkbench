@@ -1,0 +1,43 @@
+<local:WorkbenchDialog x:Class="DevWorkbench.Desktop.GitSshKeyDialog" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DevWorkbench.Desktop"
+    Title="{local:Text '生成 SSH 密钥'}" Width="500" SizeToContent="Height" ResizeMode="NoResize"
+    ShowInTaskbar="False" WindowStartupLocation="CenterOwner">
+    <DockPanel Margin="20">
+        <Border DockPanel.Dock="Left" Width="46" Height="46" VerticalAlignment="Top" Margin="0,0,16,0"
+                CornerRadius="12" Background="{DynamicResource WorkbenchSelected}">
+            <TextBlock Text="&#xE192;" Style="{StaticResource WorkbenchIcon}" FontSize="22" HorizontalAlignment="Center" />
+        </Border>
+        <StackPanel>
+            <TextBlock Text="{local:Text 'Ed25519 密钥'}" FontSize="16" FontWeight="SemiBold" />
+            <TextBlock Text="{local:Text '无口令密钥将保存到当前用户的 .ssh 目录。'}" Margin="0,3,0,13"
+                       Foreground="{DynamicResource WorkbenchMuted}" TextWrapping="Wrap" />
+            <Grid x:Name="Fields">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Label Content="{local:Text '密钥文件名'}" Target="{Binding ElementName=KeyFileName}"
+                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" Padding="0" />
+                <TextBox x:Name="KeyFileName" Grid.Column="1" Style="{StaticResource HintTextBox}"
+                         Tag="{local:Text '例如 devworkbench_ssh_key'}" MinHeight="29" Padding="7,4" TextChanged="ChangeInput" />
+                <Label Grid.Row="1" Content="{local:Text '邮箱'}" Target="{Binding ElementName=Email}"
+                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,7,8,0" Padding="0" />
+                <TextBox x:Name="Email" Grid.Row="1" Grid.Column="1" Style="{StaticResource HintTextBox}"
+                         Tag="email@example.com" MinHeight="29" Padding="7,4" Margin="0,7,0,0" TextChanged="ChangeInput" />
+            </Grid>
+            <TextBlock x:Name="Feedback" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,8,0,0"
+                       Foreground="{DynamicResource WorkbenchWarning}" AutomationProperties.LiveSetting="Polite" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,13,0,0">
+                <Button x:Name="GenerateButton" Content="{local:Text '生成'}" Style="{StaticResource PrimaryButton}"
+                        MinWidth="75" IsDefault="True" IsEnabled="False" Click="Generate" />
+                <Button x:Name="CancelButton" Content="{local:Text '取消'}" MinWidth="75" IsCancel="True" Margin="8,0,0,0" />
+            </StackPanel>
+        </StackPanel>
+    </DockPanel>
+</local:WorkbenchDialog>

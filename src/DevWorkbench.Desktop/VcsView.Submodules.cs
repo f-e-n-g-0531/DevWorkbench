@@ -36,20 +36,35 @@ public partial class VcsView
         var modules = _sidebarSubmodules.Where(module => module.Path.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (modules.Length == 0)
             return;
+        var filtering = filter.Length > 0;
         var group = AddFolder(ReferenceList.Items, repository, SidebarSubmodule.GroupName, "",
-            UiText.Get(SidebarSubmodule.GroupName), filter.Length > 0);
+            UiText.Get(SidebarSubmodule.GroupName), filtering);
+        var folders = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
         foreach (var module in modules)
         {
+            var parts = module.Path.Split('/');
+            var parent = group;
+            var path = "";
+            foreach (var part in parts[..^1])
+            {
+                path += part + "/";
+                if (!folders.TryGetValue(path, out var folder))
+                {
+                    folder = AddFolder(parent.Items, repository, SidebarSubmodule.GroupName, path, part, filtering);
+                    folders.Add(path, folder);
+                }
+                parent = folder;
+            }
             var leaf = new TreeViewItem
             {
-                Header = module.Path,
+                Header = parts[^1],
                 Tag = module,
                 ToolTip = module.CanOpen ? module.Path : $"{module.Path}\n{UiText.Get("未初始化")}"
             };
             leaf.SetResourceReference(StyleProperty, "ReferenceRow");
             System.Windows.Automation.AutomationProperties.SetName(leaf,
                 module.CanOpen ? module.Path : UiText.Format("{0}（未初始化）", module.Path));
-            group.Items.Add(leaf);
+            parent.Items.Add(leaf);
             AttachSubmoduleMenu(leaf, repository, module);
         }
     }

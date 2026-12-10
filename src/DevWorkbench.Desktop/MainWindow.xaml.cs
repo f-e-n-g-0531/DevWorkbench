@@ -454,12 +454,14 @@ public partial class MainWindow : Window
         if (_creatingRepository || Vcs.IsWriting)
             return;
         var clone = ReferenceEquals(sender, CloneRepository);
+        var checkout = ReferenceEquals(sender, CheckoutSvnRepository);
+        var kind = checkout ? RepositoryKind.Svn : RepositoryKind.Git;
         var initialDirectory = _workspace is { Availability: WorkspaceAvailability.Available } current ? current.Path : null;
         CloneRepositoryDialog? dialog = null;
         string destination;
-        if (clone)
+        if (clone || checkout)
         {
-            dialog = new CloneRepositoryDialog(_session, initialDirectory) { Owner = this };
+            dialog = new CloneRepositoryDialog(_session, initialDirectory, kind) { Owner = this };
             if (dialog.ShowDialog() != true)
                 return;
             destination = dialog.Destination;
@@ -474,15 +476,18 @@ public partial class MainWindow : Window
             destination = picker.FolderName;
         }
 
-        var repository = new VcsRepository(destination, RepositoryKind.Git);
-        var operation = clone ? UiText.Get("克隆 Git 仓库") : UiText.Get("初始化 Git 仓库");
+        var repository = new VcsRepository(destination, kind);
+        var operation = checkout ? UiText.Get("拉取 SVN 仓库")
+            : clone ? UiText.Get("克隆 Git 仓库") : UiText.Get("初始化 Git 仓库");
         _creatingRepository = true;
         UpdateControls();
         ShowNotice(UiText.Format("正在{0}…", operation));
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            if (dialog is not null)
+            if (checkout && dialog is not null)
+                await VcsReader.CheckoutSvnRepositoryAsync(destination, dialog.Source, dialog.EffectiveSvnAuthentication, timeout.Token);
+            else if (dialog is not null)
                 await VcsReader.CloneGitRepositoryAsync(destination, dialog.Source, dialog.PrivateKey, timeout.Token);
             else
                 await VcsReader.InitializeGitRepositoryAsync(destination, timeout.Token);
@@ -496,8 +501,8 @@ public partial class MainWindow : Window
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
                 {
-                    authenticationError = UiText.Format("仓库已克隆。无法保存 SSH 设置。{0}", error.Message);
-                    _session.RecordVcsOperation(repository, UiText.Get("保存 SSH 设置"), VcsOperationResult.Failed, authenticationError);
+                    authenticationError = UiText.Format("{0}已完成。无法保存认证设置。{1}", operation, error.Message);
+                    _session.RecordVcsOperation(repository, UiText.Get("保存认证设置"), VcsOperationResult.Failed, authenticationError);
                 }
             }
             await SwitchWorkspaceAsync(token => Client.OpenWorkspaceAsync(destination, token));
@@ -507,7 +512,7 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            var message = UiText.Get("Git 操作超时。请核对目标目录。");
+            var message = UiText.Format("{0}超时。请核对目标目录。", operation);
             _session.RecordVcsOperation(repository, operation, VcsOperationResult.TimedOut, message);
             ShowNotice(message);
         }
@@ -752,6 +757,7 @@ public partial class MainWindow : Window
         ReconnectButton.IsEnabled = !_connecting && _host is null;
         BrowseButton.IsEnabled = connected && !_creatingRepository;
         RepositoryMenu.IsEnabled = connected && !_switching && !_creatingRepository;
+        CheckoutSvnRepository.IsEnabled = RepositoryMenu.IsEnabled;
         RefreshButton.IsEnabled = connected && !_switching && !_creatingRepository;
         RecentMenu.IsEnabled = connected && !_creatingRepository && RecentMenu.HasItems;
     }

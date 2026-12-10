@@ -95,16 +95,10 @@ public partial class VcsView
         InlineDiffColumn.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
         SideBySide.HeadersVisibility = split ? DataGridHeadersVisibility.Column : DataGridHeadersVisibility.None;
         var lines = formatted ? split ? _pairedDiff : DiffLine.ToInline(_pairedDiff) : [];
-        if (split)
-        {
-            OldDiffColumn.MinWidth = MeasureDiffColumn(lines.Select(line => line.DisplayLeft));
-            NewDiffColumn.MinWidth = MeasureDiffColumn(lines.Select(line => line.DisplayRight));
-        }
-        else
-        {
-            InlineDiffColumn.MinWidth = MeasureDiffColumn(lines.Select(line => line.InlineText));
-        }
+        ResetDiffTextSelection();
         SideBySide.ItemsSource = lines;
+        UpdateDiffTextDisplay();
+        UpdateDiffColumnWidths();
         PrepareHunkNavigation(lines);
         if (!keepPosition && lines.Length > 0)
         {
@@ -115,6 +109,19 @@ public partial class VcsView
         UpdateImageButton();
         UpdateHunkNavigation();
         UpdateDiffFocusButton();
+        UpdateDiffTools();
+    }
+
+    private void UpdateDiffColumnWidths()
+    {
+        var lines = SideBySide.Items.OfType<DiffLine>();
+        var measure = !IsDiffWrapped && SideBySide.Visibility == Visibility.Visible;
+        OldDiffColumn.MinWidth = measure && OldDiffColumn.Visibility == Visibility.Visible
+            ? MeasureDiffColumn(lines.Select(line => line.DisplayLeft)) : 20;
+        NewDiffColumn.MinWidth = measure && NewDiffColumn.Visibility == Visibility.Visible
+            ? MeasureDiffColumn(lines.Select(line => line.DisplayRight)) : 20;
+        InlineDiffColumn.MinWidth = measure && InlineDiffColumn.Visibility == Visibility.Visible
+            ? MeasureDiffColumn(lines.Select(line => line.InlineText)) : 20;
     }
 
     private double MeasureDiffColumn(IEnumerable<string> lines)
@@ -129,7 +136,8 @@ public partial class VcsView
         var maxWidth = 0d;
         foreach (var line in lines)
         {
-            var text = new FormattedText(line, culture, FlowDirection, typeface, fontSize,
+            var displayed = WhitespaceCharactersButton?.IsChecked == true ? DiffCodeTextBox.MarkWhitespace(line) : line;
+            var text = new FormattedText(displayed, culture, FlowDirection, typeface, fontSize,
                 Brushes.Black, null, formattingMode, pixelsPerDip);
             maxWidth = Math.Max(maxWidth, text.WidthIncludingTrailingWhitespace);
         }

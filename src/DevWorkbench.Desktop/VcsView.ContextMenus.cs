@@ -90,8 +90,9 @@ public partial class VcsView
         }
         else
         {
-            if (menu.Tag is TextBox { SelectionLength: > 0 } text)
-                AddMenuItem(menu, "DiffContextCopyText", UiText.Get("复制选中文本"), () => CopyContextText(text.SelectedText));
+            var text = SelectedDiffText() ?? (menu.Tag is DiffCodeTextBox { SelectionLength: > 0 } box ? box.SelectedSourceText : null);
+            if (!string.IsNullOrEmpty(text))
+                AddMenuItem(menu, "DiffContextCopyText", UiText.Get("复制选中文本"), () => CopyContextText(text));
             if (OldDiffColumn.Visibility == Visibility.Visible)
             {
                 AddMenuItem(menu, "DiffContextCopyBefore", UiText.Get("复制所选行（之前）"), () => CopyDiffRows("Before"));
@@ -118,7 +119,7 @@ public partial class VcsView
         }
 
         var patch = RawDiff.Text;
-        if (!_hasDiff || _refreshingPreview || _previewPatch is not { IsRaw: true } source
+        if (!_hasDiff || _refreshingPreview || _loadedDiffOptions.IgnoreWhitespace || _previewPatch is not { IsRaw: true } source
             || _previewFile is not { Area: not ChangeArea.Untracked and not ChangeArea.Conflict } file
             || !(source.Content.StartsWith("diff --git ", StringComparison.Ordinal) || source.Content.StartsWith("Index: ", StringComparison.Ordinal))
             || source.Content.Split('\n').Any(line => line.StartsWith("Binary files ", StringComparison.Ordinal)
@@ -156,8 +157,10 @@ public partial class VcsView
             return;
 
         var text = FindDiffTextBox(e.OriginalSource as DependencyObject);
-        if (text is { SelectionLength: > 0 })
-            CopyContextText(text.SelectedText);
+        if (SelectedDiffText() is { Length: > 0 } range)
+            CopyContextText(range);
+        else if (text is DiffCodeTextBox { SelectionLength: > 0 } box)
+            CopyContextText(box.SelectedSourceText);
         else
         {
             var side = OldDiffColumn.Visibility == Visibility.Visible

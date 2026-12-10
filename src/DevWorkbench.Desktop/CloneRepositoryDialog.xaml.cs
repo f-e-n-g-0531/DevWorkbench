@@ -10,6 +10,7 @@ namespace DevWorkbench.Desktop;
 internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
 {
     private readonly DesktopSession _session;
+    private readonly bool _svn;
     private CancellationTokenSource? _connectionCheck;
     private string _suggestedName = "";
     private bool _closed;
@@ -19,11 +20,22 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
     internal string Destination { get; private set; } = "";
     internal string? PrivateKey { get; private set; }
     internal RepositoryAuthentication? Authentication { get; private set; }
+    internal RepositoryAuthentication? EffectiveSvnAuthentication { get; private set; }
 
-    internal CloneRepositoryDialog(DesktopSession session, string? initialDirectory)
+    internal CloneRepositoryDialog(DesktopSession session, string? initialDirectory, RepositoryKind kind)
     {
         _session = session;
+        _svn = kind == RepositoryKind.Svn;
         InitializeComponent();
+        if (_svn)
+        {
+            Title = UiText.Get("拉取 SVN 仓库");
+            Description.Text = UiText.Get("将 SVN 仓库检出为本地工作副本");
+            RepositoryUrl.Tag = UiText.Get("SVN 仓库 URL");
+            CloneButton.Content = UiText.Get("拉取");
+            GitAuthentication.Visibility = Visibility.Collapsed;
+            SvnAuthentication.Visibility = Visibility.Visible;
+        }
         ParentFolder.Text = Directory.Exists(initialDirectory) ? initialDirectory!
             : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _initialized = true;
@@ -50,16 +62,18 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         ChangeField(sender, e);
     }
 
-    private void ChangeField(object sender, TextChangedEventArgs e)
+    private void ChangeField(object sender, RoutedEventArgs e)
     {
         if (!_initialized)
             return;
 
         ConnectionStatus.Text = "";
-        ChangeName(sender, e);
+        ClearValidation();
     }
 
-    private void ChangeName(object sender, TextChangedEventArgs e)
+    private void ChangeName(object sender, TextChangedEventArgs e) => ClearValidation();
+
+    private void ClearValidation()
     {
         if (!_initialized)
             return;
@@ -98,7 +112,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
             return;
         ShowValidation(null);
         var parent = ParentFolder.Text.Trim();
-        if (!TryReadSettings(parent, out _, out var privateKey))
+        if (!TryReadSettings(parent, out _, out var privateKey, out var svnAuthentication))
             return;
 
         using var check = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -108,7 +122,11 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         SetConnectionStatus(UiText.Get("正在测试连接…"), "WorkbenchMuted");
         try
         {
-            await VcsReader.TestGitConnectionAsync(parent, RepositoryUrl.Text.Trim(), privateKey, check.Token);
+            var source = RepositoryUrl.Text.Trim();
+            if (_svn)
+                await VcsReader.TestSvnConnectionAsync(parent, source, svnAuthentication, check.Token);
+            else
+                await VcsReader.TestGitConnectionAsync(parent, source, privateKey, check.Token);
             if (!_closed)
                 SetConnectionStatus(UiText.Get("连接成功"), "WorkbenchSuccess");
         }
@@ -139,11 +157,11 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
     private void ConfirmClone(object sender, RoutedEventArgs e)
     {
         var parent = ParentFolder.Text.Trim();
-        if (!TryReadSettings(parent, out var authentication, out var privateKey))
+        if (!TryReadSettings(parent, out var authentication, out var privateKey, out var svnAuthentication))
             return;
 
         var name = RepositoryName.Text.Trim();
-        if (!IsDirectoryName(name))
+        if (!WindowsFileName.IsValid(name))
         {
             ShowValidation(UiText.Get("请输入可用作文件夹名称的仓库名。"));
             return;
@@ -162,6 +180,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
             Destination = destination;
             Authentication = authentication;
             PrivateKey = privateKey;
+            EffectiveSvnAuthentication = svnAuthentication;
             DialogResult = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -170,14 +189,39 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         }
     }
 
-    private bool TryReadSettings(string parent, out RepositoryAuthentication? authentication, out string? privateKey)
+    private bool TryReadSettings(string parent, out RepositoryAuthentication? authentication, out string? privateKey,
+        out RepositoryAuthentication? svnAuthentication)
     {
         authentication = null;
         privateKey = null;
+        svnAuthentication = null;
         if (!Path.IsPathFullyQualified(parent) || !Directory.Exists(parent))
         {
             ShowValidation(UiText.Get("请选择一个存在的父目录。"));
             return false;
+        }
+
+        if (_svn)
+        {
+            var source = RepositoryUrl.Text.Trim();
+            if (!source.Contains("://", StringComparison.Ordinal) || !Uri.TryCreate(source, UriKind.Absolute, out var uri)
+                || (uri.Scheme is not ("http" or "https" or "svn" or "file") && !uri.Scheme.StartsWith("svn+", StringComparison.Ordinal))
+                || uri.UserInfo.Contains(':'))
+            {
+                ShowValidation(UiText.Get("请输入有效的 SVN 仓库 URL，并在认证区填写密码。"));
+                return false;
+            }
+            try
+            {
+                authentication = RepositoryAuthentication.FromSvnInput(SvnUsername.Text, SvnPassword.Password, allowDefault: true);
+                svnAuthentication = authentication ?? _session.ReadDefaultAuthentication(RepositoryKind.Svn);
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                ShowValidation(error.Message);
+                return false;
+            }
         }
 
         var key = SshKey.Text.Trim();
@@ -217,7 +261,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         ValidationMessage.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private static string SuggestName(string source)
+    private string SuggestName(string source)
     {
         if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && !uri.IsFile
             && source.Contains("://", StringComparison.Ordinal))
@@ -228,19 +272,8 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         if (separator < 0)
             separator = path.LastIndexOf(':');
         var name = path[(separator + 1)..];
-        if (name.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+        if (!_svn && name.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
             name = name[..^4];
-        return IsDirectoryName(name) ? name : "";
-    }
-
-    private static bool IsDirectoryName(string name)
-    {
-        if (name.Length == 0 || name.EndsWith('.') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            return false;
-
-        var stem = name.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
-        if (stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$")
-            return false;
-        return stem.Length != 4 || (stem[..3] is not ("COM" or "LPT")) || !"123456789¹²³".Contains(stem[3]);
+        return WindowsFileName.IsValid(name) ? name : "";
     }
 }
