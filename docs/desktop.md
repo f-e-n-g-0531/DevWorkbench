@@ -16,7 +16,7 @@ Preview 和 Release 均由 GitHub Actions 构建、测试并发布。测试通�
 
 标签触发的 CI 会先核对其提交是否在 GitHub 分支的历史中。如果该提交只出现在标签上，流水线会在构建前失败。
 
-版本号采用 `主版本.次版本.修订号`。不兼容的变更提升主版本，新增功能提升次版本，修复提升修订号。同一目标版本的预览从 `preview.1` 开始，每次预览递增编号，例如 `0.1.0-preview.1`、`0.1.0-preview.2`，正式版为 `0.1.0`。当前已发布正式版是 `0.0.1`，本地开发版本是 `0.1.0-preview.2`。
+版本号采用 `主版本.次版本.修订号`。不兼容的变更提升主版本，新增功能提升次版本，修复提升修订号。同一目标版本的预览从 `preview.1` 开始，每次预览递增编号，例如 `0.1.0-preview.1`、`0.1.0-preview.2`，正式版为 `0.1.0`。
 
 「工程台 → 检查更新」默认使用 Release 渠道。选择 Preview 后，应用从 GitHub 的发行动态检查预览版，并记住渠道选择。
 
@@ -38,10 +38,10 @@ dotnet build DevWorkbench.slnx -c Release --no-restore
   artifacts/publish/win-x64 artifacts/desktop-smoke
 ```
 
-发布目标是框架依赖式目录。根目录包含 `DevWorkbench.Desktop.exe`、客户端程序集、MIT 许可证及第三方声明。`host/` 包含 `DevWorkbench.TaskHost.exe`、SQLite 托管及原生运行文件和许可。应用从自身目录定位宿主，因此可以整体移动。启动命令如下。
+发布目标是框架依赖式目录。根目录包含 `DevWorkbench.exe`、客户端程序集、MIT 许可证及第三方声明。`host/` 包含 `DevWorkbench.TaskHost.exe`、SQLite 托管及原生运行文件和许可。应用从自身目录定位宿主，因此可以整体移动。启动命令如下。
 
 ```powershell
-& ./artifacts/publish/win-x64/DevWorkbench.Desktop.exe
+& ./artifacts/publish/win-x64/DevWorkbench.exe
 ```
 
 应用和宿主默认使用 `%LOCALAPPDATA%\DevWorkbench`。桌面支持 `--data-root <本地绝对路径>` 以使用独立数据目录。桌面在同一目录原子写入 `desktop-workspace-id.txt`，启动时从宿主按原 ID 重开。宿主保存 SQLite 和证据索引。可用、缺失、已替换和无法访问的工作区保留各自身份，并可查看对应历史任务。

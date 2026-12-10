@@ -2,8 +2,11 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
+    <AssemblyName>DevWorkbench</AssemblyName>
+    <ApplicationIcon>Assets/DevWorkbench.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../DevWorkbench.Client/DevWorkbench.Client.csproj" />
+    <Resource Include="Assets/DevWorkbench.ico" />
   </ItemGroup>
 </Project>

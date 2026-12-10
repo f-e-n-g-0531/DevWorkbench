@@ -15,7 +15,7 @@ public partial class App : Application
             {
                 [] => null,
                 ["--data-root", var path] => path,
-                _ => throw new ArgumentException("用法：DevWorkbench.Desktop.exe [--data-root <本地绝对路径>]")
+                _ => throw new ArgumentException("用法：DevWorkbench.exe [--data-root <本地绝对路径>]")
             };
             MainWindow = new MainWindow(new DesktopSession(new HostProfile(dataRoot)));
             MainWindow.Show();

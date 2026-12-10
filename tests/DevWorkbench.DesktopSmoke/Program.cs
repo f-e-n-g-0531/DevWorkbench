@@ -30,7 +30,7 @@ else if (args.Length != 2)
 }
 
 var publish = Path.GetFullPath(args[0]);
-var desktop = Path.Combine(publish, "DevWorkbench.Desktop.exe");
+var desktop = Path.Combine(publish, "DevWorkbench.exe");
 var hostPath = Path.Combine(publish, "host", "DevWorkbench.TaskHost.exe");
 foreach (var path in new[] { desktop, hostPath, Path.Combine(publish, "host", "e_sqlite3.dll"),
     Path.Combine(publish, "LICENSE"), Path.Combine(publish, "THIRD-PARTY-NOTICES.md"),

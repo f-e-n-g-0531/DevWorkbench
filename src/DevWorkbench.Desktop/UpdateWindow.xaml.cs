@@ -135,7 +135,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
             await DesktopUpdates.DownloadAsync(release, picker.FileName, File.Exists(picker.FileName), timeout.Token);
             if (!_closed)
             {
-                UpdateStatus.Text = $"下载完成，SHA-256 校验通过。将 ZIP 完整解压后运行其中的 DevWorkbench.Desktop.exe。\n{picker.FileName}";
+                UpdateStatus.Text = $"下载完成，SHA-256 校验通过。请完整解压 ZIP 后启动应用。\n{picker.FileName}";
             }
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException

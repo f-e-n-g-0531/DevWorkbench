@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:DevWorkbench.Desktop"
         xmlns:core="clr-namespace:DevWorkbench.Core;assembly=DevWorkbench.Core"
-        Title="DevWorkbench" Width="1200" Height="810" MinWidth="920" MinHeight="640"
+        Title="DevWorkbench" Icon="/Assets/DevWorkbench.ico" Width="1200" Height="810" MinWidth="920" MinHeight="640"
         Background="{DynamicResource WorkbenchEditor}" Foreground="{DynamicResource WorkbenchText}"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
         WindowStartupLocation="Manual" Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed"
@@ -82,10 +82,8 @@
                                VerticalAlignment="Center" FontSize="12" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
                 </Border>
-                <Border DockPanel.Dock="Left" Width="27" Height="27" CornerRadius="7"
-                        Background="{StaticResource WorkbenchSelected}" Margin="0,0,6,0" VerticalAlignment="Center">
-                    <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE7B8;" HorizontalAlignment="Center" />
-                </Border>
+                <Image DockPanel.Dock="Left" Width="27" Height="27" Margin="0,0,6,0" VerticalAlignment="Center"
+                       Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}" />
                 <Menu Background="Transparent" VerticalAlignment="Center">
                     <MenuItem x:Name="WorkbenchMenu" Header="工程台" Style="{StaticResource WorkbenchMenuBarItem}" FontWeight="SemiBold"
                               AutomationProperties.Name="工程台">
