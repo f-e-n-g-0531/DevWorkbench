@@ -52,7 +52,7 @@ var svnPath = Path.Combine("nested folder", svnPathEncoding.GetString(svnPathEnc
     ? unicodeSvnPath : "changes @svn.txt");
 Console.WriteLine($"Smoke data: {root}; session {Process.GetCurrentProcess().SessionId}; interactive {Environment.UserInteractive}");
 Console.WriteLine($"SVN fixture path: {svnPath}; Windows ANSI code page {svnPathEncoding.CodePage}");
-using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 var token = deadline.Token;
 Process? app = null;
 var productionStopped = false;
@@ -198,7 +198,8 @@ try
     Console.WriteLine("PASS: missing, replaced and access-denied directories kept their original historical workspace IDs");
 
     await client.ShutdownAsync(token);
-    await WaitText(window, "ConnectionText", "宿主未连接", token);
+    // Allow for the 15-second host poll, a tick skipped during workspace changes, and the pipe timeout.
+    await WaitText(window, "ConnectionText", "宿主未连接", token, timeout: TimeSpan.FromSeconds(35));
     await InvokeMenu(window, "ReconnectButton", token);
     await WaitText(window, "ConnectionText", "宿主已连接", token);
     await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
@@ -1016,11 +1017,12 @@ static async Task Invoke(AutomationElement parent, string id, CancellationToken 
     ((InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
 }
 
-static Task<AutomationElement> WaitText(AutomationElement window, string id, string text, CancellationToken token) => Until(() =>
+static Task<AutomationElement> WaitText(AutomationElement window, string id, string text, CancellationToken token,
+    TimeSpan? timeout = null) => Until(() =>
 {
     var control = window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id));
     return control?.Current.Name == text ? control : null;
-}, $"{id} = {text}", token);
+}, $"{id} = {text}", token, timeout);
 
 static async Task WaitOperation(Process app, AutomationElement window, string expected, CancellationToken token, bool prefix = false)
 {
@@ -1044,10 +1046,12 @@ static async Task WaitOperation(Process app, AutomationElement window, string ex
     }
 }
 
-static async Task<T> Until<T>(Func<T?> read, string expectation, CancellationToken token) where T : class
+static async Task<T> Until<T>(Func<T?> read, string expectation, CancellationToken token,
+    TimeSpan? timeout = null) where T : class
 {
-    var timeout = Stopwatch.StartNew();
-    while (!token.IsCancellationRequested && timeout.Elapsed < TimeSpan.FromSeconds(15))
+    var elapsed = Stopwatch.StartNew();
+    var limit = timeout ?? TimeSpan.FromSeconds(15);
+    while (!token.IsCancellationRequested && elapsed.Elapsed < limit)
     {
         try
         {
