@@ -4,7 +4,6 @@ using System.IO;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
-using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
 
@@ -14,6 +13,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _check;
     private DesktopRelease? _release;
+    private DesktopUpdateInstaller? _preparedUpdate;
     private bool _closed;
 
     internal UpdateWindow(DesktopSession session)
@@ -30,6 +30,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         _closed = true;
         _lifetime.Cancel();
         _lifetime.Dispose();
+        _preparedUpdate?.Discard();
         base.OnClosed(e);
     }
 
@@ -66,7 +67,10 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _check = timeout;
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        _preparedUpdate?.Discard();
+        _preparedUpdate = null;
         _release = null;
+        DownloadButton.Content = "下载更新";
         RetryButton.Visibility = Visibility.Collapsed;
         DownloadButton.Visibility = Visibility.Collapsed;
         LatestVersionText.Text = "—";
@@ -88,7 +92,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
             DownloadButton.Visibility = comparison > 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateStatus.Text = comparison switch
             {
-                > 0 => "发现新版本，可下载 Windows x64 更新包。",
+                > 0 => "发现新版本。下载完成后可重启并更新。",
                 0 => $"当前已是 {channel} 渠道的最新版本。",
                 _ => $"当前版本高于 {channel} 渠道的最新版本。"
             };
@@ -116,14 +120,12 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
 
     private async void Download(object sender, RoutedEventArgs e)
     {
-        if (_release is not { } release)
-            return;
-        var picker = new SaveFileDialog
+        if (_preparedUpdate is { } prepared)
         {
-            Title = "保存 DevWorkbench 更新包", FileName = release.PackageName,
-            Filter = "ZIP 文件 (*.zip)|*.zip", DefaultExt = ".zip"
-        };
-        if (picker.ShowDialog(this) != true)
+            RestartWithUpdate(prepared);
+            return;
+        }
+        if (_release is not { } release)
             return;
 
         SetBusy(true);
@@ -132,14 +134,18 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            await DesktopUpdates.DownloadAsync(release, picker.FileName, File.Exists(picker.FileName), timeout.Token);
-            if (!_closed)
+            var update = await DesktopUpdateInstaller.PrepareAsync(release, timeout.Token);
+            if (_closed)
             {
-                UpdateStatus.Text = $"下载完成，SHA-256 校验通过。请完整解压 ZIP 后启动应用。\n{picker.FileName}";
+                update.Discard();
+                return;
             }
+            _preparedUpdate = update;
+            DownloadButton.Content = "重启并更新";
+            UpdateStatus.Text = $"版本 {release.Version} 已准备就绪。重启后生效。";
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
-            or UnauthorizedAccessException or OperationCanceledException)
+            or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException)
         {
             if (!_closed)
                 UpdateStatus.Text = error is OperationCanceledException ? "下载更新超时。" : $"下载更新失败。{error.Message}";
@@ -148,6 +154,26 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         {
             if (!_closed)
                 SetBusy(false);
+        }
+    }
+
+    private void RestartWithUpdate(DesktopUpdateInstaller update)
+    {
+        if (Owner is MainWindow { CanRestartForUpdate: false })
+        {
+            UpdateStatus.Text = "版本控制操作仍在进行，完成后即可重启并更新。";
+            return;
+        }
+
+        try
+        {
+            update.StartWorker(_session.Client.Profile.DataRoot);
+            _preparedUpdate = null;
+            DialogResult = true;
+        }
+        catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            UpdateStatus.Text = $"无法启动更新程序。{error.Message}";
         }
     }
 

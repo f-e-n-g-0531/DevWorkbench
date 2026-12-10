@@ -15,6 +15,7 @@ internal sealed class DesktopSession(HostProfile profile)
     private string SelectionPath { get; } = Path.Combine(profile.DataRoot, "desktop-workspace-id.txt");
     private string WindowLayoutPath { get; } = Path.Combine(profile.DataRoot, "desktop-window-layout.json");
     private string UpdateChannelPath { get; } = Path.Combine(profile.DataRoot, "desktop-update-channel.txt");
+    private string DiffLayoutPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-layout.txt");
     private static readonly JsonSerializerOptions LayoutJson = new() { RespectRequiredConstructorParameters = true };
     private const int OperationLogCapacity = 500;
     private readonly List<VcsOperationEntry> _pendingOperations = [];
@@ -123,6 +124,20 @@ internal sealed class DesktopSession(HostProfile profile)
 
     internal void RememberUpdateChannel(UpdateChannel channel) =>
         WritePreference(UpdateChannelPath, channel.ToString());
+
+    internal string? ReadDiffLayout()
+    {
+        try
+        {
+            return File.ReadAllText(DiffLayoutPath).Trim();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    internal void RememberDiffLayout(string layout) => WritePreference(DiffLayoutPath, layout);
 
     internal Task<HostInfo> ConnectAsync(CancellationToken token)
     {

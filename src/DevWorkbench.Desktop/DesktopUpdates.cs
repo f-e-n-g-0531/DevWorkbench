@@ -133,7 +133,7 @@ internal static class DesktopUpdates
             ? new DesktopRelease(version, new($"{Project}/releases/tag/{tag}")) : null;
     }
 
-    internal static async Task DownloadAsync(DesktopRelease release, string destination, bool replace, CancellationToken token)
+    internal static async Task DownloadAsync(DesktopRelease release, string destination, CancellationToken token)
     {
         var baseUrl = $"{Project}/releases/download/{release.Tag}";
         var manifest = await DownloadClient.GetStringAsync($"{baseUrl}/SHA256SUMS.txt", token);
@@ -157,7 +157,7 @@ internal static class DesktopUpdates
             }
 
             token.ThrowIfCancellationRequested();
-            File.Move(temporary, destination, overwrite: replace);
+            File.Move(temporary, destination);
         }
         finally
         {

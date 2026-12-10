@@ -65,7 +65,7 @@ public partial class MainWindow : Window
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
-        if (Vcs.IsWriting || _creatingRepository)
+        if (!CanRestartForUpdate)
         {
             e.Cancel = true;
             ShowNotice("版本控制操作仍在进行。");
@@ -162,8 +162,13 @@ public partial class MainWindow : Window
 
     private void ConfigureRepositoryAuthentication(object sender, RoutedEventArgs e) => Vcs.ConfigureAuthentication();
 
-    private void ShowUpdateWindow(object sender, RoutedEventArgs e) =>
-        new UpdateWindow(_session) { Owner = this }.ShowDialog();
+    internal bool CanRestartForUpdate => !Vcs.IsWriting && !_creatingRepository;
+
+    private void ShowUpdateWindow(object sender, RoutedEventArgs e)
+    {
+        if (new UpdateWindow(_session) { Owner = this }.ShowDialog() == true)
+            Close();
+    }
 
     private void ShowVcsOperationLog(object sender, RoutedEventArgs e)
     {

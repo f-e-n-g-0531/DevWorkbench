@@ -20,6 +20,8 @@ Preview 和 Release 均由 GitHub Actions 构建、测试并发布。测试通�
 
 「工程台 → 检查更新」默认使用 Release 渠道。选择 Preview 后，应用从 GitHub 的发行动态检查预览版，并记住渠道选择。
 
+发现新版本时，点击「下载更新」。应用会自动下载、校验并解开更新包。就绪后点击「重启并更新」，应用会更新当前安装并重新打开上次的工作区。应用内更新适用于安装目录可写的 Windows x64 版本。
+
 ## 本地 EXE 构建和手动验证
 
 在仓库根目录使用 PowerShell、.NET 10 SDK 和对应架构的 .NET 10 Desktop Runtime。`Publish-Windows.ps1` 生成供本地运行的桌面 EXE 和任务宿主目录。运行脚本时使用新的输出目录。`-DotNet` 可指定本地 SDK 的 `dotnet.exe`。

@@ -42,7 +42,14 @@ public partial class VcsView : UserControl
         SetUpContextMenus();
     }
 
-    internal void Attach(DesktopSession session) => _session = session;
+    internal void Attach(DesktopSession session)
+    {
+        var savedLayout = session.ReadDiffLayout();
+        var item = DiffLayout.Items.OfType<ComboBoxItem>().FirstOrDefault(choice => Equals(choice.Tag, savedLayout));
+        if (item is not null)
+            DiffLayout.SelectedItem = item;
+        _session = session;
+    }
     internal bool IsWriting => _writing;
 
     internal event Action? RepositoryMenuChanged;

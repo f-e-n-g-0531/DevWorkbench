@@ -34,7 +34,21 @@ public partial class VcsView
     private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
 
-    private void SelectDiffLayout(object sender, SelectionChangedEventArgs e) => UpdateDiffLayout();
+    private void SelectDiffLayout(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateDiffLayout();
+        if (_session is not { } session || DiffLayout.SelectedItem is not ComboBoxItem { Tag: string layout })
+            return;
+
+        try
+        {
+            session.RememberDiffLayout(layout);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ToolTip = $"无法保存差异视图。{error.Message}";
+        }
+    }
 
     private void UpdateDiffLayout(bool keepPosition = false)
     {

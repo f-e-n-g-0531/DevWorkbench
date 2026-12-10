@@ -1,7 +1,10 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using DevWorkbench.Core;
+using Microsoft.Win32.SafeHandles;
 
 namespace DevWorkbench.Client;
 
@@ -156,6 +159,35 @@ public sealed class TaskHostClient(HostProfile profile)
     public async Task ShutdownAsync(CancellationToken token = default) =>
         await CallAsync<bool>("shutdown", null, token).ConfigureAwait(false);
 
+    public async Task ShutdownInstalledHostAsync(string executable, CancellationToken token)
+    {
+        NamedPipeClientStream pipe;
+        try
+        {
+            pipe = await ConnectPipeAsync(token).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return;
+        }
+
+        using (pipe)
+        {
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var id))
+                throw new Win32Exception();
+            using var host = Process.GetProcessById(id);
+            if (!string.Equals(host.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+                return;
+            await WriteRequestAsync(pipe, "shutdown", null, token).ConfigureAwait(false);
+            await ReadResponseAsync<bool>(pipe, token).ConfigureAwait(false);
+            await host.WaitForExitAsync(token).ConfigureAwait(false);
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out int processId);
+
     private async Task<T> CallAsync<T>(string operation, object? data, CancellationToken token)
     {
         using var pipe = await OpenRequestAsync(operation, data, token).ConfigureAwait(false);
@@ -164,13 +196,10 @@ public sealed class TaskHostClient(HostProfile profile)
 
     private async Task<NamedPipeClientStream> OpenRequestAsync(string operation, object? data, CancellationToken token)
     {
-        var pipe = new NamedPipeClientStream(".", Profile.PipeName, PipeDirection.InOut,
-            PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification);
+        var pipe = await ConnectPipeAsync(token).ConfigureAwait(false);
         try
         {
-            await pipe.ConnectAsync(2000, token).ConfigureAwait(false);
-            PipeOwner.Verify(pipe, Profile.UserSid);
-            await Wire.WriteAsync(pipe, new Wire.Request(Wire.Version, operation, Wire.Pack(data)), token).ConfigureAwait(false);
+            await WriteRequestAsync(pipe, operation, data, token).ConfigureAwait(false);
             return pipe;
         }
         catch
@@ -179,6 +208,26 @@ public sealed class TaskHostClient(HostProfile profile)
             throw;
         }
     }
+
+    private async Task<NamedPipeClientStream> ConnectPipeAsync(CancellationToken token)
+    {
+        var pipe = new NamedPipeClientStream(".", Profile.PipeName, PipeDirection.InOut,
+            PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification);
+        try
+        {
+            await pipe.ConnectAsync(2000, token).ConfigureAwait(false);
+            PipeOwner.Verify(pipe, Profile.UserSid);
+            return pipe;
+        }
+        catch
+        {
+            pipe.Dispose();
+            throw;
+        }
+    }
+
+    private static Task WriteRequestAsync(Stream pipe, string operation, object? data, CancellationToken token) =>
+        Wire.WriteAsync(pipe, new Wire.Request(Wire.Version, operation, Wire.Pack(data)), token);
 
     private static async Task<T> ReadResponseAsync<T>(Stream pipe, CancellationToken token)
     {

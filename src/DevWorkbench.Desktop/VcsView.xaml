@@ -595,9 +595,9 @@
                                         <ComboBox x:Name="DiffLayout" DockPanel.Dock="Right" Width="102" Margin="6,0,0,0"
                                                   Style="{StaticResource CompactComboBox}" SelectedIndex="0" Visibility="Collapsed"
                                                   SelectionChanged="SelectDiffLayout" AutomationProperties.Name="差异视图">
-                                            <ComboBoxItem Content="单栏差异" />
-                                            <ComboBoxItem x:Name="SplitDiffLayout" Content="左右对照" />
-                                            <ComboBoxItem x:Name="RawDiffLayout" Content="原始补丁" />
+                                            <ComboBoxItem Content="单栏差异" Tag="Unified" />
+                                            <ComboBoxItem x:Name="SplitDiffLayout" Content="左右对照" Tag="Split" />
+                                            <ComboBoxItem x:Name="RawDiffLayout" Content="原始补丁" Tag="Raw" />
                                         </ComboBox>
                                         <Button x:Name="ApplyHunkButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="暂存此块" Click="ApplyHunk" Visibility="Collapsed" />
