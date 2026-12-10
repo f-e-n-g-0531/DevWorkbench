@@ -11,26 +11,26 @@ internal sealed class GitOperationDialog : WorkbenchDialog
 {
     private sealed record PushDestination(GitRemoteBranch Branch, bool IsDefault)
     {
-        public string Label => IsDefault ? $"默认 ({Branch.Label})" : Branch.Label;
+        public string Label => IsDefault ? UiText.Format("默认 ({0})", Branch.Label) : Branch.Label;
     }
 
     internal GitRemoteRequest? Request { get; private set; }
     internal string Message => _message.Text.Trim();
     internal bool IncludeNewFiles => _includeNewFiles.IsChecked == true;
 
-    private readonly TextBox _message = new() { Tag = "贮藏说明（可选）", Padding = new(7, 4, 7, 4) };
-    private readonly CheckBox _includeNewFiles = new() { Content = "包含新文件", IsChecked = true };
+    private readonly TextBox _message = new() { Tag = UiText.Get("贮藏说明（可选）"), Padding = new(7, 4, 7, 4) };
+    private readonly CheckBox _includeNewFiles = new() { Content = UiText.Get("包含新文件"), IsChecked = true };
 
     internal GitOperationDialog(GitAction action, GitRepositoryState state, GitLocalBranch? branch = null,
         GitRemoteBranch? remoteBranch = null)
     {
         var (title, description, glyph) = action switch
         {
-            GitAction.Fetch => ("获取", "从远端仓库获取最新变更", "\uE896"),
-            GitAction.Pull => ("拉取", "把远端分支的变更整合到当前本地分支", "\uE896"),
-            GitAction.Push => ("推送", "将本地分支推送到远端仓库", "\uE898"),
-            GitAction.SaveStash => ("保存贮藏", "将工作区的本地改动保存到新的贮藏", "\uE7B8"),
-            _ => throw new InvalidDataException("不支持此 Git 操作。")
+            GitAction.Fetch => (UiText.Get("获取"), UiText.Get("从远端仓库获取最新变更"), "\uE896"),
+            GitAction.Pull => (UiText.Get("拉取"), UiText.Get("把远端分支的变更整合到当前本地分支"), "\uE896"),
+            GitAction.Push => (UiText.Get("推送"), UiText.Get("将本地分支推送到远端仓库"), "\uE898"),
+            GitAction.SaveStash => (UiText.Get("保存贮藏"), UiText.Get("将工作区的本地改动保存到新的贮藏"), "\uE7B8"),
+            _ => throw new InvalidDataException(UiText.Get("不支持此 Git 操作。"))
         };
         Title = title;
         Width = action == GitAction.SaveStash ? 570 : 520;
@@ -86,10 +86,10 @@ internal sealed class GitOperationDialog : WorkbenchDialog
         var close = new Button
         {
             Content = "×", FontSize = 16, Padding = new(5, 0, 5, 0), Margin = new(0, 4, 5, 0),
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, ToolTip = "关闭"
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, ToolTip = UiText.Get("关闭")
         };
         close.SetResourceReference(StyleProperty, "ToolbarButton");
-        AutomationProperties.SetName(close, "关闭");
+        AutomationProperties.SetName(close, UiText.Get("关闭"));
         close.Click += (_, _) => DialogResult = false;
         layout.Children.Add(close);
 
@@ -106,7 +106,7 @@ internal sealed class GitOperationDialog : WorkbenchDialog
         confirm.SetResourceReference(StyleProperty, "PrimaryButton");
         AutomationProperties.SetAutomationId(confirm, "GitActionConfirm");
         buttons.Children.Add(confirm);
-        buttons.Children.Add(new Button { Content = "取消", IsCancel = true, MinWidth = 64, Margin = new(8, 0, 0, 0) });
+        buttons.Children.Add(new Button { Content = UiText.Get("取消"), IsCancel = true, MinWidth = 64, Margin = new(8, 0, 0, 0) });
         panel.Children.Add(buttons);
 
         var primary = Combo("GitActionChoice");
@@ -117,8 +117,8 @@ internal sealed class GitOperationDialog : WorkbenchDialog
         {
             case GitAction.Fetch:
             {
-                var all = new CheckBox { Content = "获取所有远端", IsChecked = true };
-                AddField(primary, "远端");
+                var all = new CheckBox { Content = UiText.Get("获取所有远端"), IsChecked = true };
+                AddField(primary, UiText.Get("远端"));
                 AddOption(all, "GitActionOption");
                 primary.ItemsSource = state.Remotes;
                 primary.SelectedItem = defaultRemote;
@@ -139,12 +139,12 @@ internal sealed class GitOperationDialog : WorkbenchDialog
             }
             case GitAction.Pull:
             {
-                var rebase = new CheckBox { Content = "使用变基代替合并", IsChecked = true };
-                var autostash = new CheckBox { Content = "临时贮藏并重新应用本地变更", IsChecked = true };
-                AddField(primary, "远端");
+                var rebase = new CheckBox { Content = UiText.Get("使用变基代替合并"), IsChecked = true };
+                var autostash = new CheckBox { Content = UiText.Get("临时贮藏并重新应用本地变更"), IsChecked = true };
+                AddField(primary, UiText.Get("远端"));
                 secondary.DisplayMemberPath = nameof(GitRemoteBranch.Label);
-                AddField(secondary, "分支");
-                AddField(new TextBlock { Text = state.Branch, VerticalAlignment = VerticalAlignment.Center }, "拉取到");
+                AddField(secondary, UiText.Get("分支"));
+                AddField(new TextBlock { Text = state.Branch, VerticalAlignment = VerticalAlignment.Center }, UiText.Get("拉取到"));
                 AddOption(rebase, "GitActionOption");
                 AddOption(autostash, "GitPullAutostash");
                 primary.SelectionChanged += (_, _) => SelectPullBranches();
@@ -166,12 +166,12 @@ internal sealed class GitOperationDialog : WorkbenchDialog
             }
             case GitAction.Push:
             {
-                var tags = new CheckBox { Content = "推送所有标签" };
-                var force = new CheckBox { Content = "强制推送（带租约）" };
+                var tags = new CheckBox { Content = UiText.Get("推送所有标签") };
+                var force = new CheckBox { Content = UiText.Get("强制推送（带租约）") };
                 primary.DisplayMemberPath = nameof(GitLocalBranch.Name);
                 secondary.DisplayMemberPath = nameof(PushDestination.Label);
-                AddField(primary, "分支");
-                AddField(secondary, "推送到");
+                AddField(primary, UiText.Get("分支"));
+                AddField(secondary, UiText.Get("推送到"));
                 AddOption(tags, "GitActionOption");
                 AddOption(force, "GitPushForce");
                 primary.SelectionChanged += (_, _) => SelectPushTargets();
@@ -194,9 +194,9 @@ internal sealed class GitOperationDialog : WorkbenchDialog
             case GitAction.SaveStash:
                 _message.SetResourceReference(StyleProperty, "HintTextBox");
                 AutomationProperties.SetAutomationId(_message, "GitActionInput");
-                AddField(_message, "说明");
+                AddField(_message, UiText.Get("说明"));
                 AddOption(_includeNewFiles, "GitActionOption");
-                var hint = new TextBlock { Text = "勾选后，刚创建的文件也会随本次贮藏保存。", Margin = new(20, 0, 0, 0) };
+                var hint = new TextBlock { Text = UiText.Get("勾选后，刚创建的文件也会随本次贮藏保存。"), Margin = new(20, 0, 0, 0) };
                 hint.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
                 AddField(hint);
                 confirm.Click += (_, _) => DialogResult = true;

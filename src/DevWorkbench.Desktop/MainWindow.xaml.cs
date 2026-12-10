@@ -30,13 +30,15 @@ public partial class MainWindow : Window
     private bool _connecting;
     private bool _closing;
     private bool _allowClose;
+    private string? _nextLanguage;
     private bool _closed;
     private bool _creatingRepository;
     private bool _restoreMaximized;
 
-    internal MainWindow(DesktopSession session)
+    internal MainWindow(DesktopSession session, int selectedModule = 0)
     {
         _session = session;
+        Language = System.Windows.Markup.XmlLanguage.GetLanguage(UiText.Language);
         InitializeComponent();
         var layout = session.ReadWindowLayout();
         var bounds = layout is { IsValid: true }
@@ -49,6 +51,8 @@ public partial class MainWindow : Window
         if (layout is { IsValid: true, Maximized: true })
             WindowState = WindowState.Maximized;
         Vcs.Attach(session);
+        Navigation.SelectedIndex = selectedModule;
+        SyncSettings();
         Vcs.RepositoryMenuChanged += UpdateRepositoryMenus;
         UpdateRepositoryMenus();
         UpdateControls();
@@ -70,7 +74,7 @@ public partial class MainWindow : Window
         if (!CanRestartForUpdate)
         {
             e.Cancel = true;
-            ShowNotice("版本控制操作仍在进行。");
+            ShowNotice(UiText.Get("版本控制操作仍在进行。"));
             return;
         }
 
@@ -83,7 +87,7 @@ public partial class MainWindow : Window
             _closing = true;
             IsEnabled = false;
             _activationRefresh.Stop();
-            ShowNotice("正在退出任务宿主…");
+            ShowNotice(UiText.Get("正在退出任务宿主…"));
             // Finish the canceled closing event before requesting Close again.
             await Dispatcher.Yield();
             try
@@ -102,20 +106,47 @@ public partial class MainWindow : Window
             catch (Exception error) when (error is IOException or TimeoutException or Win32Exception
                 or TaskHostException or OperationCanceledException or UnauthorizedAccessException or InvalidOperationException)
             {
+                _nextLanguage = null;
                 _closing = false;
                 IsEnabled = true;
                 UpdateControls();
                 ShowNotice(error switch
                 {
-                    TaskHostException { Code: "host_busy" } => "任务宿主仍有任务，请在任务完成后退出。",
-                    OperationCanceledException or TimeoutException => "等待任务宿主退出超时，请重试。",
-                    _ => $"无法退出任务宿主。{error.Message}"
+                    TaskHostException { Code: "host_busy" } => UiText.Get("任务宿主仍有任务，请在任务完成后退出。"),
+                    OperationCanceledException or TimeoutException => UiText.Get("等待任务宿主退出超时，请重试。"),
+                    _ => UiText.Format("无法退出任务宿主。{0}", error.Message)
                 });
                 return;
             }
 
-            _allowClose = true;
-            Close();
+            if (_nextLanguage is { } language)
+            {
+                try
+                {
+                    _session.RememberLanguage(language);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    _nextLanguage = null;
+                    _closing = false;
+                    IsEnabled = true;
+                    await ConnectAsync();
+                    ShowNotice(UiText.Format("无法保存语言设置。{0}", error.Message));
+                    return;
+                }
+
+                var app = (App)Application.Current;
+                var selectedModule = Navigation.SelectedIndex;
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                _allowClose = true;
+                Close();
+                app.OpenMainWindow(_session, language, selectedModule);
+            }
+            else
+            {
+                _allowClose = true;
+                Close();
+            }
             return;
         }
 
@@ -173,8 +204,9 @@ public partial class MainWindow : Window
     private void UpdateRepositoryMenus()
     {
         var (kind, ready, gitCommit, svnAdd, svnCommit, svnCompare) = Vcs.RepositoryMenuState;
-        DefaultAuthenticationMenu.IsEnabled = ready && !_creatingRepository;
         var active = ReferenceEquals(Navigation.SelectedItem, VcsTab);
+        RepositoryScanDepthMenu.IsEnabled = ready;
+        ProjectAuthenticationMenu.IsEnabled = active && kind is not null && ready && !_creatingRepository;
         var showGit = active && kind == RepositoryKind.Git;
         var showSvn = active && kind == RepositoryKind.Svn;
         SetRepositoryMenu(GitBranchMenu, showGit, ready);
@@ -197,6 +229,8 @@ public partial class MainWindow : Window
     }
 
     private void RunGitAction(object sender, RoutedEventArgs e) => Vcs.RunGitAction(sender, e);
+
+    private void ShowGitSubmodules(object sender, RoutedEventArgs e) => Vcs.ShowGitSubmodules();
     private void ShowGitTree(object sender, RoutedEventArgs e) => Vcs.ShowGitTree(sender, e);
     private void RebaseInteractively(object sender, RoutedEventArgs e) => Vcs.RebaseInteractively(sender, e);
     private void ShowGitHubNotifications(object sender, RoutedEventArgs e) => Vcs.ShowGitHubNotifications(sender, e);
@@ -208,6 +242,119 @@ public partial class MainWindow : Window
     private void CompareSvnRevisions(object sender, RoutedEventArgs e) => Vcs.CompareHistory(sender, e);
 
     private void ConfigureRepositoryAuthentication(object sender, RoutedEventArgs e) => Vcs.ConfigureAuthentication();
+
+    private void SyncSettings()
+    {
+        var theme = ((App)Application.Current).CurrentTheme;
+        DarkThemeOption.IsChecked = theme == DesktopTheme.Dark;
+        LightThemeOption.IsChecked = theme == DesktopTheme.Light;
+        ChineseLanguageOption.IsChecked = UiText.Language == UiText.Chinese;
+        EnglishLanguageOption.IsChecked = UiText.Language == UiText.English;
+        RepositoryScanDepthMenu.Header = UiText.Format("仓库扫描深度（{0}）…", _session.ReadRepositoryScanDepth());
+        var channel = _session.ReadUpdateChannel();
+        ReleaseChannelOption.IsChecked = channel == UpdateChannel.Release;
+        PreviewChannelOption.IsChecked = channel == UpdateChannel.Preview;
+    }
+
+    private void ChangeTheme(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string value } || !Enum.TryParse<DesktopTheme>(value, out var theme))
+            return;
+
+        SaveSetting(() =>
+        {
+            _session.RememberTheme(theme);
+            ((App)Application.Current).SetTheme(theme);
+        });
+    }
+
+    private void ChangeLanguage(object sender, RoutedEventArgs e)
+    {
+        SyncSettings();
+        if (sender is not MenuItem { Tag: string language } || language == UiText.Language)
+            return;
+        if (!CanRestartForUpdate)
+        {
+            ShowNotice(UiText.Get("版本控制操作仍在进行。"));
+            return;
+        }
+        if (MessageBox.Show(this, UiText.Get("切换语言会重新打开主窗口。是否继续？"), UiText.Get("语言"),
+                MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+
+        _nextLanguage = language;
+        Close();
+    }
+
+    private void ChangeUpdateChannel(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string value } && Enum.TryParse<UpdateChannel>(value, out var channel))
+            SaveSetting(() => _session.RememberUpdateChannel(channel));
+    }
+
+    private void ChangeRepositoryScanDepth(object sender, RoutedEventArgs e)
+    {
+        var current = _session.ReadRepositoryScanDepth();
+        var dialog = new RepositoryScanDepthDialog(current) { Owner = this };
+        if (dialog.ShowDialog() != true || current == dialog.Depth)
+            return;
+
+        SaveSetting(() =>
+        {
+            _session.RememberRepositoryScanDepth(dialog.Depth);
+            if (!_switching && _workspace is { Availability: WorkspaceAvailability.Available })
+            {
+                _activationRefresh.Stop();
+                Vcs.ShowWorkspace(_workspace, refresh: true);
+            }
+        });
+    }
+
+    private void SyncDiffLayoutSettings(object sender, RoutedEventArgs e)
+    {
+        var layout = Vcs.CurrentDiffLayout;
+        UnifiedDiffOption.IsChecked = layout == "Unified";
+        SplitDiffOption.IsChecked = layout == "Split";
+        RawDiffOption.IsChecked = layout == "Raw";
+    }
+
+    private void ChangeDiffLayout(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string layout })
+            Vcs.SetDiffLayout(layout);
+        SyncDiffLayoutSettings(sender, e);
+    }
+
+    private void SyncDiffEncodingSettings(object sender, RoutedEventArgs e)
+    {
+        var encoding = Vcs.CurrentDiffEncoding;
+        AutoEncodingOption.IsChecked = encoding == DiffEncoding.Auto;
+        Utf8EncodingOption.IsChecked = encoding == DiffEncoding.Utf8;
+        GbkEncodingOption.IsChecked = encoding == DiffEncoding.Gbk;
+    }
+
+    private void ChangeDiffEncoding(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string value } && Enum.TryParse<DiffEncoding>(value, out var encoding))
+            Vcs.SetDiffEncoding(encoding);
+        SyncDiffEncodingSettings(sender, e);
+    }
+
+    private void SaveSetting(Action save)
+    {
+        try
+        {
+            save();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowNotice(UiText.Format("无法保存设置。{0}", error.Message));
+        }
+        finally
+        {
+            SyncSettings();
+        }
+    }
 
     internal bool CanRestartForUpdate => !Vcs.IsWriting && !_creatingRepository;
 
@@ -237,7 +384,7 @@ public partial class MainWindow : Window
 
     private void ConfigureDefaultAuthentication(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuItem { Tag: RepositoryKind kind } && !_creatingRepository && Vcs.RepositoryMenuState.Ready
+        if (sender is MenuItem { Tag: RepositoryKind kind }
             && RepositoryAuthenticationDialog.Edit(this, _session, kind, repository: null, out _)
             && ReferenceEquals(Navigation.SelectedItem, VcsTab) && Vcs.RepositoryMenuState.Kind == kind)
             Vcs.TryRefreshWhenIdle();
@@ -252,14 +399,14 @@ public partial class MainWindow : Window
 
         _connecting = true;
         ShowNotice();
-        ConnectionText.Text = "正在连接…";
+        ShowConnectionState(null);
         UpdateControls();
         try
         {
             await RunAsync(async token =>
             {
                 _host = await _session.ConnectAsync(token);
-                ConnectionText.Text = "宿主已连接";
+                ShowConnectionState(true);
                 var id = _workspace?.Id;
                 try
                 {
@@ -267,13 +414,13 @@ public partial class MainWindow : Window
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    ShowNotice($"无法读取上次的工作区。{error.Message}");
+                    ShowNotice(UiText.Format("无法读取上次的工作区。{0}", error.Message));
                 }
                 if (id is Guid saved)
                 {
                     _workspace = await Client.ReopenWorkspaceAsync(saved, token);
                     if (_workspace is null)
-                        ShowNotice("找不到上次打开的工作区。");
+                        ShowNotice(UiText.Get("找不到上次打开的工作区。"));
                 }
                 ShowWorkspace();
                 await LoadRecentAsync(_workspaceVersion, token);
@@ -285,7 +432,7 @@ public partial class MainWindow : Window
             if (!_closed)
             {
                 if (_host is null)
-                    ConnectionText.Text = "宿主未连接";
+                    ShowConnectionState(false);
                 UpdateControls();
             }
         }
@@ -295,7 +442,7 @@ public partial class MainWindow : Window
 
     internal async Task BrowseWorkspaceAsync()
     {
-        var picker = new OpenFolderDialog { Title = "选择工作区目录" };
+        var picker = new OpenFolderDialog { Title = UiText.Get("选择工作区目录") };
         if (_workspace is { Availability: WorkspaceAvailability.Available } workspace)
             picker.InitialDirectory = workspace.Path;
         if (picker.ShowDialog(this) == true)
@@ -319,7 +466,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            var picker = new OpenFolderDialog { Title = "选择 Git 仓库目录" };
+            var picker = new OpenFolderDialog { Title = UiText.Get("选择 Git 仓库目录") };
             if (initialDirectory is not null)
                 picker.InitialDirectory = initialDirectory;
             if (picker.ShowDialog(this) != true)
@@ -328,10 +475,10 @@ public partial class MainWindow : Window
         }
 
         var repository = new VcsRepository(destination, RepositoryKind.Git);
-        var operation = clone ? "克隆 Git 仓库" : "初始化 Git 仓库";
+        var operation = clone ? UiText.Get("克隆 Git 仓库") : UiText.Get("初始化 Git 仓库");
         _creatingRepository = true;
         UpdateControls();
-        ShowNotice($"正在{operation}…");
+        ShowNotice(UiText.Format("正在{0}…", operation));
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -339,7 +486,7 @@ public partial class MainWindow : Window
                 await VcsReader.CloneGitRepositoryAsync(destination, dialog.Source, dialog.PrivateKey, timeout.Token);
             else
                 await VcsReader.InitializeGitRepositoryAsync(destination, timeout.Token);
-            _session.RecordVcsOperation(repository, operation, VcsOperationResult.Succeeded, $"{operation}已完成。");
+            _session.RecordVcsOperation(repository, operation, VcsOperationResult.Succeeded, UiText.Format("{0}已完成。", operation));
             string? authenticationError = null;
             if (dialog is not null)
             {
@@ -349,8 +496,8 @@ public partial class MainWindow : Window
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
                 {
-                    authenticationError = $"仓库已克隆。无法保存 SSH 设置。{error.Message}";
-                    _session.RecordVcsOperation(repository, "保存 SSH 设置", VcsOperationResult.Failed, authenticationError);
+                    authenticationError = UiText.Format("仓库已克隆。无法保存 SSH 设置。{0}", error.Message);
+                    _session.RecordVcsOperation(repository, UiText.Get("保存 SSH 设置"), VcsOperationResult.Failed, authenticationError);
                 }
             }
             await SwitchWorkspaceAsync(token => Client.OpenWorkspaceAsync(destination, token));
@@ -360,7 +507,7 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            const string message = "Git 操作超时。请核对目标目录。";
+            var message = UiText.Get("Git 操作超时。请核对目标目录。");
             _session.RecordVcsOperation(repository, operation, VcsOperationResult.TimedOut, message);
             ShowNotice(message);
         }
@@ -383,7 +530,7 @@ public partial class MainWindow : Window
     }
 
     private Task ReopenWorkspaceAsync(Guid id) => SwitchWorkspaceAsync(async token =>
-        await Client.ReopenWorkspaceAsync(id, token) ?? throw new TaskHostException("workspace_not_found", "找不到所选工作区。"));
+        await Client.ReopenWorkspaceAsync(id, token) ?? throw new TaskHostException("workspace_not_found", UiText.Get("找不到所选工作区。")));
 
     private async Task SwitchWorkspaceAsync(Func<CancellationToken, Task<WorkspaceRecord>> open)
     {
@@ -412,7 +559,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    ShowNotice($"无法保存当前工作区，重开应用时可能需要重新选择。{error.Message}");
+                    ShowNotice(UiText.Format("无法保存当前工作区，重开应用时可能需要重新选择。{0}", error.Message));
                 }
                 await LoadRecentAsync(version, token);
             }, version);
@@ -554,13 +701,13 @@ public partial class MainWindow : Window
             if (disconnected || error is TaskHostException { Code: "protocol_mismatch" })
             {
                 _host = null;
-                ConnectionText.Text = "宿主未连接";
+                ShowConnectionState(false);
             }
             ShowNotice(error switch
             {
-                TaskHostException { Code: "workspace_missing" } => "所选目录已缺失。",
-                TaskHostException { Code: "workspace_inaccessible" } => $"无法访问所选目录。{error.Message}",
-                OperationCanceledException => "等待操作响应超时。",
+                TaskHostException { Code: "workspace_missing" } => UiText.Get("所选目录已缺失。"),
+                TaskHostException { Code: "workspace_inaccessible" } => UiText.Format("无法访问所选目录。{0}", error.Message),
+                OperationCanceledException => UiText.Get("等待操作响应超时。"),
                 _ => error.Message
             });
         }
@@ -572,6 +719,17 @@ public partial class MainWindow : Window
     }
 
     private bool IsCurrent(long? version) => !_closed && (!version.HasValue || version == _workspaceVersion);
+
+    private void ShowConnectionState(bool? connected)
+    {
+        ConnectionText.Tag = connected switch { true => "Connected", false => "Disconnected", _ => null };
+        ConnectionText.Text = connected switch
+        {
+            true => UiText.Get("宿主已连接"),
+            false => UiText.Get("宿主未连接"),
+            _ => UiText.Get("正在连接…")
+        };
+    }
 
     private void ShowWorkspace()
     {
@@ -589,7 +747,8 @@ public partial class MainWindow : Window
     private void UpdateControls()
     {
         var connected = _host is not null && !_connecting;
-        DefaultAuthenticationMenu.IsEnabled = Vcs.RepositoryMenuState.Ready && !_creatingRepository;
+        ProjectAuthenticationMenu.IsEnabled = ReferenceEquals(Navigation.SelectedItem, VcsTab)
+            && Vcs.RepositoryMenuState is { Kind: not null, Ready: true } && !_creatingRepository;
         ReconnectButton.IsEnabled = !_connecting && _host is null;
         BrowseButton.IsEnabled = connected && !_creatingRepository;
         RepositoryMenu.IsEnabled = connected && !_switching && !_creatingRepository;
@@ -599,10 +758,10 @@ public partial class MainWindow : Window
 
     internal static string AvailabilityLabel(WorkspaceAvailability state) => state switch
     {
-        WorkspaceAvailability.Available => "可用",
-        WorkspaceAvailability.Missing => "目录缺失",
-        WorkspaceAvailability.Replaced => "目录已被替换",
-        WorkspaceAvailability.Inaccessible => "目录无法访问",
+        WorkspaceAvailability.Available => UiText.Get("可用"),
+        WorkspaceAvailability.Missing => UiText.Get("目录缺失"),
+        WorkspaceAvailability.Replaced => UiText.Get("目录已被替换"),
+        WorkspaceAvailability.Inaccessible => UiText.Get("目录无法访问"),
         _ => state.ToString()
     };
 }

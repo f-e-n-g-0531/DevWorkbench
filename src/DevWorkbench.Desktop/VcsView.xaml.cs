@@ -30,7 +30,7 @@ public partial class VcsView : UserControl
     private VcsChange[] _visibleScopeFiles = [];
     private bool _writing;
     private VcsRepository? _draftRepository;
-    private readonly Dictionary<VcsRepository, CommitDraft> _drafts = new();
+    private Dictionary<VcsRepository, CommitDraft> _drafts = new();
     private DiffLine[] _pairedDiff = [];
     private VcsPatch? _previewPatch;
     private bool _refreshingPreview;
@@ -46,11 +46,22 @@ public partial class VcsView : UserControl
 
     internal void Attach(DesktopSession session)
     {
-        var savedLayout = session.ReadDiffLayout();
-        var item = DiffLayout.Items.OfType<ComboBoxItem>().FirstOrDefault(choice => Equals(choice.Tag, savedLayout));
+        SetDiffLayout(session.ReadDiffLayout());
+        SetDiffEncoding(session.ReadDiffEncoding());
+        _drafts = session.CommitDrafts;
+        _session = session;
+    }
+
+    internal string? CurrentDiffLayout => (DiffLayout.SelectedItem as ComboBoxItem)?.Tag as string;
+    internal DiffEncoding CurrentDiffEncoding => (DiffEncoding)EncodingChoice.SelectedIndex;
+
+    internal void SetDiffEncoding(DiffEncoding encoding) => EncodingChoice.SelectedIndex = (int)encoding;
+
+    internal void SetDiffLayout(string? layout)
+    {
+        var item = DiffLayout.Items.OfType<ComboBoxItem>().FirstOrDefault(choice => Equals(choice.Tag, layout));
         if (item is not null)
             DiffLayout.SelectedItem = item;
-        _session = session;
     }
     internal bool IsWriting => _writing;
 
@@ -80,7 +91,7 @@ public partial class VcsView : UserControl
             || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
         RefreshSelectedRepository();
-        RecordOperation(repository, "项目认证设置", usesDefault ? "此项目已改用默认认证。" : "已保存此项目的认证设置。");
+        RecordOperation(repository, UiText.Get("项目认证设置"), usesDefault ? UiText.Get("此项目已改用默认认证。") : UiText.Get("已保存此项目的认证设置。"));
     }
 
     internal void ShowSvnView(bool history)
@@ -117,8 +128,8 @@ public partial class VcsView : UserControl
 
         if (workspace is not { Availability: WorkspaceAvailability.Available })
         {
-            RepositoryStatus.Text = workspace is null ? "选择 Git 或 SVN 仓库所在的文件夹。"
-                : $"{MainWindow.AvailabilityLabel(workspace.Availability)}。请选择可用的工作区。";
+            RepositoryStatus.Text = workspace is null ? UiText.Get("选择 Git 或 SVN 仓库所在的文件夹。")
+                : UiText.Format("{0}。请选择可用的工作区。", MainWindow.AvailabilityLabel(workspace.Availability));
             return;
         }
         Discover(workspace, previous);
@@ -133,29 +144,30 @@ public partial class VcsView : UserControl
     private async void Discover(WorkspaceRecord workspace, VcsRepository? previous)
     {
         if (previous is null)
-            RepositoryStatus.Text = "正在查找 Git / SVN 仓库…";
-        await RunAsync(token => Task.Run(() => VcsReader.Discover(workspace.Path, token), token),
+            RepositoryStatus.Text = UiText.Get("正在查找 Git / SVN 仓库…");
+        var openTabs = RepositoryTabs.ItemsSource as VcsRepository[] ?? [];
+        var depth = _session?.ReadRepositoryScanDepth() ?? DesktopSession.DefaultRepositoryScanDepth;
+        string? saved = null;
+        try
+        {
+            saved = _session?.ReadRepository(workspace.Id);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+        await RunAsync(token => Task.Run(() => DiscoverWithSubmodulesAsync(workspace.Path, depth, openTabs, saved, token), token),
             discovered =>
             {
                 var repositories = discovered.Select(repository => repository with { Session = _session }).ToArray();
                 if (repositories.Length == 0)
                 {
                     SetRepositories([]);
-                    RepositoryStatus.Text = "工作区及其一级子目录中没有发现 Git 或 SVN 仓库。";
+                    RepositoryStatus.Text = UiText.Format("在工作区扫描深度 {0} 内未找到 Git 或 SVN 仓库。", depth);
                     return;
                 }
-                VcsRepository? selection = null;
-                try
-                {
-                    var saved = _session?.ReadRepository(workspace.Id);
-                    selection = repositories.FirstOrDefault(item => item == previous)
-                        ?? repositories.FirstOrDefault(item => string.Equals(RepositoryKey(item), saved, StringComparison.OrdinalIgnoreCase));
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    selection = repositories.FirstOrDefault(item => item == previous);
-                }
-                selection ??= repositories[0];
+                var selection = repositories.FirstOrDefault(item => item == previous)
+                    ?? repositories.FirstOrDefault(item => string.Equals(RepositoryKey(item), saved, StringComparison.OrdinalIgnoreCase))
+                    ?? repositories[0];
                 if (previous is not null && previous != selection)
                 {
                     _rememberedCommit = null;
@@ -221,7 +233,7 @@ public partial class VcsView : UserControl
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ToolTip = $"无法保存仓库选择。{error.Message}";
+            ToolTip = UiText.Format("无法保存仓库选择。{0}", error.Message);
         }
         _rememberedCommit = null;
         _rememberedFile = null;
@@ -259,20 +271,22 @@ public partial class VcsView : UserControl
         }
 
         if (!refresh)
-            RepositoryStatus.Text = "正在读取工作区变更…";
+            RepositoryStatus.Text = UiText.Get("正在读取工作区变更…");
         await RunAsync(async token =>
         {
             var status = await VcsReader.WorkingAsync(repository, token);
             var refs = repository.Kind == RepositoryKind.Git
                 ? await VcsReader.BrowseReferencesAsync(repository, token) : [];
-            return (Status: status, References: refs);
+            var submodules = repository.Kind == RepositoryKind.Git
+                ? await ReadSidebarSubmodulesAsync(repository, token) : [];
+            return (Status: status, References: refs, Submodules: submodules);
         }, data =>
         {
             var result = data.Status;
-            SetReferenceList(data.References, null);
+            SetReferenceList(data.References, null, data.Submodules);
             _working = result;
-            RepositoryStatus.Text = result.Changes.Length == 0 ? $"{result.Context} · 工作目录干净"
-                : $"{result.Context} · {result.Changes.Length} 项变更";
+            RepositoryStatus.Text = result.Changes.Length == 0 ? UiText.Format("{0} · 工作目录干净", result.Context)
+                : UiText.Format("{0} · {1} 项变更", result.Context, result.Changes.Length);
             if (refresh && _visibleScopeFiles.SequenceEqual(result.Changes))
                 LoadFile(keepPreview: true);
             else
@@ -286,7 +300,7 @@ public partial class VcsView : UserControl
         _referenceName = null;
         _historyCount = HistoryPageSize;
         ResetHistorySearch();
-        SetReferenceList([], null);
+        SetReferenceList([], null, []);
         _updating = true;
         ChangeDetails.IsChecked = true;
         _updating = false;
@@ -354,7 +368,7 @@ public partial class VcsView : UserControl
         if (!refresh)
         {
             ClearVersionComparison();
-            RepositoryStatus.Text = "正在读取历史…";
+            RepositoryStatus.Text = UiText.Get("正在读取历史…");
             MoreHistoryButton.IsEnabled = false;
         }
         var count = _historyCount;
@@ -363,30 +377,32 @@ public partial class VcsView : UserControl
         await RunAsync(async token =>
         {
             var history = await VcsReader.HistoryAsync(repository, token, scope, count, search, author).ConfigureAwait(false);
+            var submodules = repository.Kind == RepositoryKind.Git
+                ? await ReadSidebarSubmodulesAsync(repository, token).ConfigureAwait(false) : [];
             var rows = previousRows is not null && previousRows.Length == history.Commits.Length
                 && previousRows.Zip(history.Commits).All(pair => SameCommitData(pair.First.Commit, pair.Second)
                     && pair.First.Commit.References == pair.Second.References)
                 ? previousRows
                 : repository.Kind == RepositoryKind.Git && search.Length == 0 ? CommitGraph.Build(history.Commits)
                     : history.Commits.Select(commit => new HistoryRow(commit)).ToArray();
-            return (History: history, Rows: rows);
+            return (History: history, Rows: rows, Submodules: submodules);
         }, result =>
         {
-            var (history, rows) = result;
+            var (history, rows, submodules) = result;
             _referenceName = history.Scope?.Name;
             var context = history.Scope?.Label ?? "SVN";
-            RepositoryStatus.Text = search.Length > 0 ? $"{rows.Length} 条匹配 · {context}"
-                : rows.Length == 0 ? "此范围暂无历史记录。" : $"{rows.Length} 条近期记录 · {context}";
+            RepositoryStatus.Text = search.Length > 0 ? UiText.Format("{0} 条匹配 · {1}", rows.Length, context)
+                : rows.Length == 0 ? UiText.Get("此范围暂无历史记录。") : UiText.Format("{0} 条近期记录 · {1}", rows.Length, context);
             if (search.Length > 0 && repository.Kind == RepositoryKind.Svn)
-                RepositoryStatus.Text += $" · 最近 {count} 条范围";
+                RepositoryStatus.Text += UiText.Format(" · 最近 {0} 条范围", count);
             GraphColumn.Visibility = repository.Kind == RepositoryKind.Git && search.Length == 0
                 ? Visibility.Visible : Visibility.Collapsed;
             if (history.HasMore && count == HistoryLimit)
-                RepositoryStatus.Text += $" · 已达 {HistoryLimit} 条显示上限";
+                RepositoryStatus.Text += UiText.Format(" · 已达 {0} 条显示上限", HistoryLimit);
             MoreHistoryButton.Visibility = history.HasMore && count < HistoryLimit ? Visibility.Visible : Visibility.Collapsed;
             MoreHistoryButton.IsEnabled = true;
 
-            SetReferenceList(history.References, history.Scope, revealReference);
+            SetReferenceList(history.References, history.Scope, submodules, revealReference);
             if (!ReferenceEquals(rows, previousRows))
             {
                 _updating = true;
@@ -466,7 +482,7 @@ public partial class VcsView : UserControl
         SetFiles([]);
         ChangeDetails.IsChecked = true;
         ShowHistoryDetail();
-        ResetDiff("没有可显示的文件差异。");
+        ResetDiff(UiText.Get("没有可显示的文件差异。"));
     }
 
     private void LoadCommit(string? preferredParent = null)
@@ -475,7 +491,7 @@ public partial class VcsView : UserControl
             return;
         var commit = row.Commit;
         var parents = (commit.Parents ?? []).Select((id, i) =>
-            new ParentChoice(id, $"父提交 {i + 1} · {id[..10]}")).ToArray();
+            new ParentChoice(id, UiText.Format("父提交 {0} · {1}", i + 1, id[..10]))).ToArray();
         var previous = _rememberedCommit == commit.Id ? preferredParent ?? (ComparisonParent.SelectedItem as ParentChoice)?.Id : null;
         _rememberedCommit = commit.Id;
         _updating = true;
@@ -499,8 +515,8 @@ public partial class VcsView : UserControl
     {
         var parent = ComparisonParent.SelectedItem as ParentChoice;
         SetFiles([]);
-        ClearCommitOverview("正在读取提交信息…");
-        ResetDiff("正在读取变更文件…");
+        ClearCommitOverview(UiText.Get("正在读取提交信息…"));
+        ResetDiff(UiText.Get("正在读取变更文件…"));
         await RunAsync(async token =>
         {
             var files = VcsReader.RevisionFilesAsync(repository, commit, token, parent?.Id);
@@ -659,7 +675,7 @@ public partial class VcsView : UserControl
         {
             ResetRead();
             SetDiffFocus(false);
-            ResetDiff("没有可显示的文件差异。");
+            ResetDiff(UiText.Get("没有可显示的文件差异。"));
             return;
         }
         var commit = HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null;
@@ -675,7 +691,7 @@ public partial class VcsView : UserControl
         else
         {
             FilesList(file).ScrollIntoView(file);
-            ResetDiff("正在读取差异…");
+            ResetDiff(UiText.Get("正在读取差异…"));
             DiffTitle.Text = file.Label;
         }
         await RunAsync(async token =>
@@ -717,13 +733,27 @@ public partial class VcsView : UserControl
         });
     }
 
-    private void ChangePatchEncoding(object sender, SelectionChangedEventArgs e) => RenderPatch();
+    private void ChangePatchEncoding(object sender, SelectionChangedEventArgs e)
+    {
+        RenderPatch();
+        if (_session is not { } session)
+            return;
+
+        try
+        {
+            session.RememberDiffEncoding(CurrentDiffEncoding);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ToolTip = UiText.Format("无法保存设置。{0}", error.Message);
+        }
+    }
 
     private void RenderPatch(bool keepPosition = false)
     {
         if (_previewPatch is not { } patch || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
-        var decoded = VcsReader.DisplayPatch(patch, (DiffEncoding)EncodingChoice.SelectedIndex, repository.Kind, out _patchDecodingErrors);
+        var decoded = VcsReader.DisplayPatch(patch, CurrentDiffEncoding, repository.Kind, out _patchDecodingErrors);
         if (keepPosition && string.Equals(decoded, RawDiff.Text, StringComparison.Ordinal))
         {
             UpdateDiffStatus();
@@ -753,9 +783,9 @@ public partial class VcsView : UserControl
     }
 
     private void UpdateDiffStatus() =>
-        DiffStatus.Text = !_hasDiff ? "此文件没有可显示的文本差异。"
-            : _patchDecodingErrors ? $"{_diffComparison} · 部分文字无法解码，可切换编码"
-            : _pairedDiff.Length > 0 ? _diffComparison : $"{_diffComparison} · 统一差异";
+        DiffStatus.Text = !_hasDiff ? UiText.Get("此文件没有可显示的文本差异。")
+            : _patchDecodingErrors ? UiText.Format("{0} · 部分文字无法解码，可切换编码", _diffComparison)
+            : _pairedDiff.Length > 0 ? _diffComparison : UiText.Format("{0} · 统一差异", _diffComparison);
 
     private void ResetDiff(string message)
     {
@@ -763,7 +793,7 @@ public partial class VcsView : UserControl
         _refreshingPreview = false;
         _previewPatch = null;
         EncodingChoice.IsEnabled = false;
-        DiffTitle.Text = "文件差异";
+        DiffTitle.Text = UiText.Get("文件差异");
         DiffStatus.Text = message;
         DiffStatus.ToolTip = null;
         _pairedDiff = [];
@@ -792,7 +822,7 @@ public partial class VcsView : UserControl
         catch (OperationCanceledException)
         {
             if (!_closed && ReferenceEquals(_request, request))
-                error("读取超时，请刷新重试。");
+                error(UiText.Get("读取超时，请刷新重试。"));
         }
         catch (Exception problem) when (problem is IOException or InvalidDataException or UnauthorizedAccessException
             or Win32Exception or XmlException)

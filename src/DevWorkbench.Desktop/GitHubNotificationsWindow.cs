@@ -15,15 +15,15 @@ internal sealed class GitHubNotificationsWindow : WorkbenchDialog
     private readonly DataGrid _list = new() { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
         SelectionMode = DataGridSelectionMode.Single };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly Button _refresh = new() { Content = "刷新", Padding = new(9, 3, 9, 3) };
-    private readonly Button _open = new() { Content = "在 GitHub 打开", Padding = new(9, 3, 9, 3), Margin = new(6, 0, 0, 0) };
-    private readonly Button _read = new() { Content = "标为已读", Padding = new(9, 3, 9, 3), Margin = new(6, 0, 0, 0) };
+    private readonly Button _refresh = new() { Content = UiText.Get("刷新"), Padding = new(9, 3, 9, 3) };
+    private readonly Button _open = new() { Content = UiText.Get("在 GitHub 打开"), Padding = new(9, 3, 9, 3), Margin = new(6, 0, 0, 0) };
+    private readonly Button _read = new() { Content = UiText.Get("标为已读"), Padding = new(9, 3, 9, 3), Margin = new(6, 0, 0, 0) };
     private readonly CancellationTokenSource _closed = new();
     private bool _busy;
 
     internal GitHubNotificationsWindow()
     {
-        Title = "GitHub 通知";
+        Title = UiText.Get("GitHub 通知");
         _status.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
         Width = 820;
         Height = 500;
@@ -31,10 +31,10 @@ internal sealed class GitHubNotificationsWindow : WorkbenchDialog
         MinHeight = 300;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        _list.Columns.Add(new DataGridTextColumn { Header = "仓库", Binding = new Binding("Repository"), Width = 165 });
-        _list.Columns.Add(new DataGridTextColumn { Header = "主题", Binding = new Binding("Title"), Width = new(1, DataGridLengthUnitType.Star) });
-        _list.Columns.Add(new DataGridTextColumn { Header = "原因", Binding = new Binding("Reason"), Width = 105 });
-        _list.Columns.Add(new DataGridTextColumn { Header = "更新时间", Binding = new Binding("Updated"), Width = 145 });
+        _list.Columns.Add(new DataGridTextColumn { Header = UiText.Get("仓库"), Binding = new Binding("Repository"), Width = 165 });
+        _list.Columns.Add(new DataGridTextColumn { Header = UiText.Get("主题"), Binding = new Binding("Title"), Width = new(1, DataGridLengthUnitType.Star) });
+        _list.Columns.Add(new DataGridTextColumn { Header = UiText.Get("原因"), Binding = new Binding("Reason"), Width = 105 });
+        _list.Columns.Add(new DataGridTextColumn { Header = UiText.Get("更新时间"), Binding = new Binding("Updated"), Width = 145 });
 
         var layout = new DockPanel { Margin = new(15) };
         var actions = new WrapPanel { Margin = new(0, 0, 0, 8) };
@@ -93,7 +93,7 @@ internal sealed class GitHubNotificationsWindow : WorkbenchDialog
         var response = await ReadGhAsync(["api", "--hostname", "github.com", "notifications?per_page=50"], token);
         var rows = Parse(response);
         _list.ItemsSource = rows;
-        _status.Text = rows.Length == 0 ? "没有未读通知。" : $"显示最近 {rows.Length} 条未读通知。";
+        _status.Text = rows.Length == 0 ? UiText.Get("没有未读通知。") : UiText.Format("显示最近 {0} 条未读通知。", rows.Length);
     }
 
     private async Task HandleRequest(Func<CancellationToken, Task> request)
@@ -101,7 +101,7 @@ internal sealed class GitHubNotificationsWindow : WorkbenchDialog
         if (_busy)
             return;
         _busy = true;
-        _status.Text = "正在访问 GitHub…";
+        _status.Text = UiText.Get("正在访问 GitHub…");
         UpdateControls();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closed.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
@@ -110,11 +110,11 @@ internal sealed class GitHubNotificationsWindow : WorkbenchDialog
             await request(deadline.Token);
         }
         catch (OperationCanceledException) when (_closed.IsCancellationRequested) { }
-        catch (OperationCanceledException) { _status.Text = "GitHub 请求超时。"; }
+        catch (OperationCanceledException) { _status.Text = UiText.Get("GitHub 请求超时。"); }
         catch (Exception error) when (error is IOException or Win32Exception or JsonException)
         {
             _status.Text = error is Win32Exception { NativeErrorCode: 2 }
-                ? "找不到 GitHub CLI（gh.exe）。" : error.Message;
+                ? UiText.Get("找不到 GitHub CLI（gh.exe）。") : error.Message;
         }
         finally
         {
@@ -134,7 +134,7 @@ internal sealed class GitHubNotificationsWindow : WorkbenchDialog
         start.Environment["GH_PROMPT_DISABLED"] = "1";
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new IOException("无法启动 GitHub CLI。");
+        using var process = Process.Start(start) ?? throw new IOException(UiText.Get("无法启动 GitHub CLI。"));
         var output = process.StandardOutput.ReadToEndAsync(token);
         var error = process.StandardError.ReadToEndAsync(token);
         try
@@ -156,7 +156,7 @@ internal sealed class GitHubNotificationsWindow : WorkbenchDialog
     {
         using var data = JsonDocument.Parse(json);
         if (data.RootElement.ValueKind != JsonValueKind.Array)
-            throw new JsonException("GitHub 返回了无法识别的通知列表。");
+            throw new JsonException(UiText.Get("GitHub 返回了无法识别的通知列表。"));
         var rows = new List<GitHubNotification>();
         foreach (var item in data.RootElement.EnumerateArray())
         {

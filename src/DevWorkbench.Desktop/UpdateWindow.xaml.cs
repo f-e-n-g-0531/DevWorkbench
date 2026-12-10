@@ -10,6 +10,7 @@ namespace DevWorkbench.Desktop;
 internal sealed partial class UpdateWindow : WorkbenchDialog
 {
     private readonly DesktopSession _session;
+    private readonly UpdateChannel _channel;
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _check;
     private DesktopRelease? _release;
@@ -21,9 +22,13 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         _session = session;
         InitializeComponent();
         var version = DesktopUpdates.CurrentVersion;
-        CurrentVersionText.Text = $"{version} · {version.Channel}";
-        ChannelBox.SelectedIndex = session.ReadUpdateChannel() == UpdateChannel.Preview ? 1 : 0;
+        CurrentVersionText.Text = $"{version} · {ChannelLabel(version.Channel)}";
+        _channel = session.ReadUpdateChannel();
+        ChannelText.Text = ChannelLabel(_channel);
     }
+
+    private static string ChannelLabel(UpdateChannel channel) =>
+        channel == UpdateChannel.Preview ? UiText.Get("预览版") : UiText.Get("正式版");
 
     protected override void OnClosed(EventArgs e)
     {
@@ -42,27 +47,9 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
 
     private async void RetryCheck(object sender, RoutedEventArgs e) => await CheckAsync();
 
-    private UpdateChannel SelectedChannel => ChannelBox.SelectedIndex == 1 ? UpdateChannel.Preview : UpdateChannel.Release;
-
-    private async void ChangeChannel(object sender, SelectionChangedEventArgs e)
-    {
-        if (!IsLoaded || _closed)
-            return;
-        try
-        {
-            _session.RememberUpdateChannel(SelectedChannel);
-            ChannelBox.ToolTip = null;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            ChannelBox.ToolTip = $"无法记住更新渠道。{error.Message}";
-        }
-        await CheckAsync();
-    }
-
     private async Task CheckAsync()
     {
-        var channel = SelectedChannel;
+        var channel = _channel;
         _check?.Cancel();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _check = timeout;
@@ -70,12 +57,12 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         _preparedUpdate?.Discard();
         _preparedUpdate = null;
         _release = null;
-        DownloadButton.Content = "下载更新";
+        DownloadButton.Content = UiText.Get("下载更新");
         RetryButton.Visibility = Visibility.Collapsed;
         DownloadButton.Visibility = Visibility.Collapsed;
         LatestVersionText.Text = "—";
-        SetBusy(true, allowChannelChange: true);
-        UpdateStatus.Text = $"正在检查 {channel} 渠道…";
+        SetBusy(true);
+        UpdateStatus.Text = UiText.Format("正在检查 {0} 渠道…", ChannelText.Text);
         try
         {
             var release = await DesktopUpdates.CheckAsync(channel, timeout.Token);
@@ -85,16 +72,16 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
             LatestVersionText.Text = _release?.Version.ToString() ?? "—";
             if (_release is null)
             {
-                UpdateStatus.Text = channel == UpdateChannel.Preview ? "暂无可用的预览版。" : "暂无正式发行版。";
+                UpdateStatus.Text = channel == UpdateChannel.Preview ? UiText.Get("暂无可用的预览版。") : UiText.Get("暂无正式发行版。");
                 return;
             }
             var comparison = _release.Version.CompareTo(DesktopUpdates.CurrentVersion);
             DownloadButton.Visibility = comparison > 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateStatus.Text = comparison switch
             {
-                > 0 => "发现新版本。下载完成后可重启并更新。",
-                0 => $"当前已是 {channel} 渠道的最新版本。",
-                _ => $"当前版本高于 {channel} 渠道的最新版本。"
+                > 0 => UiText.Get("发现新版本。下载完成后可重启并更新。"),
+                0 => UiText.Format("当前已是 {0} 渠道的最新版本。", ChannelText.Text),
+                _ => UiText.Format("当前版本高于 {0} 渠道的最新版本。", ChannelText.Text)
             };
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
@@ -102,7 +89,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         {
             if (IsCurrent())
             {
-                UpdateStatus.Text = error is OperationCanceledException ? "检查更新超时。" : $"检查更新失败。{error.Message}";
+                UpdateStatus.Text = error is OperationCanceledException ? UiText.Get("检查更新超时。") : UiText.Format("检查更新失败。{0}", error.Message);
                 RetryButton.Visibility = Visibility.Visible;
             }
         }
@@ -129,7 +116,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
             return;
 
         SetBusy(true);
-        UpdateStatus.Text = "正在下载并校验更新包…";
+        UpdateStatus.Text = UiText.Get("正在下载并校验更新包…");
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -141,14 +128,14 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
                 return;
             }
             _preparedUpdate = update;
-            DownloadButton.Content = "重启并更新";
-            UpdateStatus.Text = $"版本 {release.Version} 已准备就绪。重启后生效。";
+            DownloadButton.Content = UiText.Get("重启并更新");
+            UpdateStatus.Text = UiText.Format("版本 {0} 已准备就绪。重启后生效。", release.Version);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
             or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException)
         {
             if (!_closed)
-                UpdateStatus.Text = error is OperationCanceledException ? "下载更新超时。" : $"下载更新失败。{error.Message}";
+                UpdateStatus.Text = error is OperationCanceledException ? UiText.Get("下载更新超时。") : UiText.Format("下载更新失败。{0}", error.Message);
         }
         finally
         {
@@ -161,7 +148,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
     {
         if (Owner is MainWindow { CanRestartForUpdate: false })
         {
-            UpdateStatus.Text = "版本控制操作仍在进行，完成后即可重启并更新。";
+            UpdateStatus.Text = UiText.Get("版本控制操作仍在进行，完成后即可重启并更新。");
             return;
         }
 
@@ -173,7 +160,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         }
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            UpdateStatus.Text = $"无法启动更新程序。{error.Message}";
+            UpdateStatus.Text = UiText.Format("无法启动更新程序。{0}", error.Message);
         }
     }
 
@@ -186,13 +173,12 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         }
         catch (Win32Exception error)
         {
-            UpdateStatus.Text = $"无法打开浏览器。{error.Message}";
+            UpdateStatus.Text = UiText.Format("无法打开浏览器。{0}", error.Message);
         }
     }
 
-    private void SetBusy(bool busy, bool allowChannelChange = false)
+    private void SetBusy(bool busy)
     {
-        ChannelBox.IsEnabled = !busy || allowChannelChange;
         DownloadButton.IsEnabled = RetryButton.IsEnabled = ReleasePageButton.IsEnabled = !busy;
         UpdateProgress.IsIndeterminate = busy;
         UpdateProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;

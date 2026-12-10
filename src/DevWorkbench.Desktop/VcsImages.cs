@@ -30,7 +30,7 @@ internal static partial class VcsReader
             ChangeArea.Working => (file.Status == "A" ? null : await Blob($":{oldPath}"),
                 file.Status == "D" ? null : await Worktree()),
             ChangeArea.Untracked => (null, await Worktree()),
-            _ => throw new InvalidDataException("当前变更类型无法预览图片。")
+            _ => throw new InvalidDataException(UiText.Get("当前变更类型无法预览图片。"))
         };
 
         async Task<byte[]> Blob(string spec)
@@ -47,18 +47,18 @@ internal static partial class VcsReader
             var path = Path.GetFullPath(file.Path, root);
             var relative = Path.GetRelativePath(root, path);
             if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                throw new InvalidDataException("图片路径超出当前仓库。");
+                throw new InvalidDataException(UiText.Get("图片路径超出当前仓库。"));
             for (var candidate = path; !candidate.Equals(root, StringComparison.OrdinalIgnoreCase); candidate = Path.GetDirectoryName(candidate)!)
                 if (File.GetAttributes(candidate).HasFlag(FileAttributes.ReparsePoint))
-                    throw new InvalidDataException("图片路径包含符号链接。");
+                    throw new InvalidDataException(UiText.Get("图片路径包含符号链接。"));
             await using var input = File.OpenRead(path);
             const int limit = 12 * 1024 * 1024;
             if (input.Length > limit)
-                throw new InvalidDataException("图片超过 12 MiB 预览上限。");
+                throw new InvalidDataException(UiText.Get("图片超过 12 MiB 预览上限。"));
             var bytes = new byte[(int)input.Length + 1];
             var count = await input.ReadAtLeastAsync(bytes, bytes.Length, false, token);
             if (count == bytes.Length)
-                throw new InvalidDataException("图片内容已变化，请重新打开。");
+                throw new InvalidDataException(UiText.Get("图片内容已变化，请重新打开。"));
             return bytes[..count];
         }
     }
@@ -68,7 +68,7 @@ internal sealed class ImageComparisonWindow : WorkbenchDialog
 {
     internal ImageComparisonWindow(string path, BitmapSource? before, BitmapSource? after)
     {
-        Title = $"图片差异 · {path}";
+        Title = UiText.Format("图片差异 · {0}", path);
         Width = 890;
         Height = 600;
         MinWidth = 500;
@@ -79,12 +79,12 @@ internal sealed class ImageComparisonWindow : WorkbenchDialog
         var sideBySide = new Grid();
         sideBySide.ColumnDefinitions.Add(new());
         sideBySide.ColumnDefinitions.Add(new());
-        sideBySide.Children.Add(CreateSide("之前", before));
-        var right = CreateSide("之后", after);
+        sideBySide.Children.Add(CreateSide(UiText.Get("之前"), before));
+        var right = CreateSide(UiText.Get("之后"), after);
         Grid.SetColumn(right, 1);
         sideBySide.Children.Add(right);
         var tabs = new TabControl { Margin = new(12) };
-        tabs.Items.Add(new TabItem { Header = "并排", Content = sideBySide });
+        tabs.Items.Add(new TabItem { Header = UiText.Get("并排"), Content = sideBySide });
 
         if (before is not null && after is not null)
         {
@@ -100,11 +100,11 @@ internal sealed class ImageComparisonWindow : WorkbenchDialog
             DockPanel.SetDock(blend, Dock.Top);
             panel.Children.Add(blend);
             panel.Children.Add(overlay);
-            tabs.Items.Add(new TabItem { Header = "叠加", Content = panel });
+            tabs.Items.Add(new TabItem { Header = UiText.Get("叠加"), Content = panel });
         }
-        var focus = new Button { Content = "专注对比", HorizontalAlignment = HorizontalAlignment.Right, Margin = new(12, 8, 12, 0) };
+        var focus = new Button { Content = UiText.Get("专注对比"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new(12, 8, 12, 0) };
         focus.Click += (_, _) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        StateChanged += (_, _) => focus.Content = WindowState == WindowState.Maximized ? "退出专注" : "专注对比";
+        StateChanged += (_, _) => focus.Content = WindowState == WindowState.Maximized ? UiText.Get("退出专注") : UiText.Get("专注对比");
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape || WindowState != WindowState.Maximized)
@@ -143,7 +143,7 @@ internal sealed class ImageComparisonWindow : WorkbenchDialog
         DockPanel.SetDock(header, Dock.Top);
         panel.Children.Add(header);
         panel.Children.Add(source is null
-            ? new TextBlock { Text = "此侧没有文件", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            ? new TextBlock { Text = UiText.Get("此侧没有文件"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
             : new Image { Source = source, Stretch = Stretch.Uniform, Margin = new(8) });
         return panel;
     }
@@ -185,12 +185,12 @@ public partial class VcsView
         }
         catch (OperationCanceledException)
         {
-            RecordOperation(repository, "图片对比", "读取图片超时。", VcsOperationResult.TimedOut);
+            RecordOperation(repository, UiText.Get("图片对比"), UiText.Get("读取图片超时。"), VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or Win32Exception or NotSupportedException or FormatException)
         {
-            RecordOperation(repository, "图片对比", $"无法预览图片。{error.Message}", VcsOperationResult.Failed);
+            RecordOperation(repository, UiText.Get("图片对比"), UiText.Format("无法预览图片。{0}", error.Message), VcsOperationResult.Failed);
         }
         finally
         {

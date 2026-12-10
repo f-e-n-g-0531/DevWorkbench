@@ -51,8 +51,8 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
         RepositoryAuthentication? existing, string? readError, Action<RepositoryAuthentication?> persist)
     {
         var git = kind == RepositoryKind.Git;
-        var settingsTitle = git ? "Git SSH 设置" : "SVN 账号设置";
-        Title = repositoryPath is null ? $"默认{settingsTitle}" : settingsTitle;
+        var settingsTitle = git ? UiText.Get("Git SSH 设置") : UiText.Get("SVN 账号设置");
+        Title = repositoryPath is null ? UiText.Format("默认{0}", settingsTitle) : settingsTitle;
         Width = 510;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
@@ -63,7 +63,7 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
         Content = panel;
         var context = new TextBlock
         {
-            Text = repositoryPath ?? "适用于未单独配置认证的项目。",
+            Text = repositoryPath ?? UiText.Get("适用于未单独配置认证的项目。"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new(0, 0, 0, 14)
         };
@@ -79,23 +79,23 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
         if (git)
         {
             var row = new DockPanel();
-            var browse = new Button { Content = "浏览…", Margin = new(8, 0, 0, 0), MinWidth = 70 };
+            var browse = new Button { Content = UiText.Get("浏览…"), Margin = new(8, 0, 0, 0), MinWidth = 70 };
             DockPanel.SetDock(browse, Dock.Right);
             row.Children.Add(browse);
             row.Children.Add(privateKey);
             browse.Click += (_, _) =>
             {
-                var picker = new OpenFileDialog { Title = "选择 OpenSSH 私钥", CheckFileExists = true };
+                var picker = new OpenFileDialog { Title = UiText.Get("选择 OpenSSH 私钥"), CheckFileExists = true };
                 if (picker.ShowDialog(this) == true)
                     privateKey.Text = picker.FileName;
             };
-            var keyLabel = repositoryPath is null ? "SSH 私钥文件" : "SSH 私钥文件（留空使用默认设置）";
+            var keyLabel = repositoryPath is null ? UiText.Get("SSH 私钥文件") : UiText.Get("SSH 私钥文件（留空使用默认设置）");
             AddField(keyLabel, "RepositorySshKey", privateKey, row);
         }
         else
         {
-            AddField("用户名", "RepositorySvnUsername", username);
-            AddField("密码", "RepositorySvnPassword", password);
+            AddField(UiText.Get("用户名"), "RepositorySvnUsername", username);
+            AddField(UiText.Get("密码"), "RepositorySvnPassword", password);
         }
 
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 10) };
@@ -104,17 +104,17 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
         ShowError(readError);
 
         var buttons = new DockPanel { LastChildFill = false };
-        var useDefault = new Button { Content = repositoryPath is null ? "清除默认配置" : "使用默认认证" };
+        var useDefault = new Button { Content = repositoryPath is null ? UiText.Get("清除默认配置") : UiText.Get("使用默认认证") };
         useDefault.Click += (_, _) => Finish(null);
         DockPanel.SetDock(useDefault, Dock.Left);
         buttons.Children.Add(useDefault);
-        var save = new Button { Content = "保存", IsDefault = true, MinWidth = 78 };
+        var save = new Button { Content = UiText.Get("保存"), IsDefault = true, MinWidth = 78 };
         save.SetResourceReference(StyleProperty, "PrimaryButton");
         AutomationProperties.SetAutomationId(save, "RepositoryAuthSave");
         save.Click += (_, _) => Save();
         DockPanel.SetDock(save, Dock.Right);
         buttons.Children.Add(save);
-        var cancel = new Button { Content = "取消", IsCancel = true, MinWidth = 78, Margin = new(0, 0, 8, 0) };
+        var cancel = new Button { Content = UiText.Get("取消"), IsCancel = true, MinWidth = 78, Margin = new(0, 0, 8, 0) };
         DockPanel.SetDock(cancel, Dock.Right);
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
@@ -143,7 +143,7 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
                 var key = privateKey.Text.Trim();
                 if (key.Length > 0 && (!Path.IsPathFullyQualified(key) || !File.Exists(key)))
                 {
-                    ShowError("请选择一个存在的 SSH 私钥文件。");
+                    ShowError(UiText.Get("请选择一个存在的 SSH 私钥文件。"));
                     return;
                 }
                 authentication = key.Length == 0 ? null : new(privateKey: Path.GetFullPath(key));
@@ -154,12 +154,12 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
                 var secret = password.Password;
                 if (user.Length == 0 || user.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
                 {
-                    ShowError("请输入有效的 SVN 用户名。");
+                    ShowError(UiText.Get("请输入有效的 SVN 用户名。"));
                     return;
                 }
                 if (secret.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
                 {
-                    ShowError("SVN 密码须为单行文本。");
+                    ShowError(UiText.Get("SVN 密码须为单行文本。"));
                     return;
                 }
                 authentication = new(username: user, password: secret);
@@ -175,7 +175,7 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
             }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or InvalidDataException)
             {
-                ShowError($"无法保存认证设置。{problem.Message}");
+                ShowError(UiText.Format("无法保存认证设置。{0}", problem.Message));
                 return;
             }
             Authentication = authentication;

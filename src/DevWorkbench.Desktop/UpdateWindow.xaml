@@ -2,7 +2,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:DevWorkbench.Desktop"
-    Title="检查更新" Width="475" SizeToContent="Height" ResizeMode="NoResize"
+    Title="{local:Text '检查更新'}" Width="475" SizeToContent="Height" ResizeMode="NoResize"
     ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Loaded="CheckOnLoad">
     <StackPanel Margin="22">
         <Grid>
@@ -15,16 +15,11 @@
                 <ColumnDefinition Width="93" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="当前版本" Foreground="{StaticResource WorkbenchMuted}" Margin="0,0,10,8" />
+            <TextBlock Text="{local:Text '当前版本'}" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,10,8" />
             <TextBlock x:Name="CurrentVersionText" Grid.Column="1" FontWeight="SemiBold" />
-            <Label Content="更新渠道" Grid.Row="1" Foreground="{StaticResource WorkbenchMuted}" Padding="0"
-                   Margin="0,0,10,8" VerticalAlignment="Center" Target="{Binding ElementName=ChannelBox}" />
-            <ComboBox x:Name="ChannelBox" Grid.Row="1" Grid.Column="1" Width="185" HorizontalAlignment="Left"
-                      Margin="0,0,0,8" Style="{StaticResource CompactComboBox}" SelectionChanged="ChangeChannel">
-                <ComboBoxItem Content="Release（正式版）" />
-                <ComboBoxItem Content="Preview（预览版）" />
-            </ComboBox>
-            <TextBlock Text="最新版本" Grid.Row="2" Foreground="{StaticResource WorkbenchMuted}" Margin="0,0,10,0" />
+            <TextBlock Text="{local:Text '更新渠道'}" Grid.Row="1" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,10,8" />
+            <TextBlock x:Name="ChannelText" Grid.Row="1" Grid.Column="1" />
+            <TextBlock Text="{local:Text '最新版本'}" Grid.Row="2" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,10,0" />
             <TextBlock x:Name="LatestVersionText" Grid.Row="2" Grid.Column="1" Text="—" FontWeight="SemiBold" />
         </Grid>
         <TextBlock x:Name="UpdateStatus" Margin="0,14,0,0" TextWrapping="Wrap"
@@ -32,11 +27,11 @@
         <ProgressBar x:Name="UpdateProgress" Height="4" Margin="0,9,0,0"
                      Visibility="Collapsed" IsIndeterminate="False" />
         <StackPanel Margin="0,16,0,0" Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="ReleasePageButton" Content="发行说明" Click="OpenReleasePage" Margin="0,0,8,0" />
-            <Button x:Name="RetryButton" Content="重试" Click="RetryCheck" Visibility="Collapsed" Margin="0,0,8,0" />
-            <Button x:Name="DownloadButton" Content="下载更新" Click="Download" Style="{StaticResource PrimaryButton}"
+            <Button x:Name="ReleasePageButton" Content="{local:Text '发行说明'}" Click="OpenReleasePage" Margin="0,0,8,0" />
+            <Button x:Name="RetryButton" Content="{local:Text '重试'}" Click="RetryCheck" Visibility="Collapsed" Margin="0,0,8,0" />
+            <Button x:Name="DownloadButton" Content="{local:Text '下载更新'}" Click="Download" Style="{StaticResource PrimaryButton}"
                     Visibility="Collapsed" Margin="0,0,8,0" />
-            <Button Content="关闭" IsCancel="True" MinWidth="66" />
+            <Button Content="{local:Text '关闭'}" IsCancel="True" MinWidth="66" />
         </StackPanel>
     </StackPanel>
 </local:WorkbenchDialog>

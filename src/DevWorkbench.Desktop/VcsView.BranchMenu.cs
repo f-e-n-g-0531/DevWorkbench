@@ -10,7 +10,7 @@ public partial class VcsView
     {
         var isRemote = reference.Group == "远端分支";
         var menu = new ContextMenu { PlacementTarget = leaf, Style = (Style)FindResource("BranchMenu") };
-        System.Windows.Automation.AutomationProperties.SetName(menu, $"{reference.Label} 分支操作");
+        System.Windows.Automation.AutomationProperties.SetName(menu, UiText.Format("{0} 分支操作", reference.Label));
         leaf.ContextMenu = menu;
         leaf.ContextMenuOpening += (_, e) =>
         {
@@ -26,7 +26,7 @@ public partial class VcsView
             else
                 PopulateLocalMenu();
             menu.Items.Add(new Separator());
-            var copy = new MenuItem { Header = "复制分支名称", InputGestureText = "Ctrl+C" };
+            var copy = new MenuItem { Header = UiText.Get("复制分支名称"), InputGestureText = "Ctrl+C" };
             copy.Click += (_, _) => CopyContextText(reference.Label);
             menu.Items.Add(copy);
         };
@@ -39,44 +39,44 @@ public partial class VcsView
             var canFastForward = reference.Current && upstream.Length > 0
                 && _references.Any(item => item.Name == reference.Upstream && item.Target != reference.Target);
             var canDelete = !reference.Current && reference.WorktreePath.Length == 0;
-            var remote = tracksRemote ? $"「{reference.UpstreamRemote}」" : "远端";
+            var remote = tracksRemote ? $"「{reference.UpstreamRemote}」" : UiText.Get("远端");
 
-            Add(menu, GitAction.SwitchBranch, "检出…", !reference.Current && reference.WorktreePath.Length == 0);
-            Add(menu, GitAction.CheckoutWorktree, "检出为工作树…");
+            Add(menu, GitAction.SwitchBranch, UiText.Get("检出…"), !reference.Current && reference.WorktreePath.Length == 0);
+            Add(menu, GitAction.CheckoutWorktree, UiText.Get("检出为工作树…"));
             menu.Items.Add(new Separator());
-            Add(menu, GitAction.FastForwardBranch, upstream.Length > 0 ? $"快进到「{upstream}」…" : "快进到上游…", canFastForward);
-            Add(menu, GitAction.Pull, tracksRemote && upstream.Length > 0 ? $"拉取「{upstream}」…" : "拉取…", reference.Current);
-            Add(menu, GitAction.Push, $"推送到{remote}…");
-            Add(menu, GitAction.CreatePullRequest, $"在{remote}创建 Pull Request…");
+            Add(menu, GitAction.FastForwardBranch, upstream.Length > 0 ? UiText.Format("快进到「{0}」…", upstream) : UiText.Get("快进到上游…"), canFastForward);
+            Add(menu, GitAction.Pull, tracksRemote && upstream.Length > 0 ? UiText.Format("拉取「{0}」…", upstream) : UiText.Get("拉取…"), reference.Current);
+            Add(menu, GitAction.Push, UiText.Format("推送到{0}…", remote));
+            Add(menu, GitAction.CreatePullRequest, UiText.Format("在{0}创建 Pull Request…", remote));
             menu.Items.Add(new Separator());
-            Add(menu, GitAction.NewBranch, "新建分支…", shortcut: "Ctrl+Shift+B");
-            Add(menu, GitAction.NewTag, "新建标签…", shortcut: "Ctrl+Shift+G");
-            var tracking = new MenuItem { Header = "跟踪" };
-            Add(tracking, GitAction.SetBranchUpstream, "设置上游…",
+            Add(menu, GitAction.NewBranch, UiText.Get("新建分支…"), shortcut: "Ctrl+Shift+B");
+            Add(menu, GitAction.NewTag, UiText.Get("新建标签…"), shortcut: "Ctrl+Shift+G");
+            var tracking = new MenuItem { Header = UiText.Get("跟踪") };
+            Add(tracking, GitAction.SetBranchUpstream, UiText.Get("设置上游…"),
                 _references.Any(item => item.Name.StartsWith("refs/remotes/", StringComparison.Ordinal)));
-            Add(tracking, GitAction.UnsetBranchUpstream, "停止跟踪…", upstream.Length > 0);
+            Add(tracking, GitAction.UnsetBranchUpstream, UiText.Get("停止跟踪…"), upstream.Length > 0);
             menu.Items.Add(tracking);
-            Add(menu, GitAction.RenameBranch, "重命名…", shortcut: "F2");
-            Add(menu, GitAction.DeleteBranch, "删除…", canDelete, "Delete");
+            Add(menu, GitAction.RenameBranch, UiText.Get("重命名…"), shortcut: "F2");
+            Add(menu, GitAction.DeleteBranch, UiText.Get("删除…"), canDelete, "Delete");
         }
 
         void PopulateRemoteMenu()
         {
             var current = _references.FirstOrDefault(item => item.Group == "本地分支" && item.Current);
-            Add(menu, GitAction.TrackBranch, "检出并跟踪…");
-            Add(menu, GitAction.CheckoutWorktree, "检出为工作树…");
+            Add(menu, GitAction.TrackBranch, UiText.Get("检出并跟踪…"));
+            Add(menu, GitAction.CheckoutWorktree, UiText.Get("检出为工作树…"));
             menu.Items.Add(new Separator());
-            Add(menu, GitAction.FastForwardBranch, "快进当前分支…", current is not null && current.Target != reference.Target);
-            Add(menu, GitAction.Pull, "拉取到当前分支…", current is not null);
-            Add(menu, GitAction.Push, "推送到此远端分支…");
-            Add(menu, GitAction.Merge, "合并到当前分支…", current is not null);
-            Add(menu, GitAction.Rebase, "将当前分支变基到此处…", current is not null);
-            Add(menu, GitAction.CreatePullRequest, "创建 Pull Request…");
+            Add(menu, GitAction.FastForwardBranch, UiText.Get("快进当前分支…"), current is not null && current.Target != reference.Target);
+            Add(menu, GitAction.Pull, UiText.Get("拉取到当前分支…"), current is not null);
+            Add(menu, GitAction.Push, UiText.Get("推送到此远端分支…"));
+            Add(menu, GitAction.Merge, UiText.Get("合并到当前分支…"), current is not null);
+            Add(menu, GitAction.Rebase, UiText.Get("将当前分支变基到此处…"), current is not null);
+            Add(menu, GitAction.CreatePullRequest, UiText.Get("创建 Pull Request…"));
             menu.Items.Add(new Separator());
-            Add(menu, GitAction.NewBranch, "新建分支…", shortcut: "Ctrl+Shift+B");
-            Add(menu, GitAction.NewTag, "新建标签…", shortcut: "Ctrl+Shift+G");
-            Add(menu, GitAction.TrackRemoteUpstream, "设为当前分支的上游…", current is not null);
-            Add(menu, GitAction.DeleteRemoteBranch, "删除远端分支…");
+            Add(menu, GitAction.NewBranch, UiText.Get("新建分支…"), shortcut: "Ctrl+Shift+B");
+            Add(menu, GitAction.NewTag, UiText.Get("新建标签…"), shortcut: "Ctrl+Shift+G");
+            Add(menu, GitAction.TrackRemoteUpstream, UiText.Get("设为当前分支的上游…"), current is not null);
+            Add(menu, GitAction.DeleteRemoteBranch, UiText.Get("删除远端分支…"));
         }
 
         leaf.PreviewKeyDown += async (_, e) =>
@@ -92,11 +92,11 @@ public partial class VcsView
             }
             var (action, title) = (e.Key, modifiers) switch
             {
-                (Key.F2, ModifierKeys.None) when !isRemote => (GitAction.RenameBranch, "重命名分支"),
+                (Key.F2, ModifierKeys.None) when !isRemote => (GitAction.RenameBranch, UiText.Get("重命名分支")),
                 (Key.Delete, ModifierKeys.None) when !isRemote && !reference.Current && reference.WorktreePath.Length == 0 =>
-                    (GitAction.DeleteBranch, "删除分支"),
-                (Key.B, ModifierKeys.Control | ModifierKeys.Shift) => (GitAction.NewBranch, "新建分支"),
-                (Key.G, ModifierKeys.Control | ModifierKeys.Shift) => (GitAction.NewTag, "新建标签"),
+                    (GitAction.DeleteBranch, UiText.Get("删除分支")),
+                (Key.B, ModifierKeys.Control | ModifierKeys.Shift) => (GitAction.NewBranch, UiText.Get("新建分支")),
+                (Key.G, ModifierKeys.Control | ModifierKeys.Shift) => (GitAction.NewTag, UiText.Get("新建标签")),
                 _ => (default, "")
             };
             if (title.Length == 0)

@@ -8,5 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="../DevWorkbench.Client/DevWorkbench.Client.csproj" />
     <Resource Include="Assets/DevWorkbench.ico" />
+    <EmbeddedResource Include="English.json" LogicalName="DevWorkbench.English.json" />
   </ItemGroup>
 </Project>

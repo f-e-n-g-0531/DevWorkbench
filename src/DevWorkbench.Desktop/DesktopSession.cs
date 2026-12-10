@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,12 +11,18 @@ namespace DevWorkbench.Desktop;
 
 internal sealed class DesktopSession(HostProfile profile)
 {
+    internal const int DefaultRepositoryScanDepth = 1;
     internal TaskHostClient Client { get; } = new(profile);
+    internal Dictionary<VcsRepository, CommitDraft> CommitDrafts { get; } = new();
 
     private string SelectionPath { get; } = Path.Combine(profile.DataRoot, "desktop-workspace-id.txt");
     private string WindowLayoutPath { get; } = Path.Combine(profile.DataRoot, "desktop-window-layout.json");
     private string UpdateChannelPath { get; } = Path.Combine(profile.DataRoot, "desktop-update-channel.txt");
     private string DiffLayoutPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-layout.txt");
+    private string DiffEncodingPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-encoding.txt");
+    private string RepositoryScanDepthPath { get; } = Path.Combine(profile.DataRoot, "desktop-repository-scan-depth.txt");
+    private string ThemePath { get; } = Path.Combine(profile.DataRoot, "desktop-theme.txt");
+    private string LanguagePath { get; } = Path.Combine(profile.DataRoot, "desktop-language.txt");
     private static readonly JsonSerializerOptions LayoutJson = new() { RespectRequiredConstructorParameters = true };
     private const int OperationLogCapacity = 500;
     private readonly List<VcsOperationEntry> _pendingOperations = [];
@@ -35,7 +42,7 @@ internal sealed class DesktopSession(HostProfile profile)
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            OperationLogError = $"无法读取本地操作日志。{error.Message}";
+            OperationLogError = UiText.Format("无法读取本地操作日志。{0}", error.Message);
             return _pendingOperations.AsEnumerable().Reverse().ToArray();
         }
     }
@@ -56,7 +63,7 @@ internal sealed class DesktopSession(HostProfile profile)
             try
             {
                 if (!mutex.WaitOne(TimeSpan.FromSeconds(1)))
-                    throw new IOException("日志文件正在使用。");
+                    throw new IOException(UiText.Get("日志文件正在使用。"));
             }
             catch (AbandonedMutexException)
             {
@@ -77,7 +84,7 @@ internal sealed class DesktopSession(HostProfile profile)
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            OperationLogError = $"无法保存本地操作日志。{error.Message}";
+            OperationLogError = UiText.Format("无法保存本地操作日志。{0}", error.Message);
         }
         VcsOperationsChanged?.Invoke();
     }
@@ -109,27 +116,44 @@ internal sealed class DesktopSession(HostProfile profile)
     internal void RememberWindowLayout(WindowLayout layout) =>
         WritePreference(WindowLayoutPath, JsonSerializer.Serialize(layout, LayoutJson));
 
-    internal UpdateChannel ReadUpdateChannel()
-    {
-        try
-        {
-            return File.ReadAllText(UpdateChannelPath).Trim() == nameof(UpdateChannel.Preview)
-                ? UpdateChannel.Preview : UpdateChannel.Release;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return UpdateChannel.Release;
-        }
-    }
+    internal UpdateChannel ReadUpdateChannel() =>
+        ReadPreference(UpdateChannelPath) == nameof(UpdateChannel.Preview) ? UpdateChannel.Preview : UpdateChannel.Release;
 
     internal void RememberUpdateChannel(UpdateChannel channel) =>
         WritePreference(UpdateChannelPath, channel.ToString());
 
-    internal string? ReadDiffLayout()
+    internal DesktopTheme ReadTheme() =>
+        ReadPreference(ThemePath) == nameof(DesktopTheme.Light) ? DesktopTheme.Light : DesktopTheme.Dark;
+
+    internal void RememberTheme(DesktopTheme theme) => WritePreference(ThemePath, theme.ToString());
+
+    internal string ReadLanguage() => ReadPreference(LanguagePath) == UiText.English ? UiText.English : UiText.Chinese;
+
+    internal void RememberLanguage(string language) => WritePreference(LanguagePath, language);
+
+    internal string? ReadDiffLayout() => ReadPreference(DiffLayoutPath);
+
+    internal DiffEncoding ReadDiffEncoding() => ReadPreference(DiffEncodingPath) switch
+    {
+        nameof(DiffEncoding.Utf8) => DiffEncoding.Utf8,
+        nameof(DiffEncoding.Gbk) => DiffEncoding.Gbk,
+        _ => DiffEncoding.Auto
+    };
+
+    internal void RememberDiffEncoding(DiffEncoding encoding) => WritePreference(DiffEncodingPath, encoding.ToString());
+
+    internal int ReadRepositoryScanDepth() =>
+        int.TryParse(ReadPreference(RepositoryScanDepthPath), NumberStyles.None, CultureInfo.InvariantCulture, out var depth)
+            ? depth : DefaultRepositoryScanDepth;
+
+    internal void RememberRepositoryScanDepth(int depth) =>
+        WritePreference(RepositoryScanDepthPath, depth.ToString(CultureInfo.InvariantCulture));
+
+    private static string? ReadPreference(string path)
     {
         try
         {
-            return File.ReadAllText(DiffLayoutPath).Trim();
+            return File.ReadAllText(path).Trim();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -180,10 +204,10 @@ internal sealed class DesktopSession(HostProfile profile)
         WritePreference(RepositoryPath(workspaceId), key);
 
     internal RepositoryAuthentication? ReadAuthentication(VcsRepository repository) =>
-        ReadAuthenticationFile(AuthenticationPath(repository), "项目");
+        ReadAuthenticationFile(AuthenticationPath(repository), UiText.Get("项目"));
 
     internal RepositoryAuthentication? ReadDefaultAuthentication(RepositoryKind kind) =>
-        ReadAuthenticationFile(DefaultAuthenticationPath(kind), "默认");
+        ReadAuthenticationFile(DefaultAuthenticationPath(kind), UiText.Get("默认"));
 
     internal RepositoryAuthentication? ResolveAuthentication(VcsRepository repository) =>
         ReadAuthentication(repository) ?? ReadDefaultAuthentication(repository.Kind);
@@ -215,7 +239,7 @@ internal sealed class DesktopSession(HostProfile profile)
         }
         catch (Exception error) when (error is FormatException or CryptographicException or JsonException)
         {
-            throw new InvalidDataException($"无法读取{scope}认证配置，请重新保存。", error);
+            throw new InvalidDataException(UiText.Format("无法读取{0}认证配置，请重新保存。", scope), error);
         }
     }
 
@@ -235,7 +259,7 @@ internal sealed class DesktopSession(HostProfile profile)
         }
         catch (CryptographicException error)
         {
-            throw new InvalidDataException("Windows 无法加密认证配置。", error);
+            throw new InvalidDataException(UiText.Get("Windows 无法加密认证配置。"), error);
         }
         finally
         {

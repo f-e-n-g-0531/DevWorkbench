@@ -44,27 +44,27 @@ internal static partial class VcsReader
         await RequireGitRootAsync(repository, token);
         var index = await CheckedAsync(repository, token, "ls-files", "--unmerged", "-z", "--", file.Path);
         if (index.Length == 0)
-            throw new InvalidDataException("文件已不处于冲突状态。");
+            throw new InvalidDataException(UiText.Get("文件已不处于冲突状态。"));
         var entries = index.Split('\0', StringSplitOptions.RemoveEmptyEntries)
             .Select(entry => entry.Split('\t', 2)[0].Split(' '))
             .ToDictionary(fields => int.Parse(fields[2], System.Globalization.CultureInfo.InvariantCulture));
         var sides = new List<ConflictSide>();
-        foreach (var (stage, label) in new[] { (1, "共同基准"), (2, "Ours（第 2 阶段）"), (3, "Theirs（第 3 阶段）") })
+        foreach (var (stage, label) in new[] { (1, UiText.Get("共同基准")), (2, UiText.Get("Ours（第 2 阶段）")), (3, UiText.Get("Theirs（第 3 阶段）")) })
         {
             if (!entries.TryGetValue(stage, out var entry))
             {
-                sides.Add(new(stage, label, null, "此版本中没有该文件。"));
+                sides.Add(new(stage, label, null, UiText.Get("此版本中没有该文件。")));
                 continue;
             }
             var text = entry[0] is "100644" or "100755"
                 ? await CheckedAsync(repository, token, "cat-file", "blob", entry[1])
-                : $"对象 {entry[1]} · 模式 {entry[0]}";
+                : UiText.Format("对象 {0} · 模式 {1}", entry[1], entry[0]);
             if (text.Contains('\0') || text.Contains('\uFFFD'))
-                text = "此版本包含非 UTF-8 文本或二进制内容。";
+                text = UiText.Get("此版本包含非 UTF-8 文本或二进制内容。");
             sides.Add(new(stage, label, entry[1], text));
         }
         var working = await GitWorkingFingerprintAsync(repository, file, token);
-        sides.Add(new(0, "保留工作文件", null, "将当前工作文件标记为已解决。"));
+        sides.Add(new(0, UiText.Get("保留工作文件"), null, UiText.Get("将当前工作文件标记为已解决。")));
         var (editableText, hasBom) = await ReadEditableConflictAsync(repository, file, token);
         return new(index, working, sides.ToArray(), editableText, hasBom);
     }
@@ -74,7 +74,7 @@ internal static partial class VcsReader
     {
         var path = Path.Combine(repository.Path, file.Path);
         if (Directory.Exists(path))
-            throw new InvalidDataException("工作路径是目录，请在确认路径后处理冲突。");
+            throw new InvalidDataException(UiText.Get("工作路径是目录，请在确认路径后处理冲突。"));
         if (!File.Exists(path))
             return "absent";
         return await CheckedAsync(repository, token, "hash-object", "--no-filters", "--", file.Path);
@@ -87,13 +87,13 @@ internal static partial class VcsReader
         var index = await CheckedAsync(repository, token, "ls-files", "--unmerged", "-z", "--", file.Path);
         var working = await GitWorkingFingerprintAsync(repository, file, token);
         if (index != expected.Index || working != expected.Working)
-            throw new InvalidDataException("冲突版本或工作文件已变化，请重新打开冲突视图。");
+            throw new InvalidDataException(UiText.Get("冲突版本或工作文件已变化，请重新打开冲突视图。"));
         if (edited is not null)
         {
             if (expected.EditableText is null)
-                throw new InvalidDataException("此文件无法在冲突窗口中编辑。");
+                throw new InvalidDataException(UiText.Get("此文件无法在冲突窗口中编辑。"));
             var path = EditableConflictPath(repository, file)
-                ?? throw new InvalidDataException("当前工作文件无法替换。");
+                ?? throw new InvalidDataException(UiText.Get("当前工作文件无法替换。"));
             var temp = Path.Combine(Path.GetDirectoryName(path)!, $".devworkbench-{Guid.NewGuid():N}.tmp");
             try
             {
@@ -186,20 +186,20 @@ public partial class VcsView
             var dialog = CreateConflictDialog(file, conflict, out var sources, out var editor);
             if (dialog.ShowDialog() != true || sources.SelectedItem is not ConflictSide side)
                 return;
-            await RunWriteAsync(repository, "解决冲突", async token =>
+            await RunWriteAsync(repository, UiText.Get("解决冲突"), async token =>
             {
                 await VcsReader.ResolveGitConflictAsync(repository, file, conflict, side, token,
                     side.Stage == -1 ? editor.Text : null);
-                return $"已暂存冲突解决结果 · {file.Path}";
+                return UiText.Format("已暂存冲突解决结果 · {0}", file.Path);
             });
         }
         catch (OperationCanceledException)
         {
-            RecordOperation(repository, "解决冲突", "读取冲突版本超时。", VcsOperationResult.TimedOut);
+            RecordOperation(repository, UiText.Get("解决冲突"), UiText.Get("读取冲突版本超时。"), VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
-            RecordOperation(repository, "解决冲突", error.Message, VcsOperationResult.Failed);
+            RecordOperation(repository, UiText.Get("解决冲突"), error.Message, VcsOperationResult.Failed);
         }
         finally
         {
@@ -213,7 +213,7 @@ public partial class VcsView
     {
         var choices = conflict.Sides.Where(side => side.Stage != 1).ToList();
         if (conflict.EditableText is not null)
-            choices.Add(new(-1, "使用编辑结果", null, ""));
+            choices.Add(new(-1, UiText.Get("使用编辑结果"), null, ""));
         var picker = new ComboBox
         {
             ItemsSource = choices,
@@ -235,7 +235,7 @@ public partial class VcsView
             var panel = new DockPanel();
             var controls = new WrapPanel { Margin = new(0, 0, 0, 6) };
             DockPanel.SetDock(controls, Dock.Top);
-            foreach (var (action, label) in new[] { ("ours", "本块取 Ours"), ("theirs", "本块取 Theirs"), ("both", "本块保留两侧") })
+            foreach (var (action, label) in new[] { ("ours", UiText.Get("本块取 Ours")), ("theirs", UiText.Get("本块取 Theirs")), ("both", UiText.Get("本块保留两侧")) })
             {
                 var button = new Button { Content = label, Padding = new(8, 3, 8, 3), Margin = new(0, 0, 6, 0) };
                 button.Click += (_, _) =>
@@ -260,18 +260,18 @@ public partial class VcsView
             }
             panel.Children.Add(controls);
             panel.Children.Add(workingEditor);
-            tabs.Items.Add(new TabItem { Header = "编辑工作文件", Content = panel });
+            tabs.Items.Add(new TabItem { Header = UiText.Get("编辑工作文件"), Content = panel });
         }
         var window = new WorkbenchDialog
         {
-            Owner = Window.GetWindow(this), Title = $"解决冲突 · {file.Path}", Width = 750, Height = 510,
+            Owner = Window.GetWindow(this), Title = UiText.Format("解决冲突 · {0}", file.Path), Width = 750, Height = 510,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
         };
         var layout = new DockPanel { Margin = new(12) };
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(buttons, Dock.Bottom);
-        var confirm = new Button { Content = "采用所选版本并暂存", IsEnabled = false, Padding = new(8, 3, 8, 3) };
-        var cancel = new Button { Content = "取消", IsCancel = true, Margin = new(8, 0, 0, 0), Padding = new(8, 3, 8, 3) };
+        var confirm = new Button { Content = UiText.Get("采用所选版本并暂存"), IsEnabled = false, Padding = new(8, 3, 8, 3) };
+        var cancel = new Button { Content = UiText.Get("取消"), IsCancel = true, Margin = new(8, 0, 0, 0), Padding = new(8, 3, 8, 3) };
         picker.SelectionChanged += (_, _) => confirm.IsEnabled = picker.SelectedItem is ConflictSide;
         confirm.Click += (_, _) => window.DialogResult = true;
         buttons.Children.Add(picker);

@@ -86,14 +86,14 @@ internal static class DesktopUpdates
             return null;
         var status = (int)response.StatusCode;
         if (status is not (301 or 302 or 303 or 307 or 308))
-            throw new HttpRequestException($"GitHub 返回 HTTP {status}。");
+            throw new HttpRequestException(UiText.Format("GitHub 返回 HTTP {0}。", status));
         if (response.Headers.Location is not { } location || !Uri.TryCreate(LatestRelease, location, out var page))
-            throw new InvalidDataException("GitHub 未返回发行地址。");
+            throw new InvalidDataException(UiText.Get("GitHub 未返回发行地址。"));
         if (page == ReleasesPage)
             return null;
         var release = ParseReleasePage(page);
         return release?.Version.Channel == UpdateChannel.Release ? release
-            : throw new InvalidDataException("GitHub 返回了无法识别的正式发行地址。");
+            : throw new InvalidDataException(UiText.Get("GitHub 返回了无法识别的正式发行地址。"));
     }
 
     private static async Task<DesktopRelease?> CheckPreviewAsync(CancellationToken token)
@@ -107,7 +107,7 @@ internal static class DesktopUpdates
         var feed = await XDocument.LoadAsync(xml, LoadOptions.None, token);
         XNamespace atom = "http://www.w3.org/2005/Atom";
         if (feed.Root?.Name != atom + "feed")
-            throw new InvalidDataException("GitHub 返回了无法识别的发行列表。");
+            throw new InvalidDataException(UiText.Get("GitHub 返回了无法识别的发行列表。"));
 
         DesktopRelease? latest = null;
         foreach (var link in feed.Root.Elements(atom + "entry").Elements(atom + "link"))
@@ -153,7 +153,7 @@ internal static class DesktopUpdates
             {
                 var hash = await SHA256.HashDataAsync(input, token);
                 if (!string.Equals(checksum, Convert.ToHexString(hash), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("更新包的 SHA-256 校验失败。");
+                    throw new InvalidDataException(UiText.Get("更新包的 SHA-256 校验失败。"));
             }
 
             token.ThrowIfCancellationRequested();
@@ -181,6 +181,6 @@ internal static class DesktopUpdates
                 && checksum.Length == 64 && checksum.All(Uri.IsHexDigit))
                 return checksum;
         }
-        throw new InvalidDataException("发布校验清单缺少此更新包的 SHA-256。");
+        throw new InvalidDataException(UiText.Get("发布校验清单缺少此更新包的 SHA-256。"));
     }
 }

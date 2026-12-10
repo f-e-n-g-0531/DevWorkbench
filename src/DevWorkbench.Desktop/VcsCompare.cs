@@ -12,8 +12,8 @@ internal sealed record RevisionPair(string From, string To, string? SvnFromUrl =
     bool EmptyBase = false)
 {
     internal string Label => SvnFromUrl is null
-        ? $"{(EmptyBase ? "空树" : From[..10])} → {To[..10]}"
-        : $"{(EmptyBase ? "空目录" : $"r{From}")} → r{To}";
+        ? $"{(EmptyBase ? UiText.Get("空树") : From[..10])} → {To[..10]}"
+        : $"{(EmptyBase ? UiText.Get("空目录") : $"r{From}")} → r{To}";
 }
 
 internal static partial class VcsReader
@@ -39,7 +39,7 @@ internal static partial class VcsReader
         static string Revision(string revision) =>
             long.TryParse(revision.TrimStart('r', 'R'), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
                 ? number.ToString(CultureInfo.InvariantCulture)
-                : throw new InvalidDataException("SVN 版本请输入修订号，例如 42 或 r42。");
+                : throw new InvalidDataException(UiText.Get("SVN 版本请输入修订号，例如 42 或 r42。"));
     }
 
     internal static async Task<RevisionPair> ResolveHistoryRangeAsync(VcsRepository repository, VcsCommit oldest,
@@ -66,11 +66,11 @@ internal static partial class VcsReader
         var newInfo = SvnInfo(to, allowMissing: false);
         await Task.WhenAll(oldInfo, newInfo);
         var before = await oldInfo;
-        var after = await newInfo ?? throw new InvalidDataException($"找不到 r{to} 对应的仓库路径。");
+        var after = await newInfo ?? throw new InvalidDataException(UiText.Format("找不到 r{0} 对应的仓库路径。", to));
         if (before is not null)
             return new(from, to, before.Value.Url, after.Url);
         if (after.Root is null)
-            throw new InvalidDataException("无法确定 SVN 仓库根路径。");
+            throw new InvalidDataException(UiText.Get("无法确定 SVN 仓库根路径。"));
         return new("0", to, after.Root, after.Url, EmptyBase: true);
 
         async Task<(string Url, string? Root)?> SvnInfo(string revision, bool allowMissing)
@@ -81,10 +81,10 @@ internal static partial class VcsReader
                 if (allowMissing && (result.Error.Contains("E195012:", StringComparison.Ordinal)
                     || result.Error.Contains("E160013:", StringComparison.Ordinal)))
                     return null;
-                throw new IOException($"SVN 返回错误（{result.ExitCode}）。{result.Error.Trim()}");
+                throw new IOException(UiText.Format("SVN 返回错误（{0}）。{1}", result.ExitCode, result.Error.Trim()));
             }
             var info = XDocument.Parse(result.Output).Descendants("entry").FirstOrDefault();
-            return (info?.Element("url")?.Value ?? throw new InvalidDataException($"找不到 r{revision} 对应的仓库路径。"),
+            return (info?.Element("url")?.Value ?? throw new InvalidDataException(UiText.Format("找不到 r{0} 对应的仓库路径。", revision)),
                 info?.Element("repository")?.Element("root")?.Value);
         }
     }
@@ -109,7 +109,7 @@ internal static partial class VcsReader
             };
             var path = RelativeSvnPath(entry.Value, status == "A" ? next : old)
                 ?? RelativeSvnPath(entry.Value, status == "A" ? old : next)
-                ?? throw new InvalidDataException("差异文件不在比较路径内。");
+                ?? throw new InvalidDataException(UiText.Get("差异文件不在比较路径内。"));
             return new VcsChange(path, status, ChangeArea.History);
         }).ToArray();
     }
@@ -153,7 +153,7 @@ internal sealed class RevisionPickerWindow : WorkbenchDialog
 
     internal RevisionPickerWindow(VcsRepository repository, string start, string target, string[] choices)
     {
-        Title = "比较版本";
+        Title = UiText.Get("比较版本");
         _from.SetResourceReference(StyleProperty, "CompactComboBox");
         _to.SetResourceReference(StyleProperty, "CompactComboBox");
         Width = 510;
@@ -168,19 +168,19 @@ internal sealed class RevisionPickerWindow : WorkbenchDialog
         _to.Text = target;
         AutomationProperties.SetAutomationId(_from, "RevisionFrom");
         AutomationProperties.SetAutomationId(_to, "RevisionTo");
-        var type = repository.Kind == RepositoryKind.Git ? "提交、分支或标签" : "修订号";
-        panel.Children.Add(new Label { Content = $"基准{type}", Target = _from });
+        var type = repository.Kind == RepositoryKind.Git ? UiText.Get("提交、分支或标签") : UiText.Get("修订号");
+        panel.Children.Add(new Label { Content = UiText.Format("基准{0}", type), Target = _from });
         panel.Children.Add(_from);
-        panel.Children.Add(new Label { Content = $"目标{type}", Target = _to, Margin = new(0, 6, 0, 0) });
+        panel.Children.Add(new Label { Content = UiText.Format("目标{0}", type), Target = _to, Margin = new(0, 6, 0, 0) });
         panel.Children.Add(_to);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new(0, 15, 0, 0) };
-        var swap = new Button { Content = "交换", Padding = new(12, 4, 12, 4), Margin = new(0, 0, 8, 0) };
+        var swap = new Button { Content = UiText.Get("交换"), Padding = new(12, 4, 12, 4), Margin = new(0, 0, 8, 0) };
         AutomationProperties.SetAutomationId(swap, "SwapRevisions");
         swap.Click += (_, _) => (_from.Text, _to.Text) = (_to.Text, _from.Text);
         buttons.Children.Add(swap);
-        buttons.Children.Add(new Button { Content = "取消", IsCancel = true, Padding = new(12, 4, 12, 4), Margin = new(0, 0, 8, 0) });
-        var compare = new Button { Content = "比较", IsDefault = true, Padding = new(12, 4, 12, 4) };
+        buttons.Children.Add(new Button { Content = UiText.Get("取消"), IsCancel = true, Padding = new(12, 4, 12, 4), Margin = new(0, 0, 8, 0) });
+        var compare = new Button { Content = UiText.Get("比较"), IsDefault = true, Padding = new(12, 4, 12, 4) };
         compare.SetResourceReference(StyleProperty, "PrimaryButton");
         AutomationProperties.SetAutomationId(compare, "CompareRevisions");
         compare.Click += (_, _) => { if (From.Length > 0 && To.Length > 0) DialogResult = true; };
@@ -205,7 +205,7 @@ public partial class VcsView
         _previewFile = null;
         SetFiles([]);
         ClearCommitOverview();
-        ResetDiff("正在读取所选提交的差异…");
+        ResetDiff(UiText.Get("正在读取所选提交的差异…"));
         ChangeDetails.IsChecked = true;
         ShowHistoryDetail();
         await RunAsync(async token =>
@@ -259,15 +259,15 @@ public partial class VcsView
                 CommitInfo.Text = $"{result.Endpoints.Label}\n{result.Endpoints.From}\n{result.Endpoints.To}";
                 UpdateComparisonLayout();
                 ShowHistoryDetail();
-                RecordOperation(repository, "比较版本", $"版本比较 · {result.Endpoints.Label} · {result.Files.Length} 个文件");
+                RecordOperation(repository, UiText.Get("比较版本"), UiText.Format("版本比较 · {0} · {1} 个文件", result.Endpoints.Label, result.Files.Length));
                 ShowFiles(result.Files);
             }, error =>
             {
                 completed = true;
-                RecordOperation(repository, "比较版本", error, VcsOperationResult.Failed);
+                RecordOperation(repository, UiText.Get("比较版本"), error, VcsOperationResult.Failed);
             });
             if (!completed && !_closed)
-                RecordOperation(repository, "比较版本", "版本比较已取消。", VcsOperationResult.Canceled);
+                RecordOperation(repository, UiText.Get("比较版本"), UiText.Get("版本比较已取消。"), VcsOperationResult.Canceled);
         }
         finally
         {
@@ -301,7 +301,7 @@ public partial class VcsView
         ReturnToCommitButton.Visibility = _revisionPair is null ? Visibility.Collapsed : Visibility.Visible;
         CommitDetails.IsEnabled = _revisionPair is null && count == 1;
         HistorySelectionStatus.Visibility = count > 1 && _revisionPair is null ? Visibility.Visible : Visibility.Collapsed;
-        HistorySelectionStatus.Text = _historySelectionPair is { } pair ? $"已选 {count} 项 · {pair.Label}" : $"已选 {count} 项";
+        HistorySelectionStatus.Text = _historySelectionPair is { } pair ? UiText.Format("已选 {0} 项 · {1}", count, pair.Label) : UiText.Format("已选 {0} 项", count);
         NotifyRepositoryMenuChanged();
     }
 }

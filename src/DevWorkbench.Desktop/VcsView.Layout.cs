@@ -1,6 +1,8 @@
+using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using System.IO;
+using System.Windows.Media;
 
 namespace DevWorkbench.Desktop;
 
@@ -29,6 +31,7 @@ internal sealed record CommitDraft(string Subject, string Description, string Se
 public partial class VcsView
 {
     private VcsReference[] _references = [];
+    private SidebarSubmodule[] _sidebarSubmodules = [];
     private VcsRepository? _referenceRepository;
     private readonly Dictionary<string, TreeViewItem> _referenceLeaves = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
@@ -44,7 +47,7 @@ public partial class VcsView
 
         _diffFocused = focused;
         FocusDiffButton.IsChecked = focused;
-        FocusDiffButton.Content = focused ? "退出专注" : "专注对比";
+        FocusDiffButton.Content = focused ? UiText.Get("退出专注") : UiText.Get("专注对比");
         var surrounding = focused ? Visibility.Collapsed : Visibility.Visible;
         RepositorySidebar.Visibility = ChangedFilePanel.Visibility = DiffSplitter.Visibility = surrounding;
         RepositoryBar.Visibility = RepositoryTabs.HasItems ? surrounding : Visibility.Collapsed;
@@ -74,7 +77,7 @@ public partial class VcsView
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ToolTip = $"无法保存差异视图。{error.Message}";
+            ToolTip = UiText.Format("无法保存差异视图。{0}", error.Message);
         }
     }
 
@@ -92,14 +95,46 @@ public partial class VcsView
         InlineDiffColumn.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
         SideBySide.HeadersVisibility = split ? DataGridHeadersVisibility.Column : DataGridHeadersVisibility.None;
         var lines = formatted ? split ? _pairedDiff : DiffLine.ToInline(_pairedDiff) : [];
+        if (split)
+        {
+            OldDiffColumn.MinWidth = MeasureDiffColumn(lines.Select(line => line.DisplayLeft));
+            NewDiffColumn.MinWidth = MeasureDiffColumn(lines.Select(line => line.DisplayRight));
+        }
+        else
+        {
+            InlineDiffColumn.MinWidth = MeasureDiffColumn(lines.Select(line => line.InlineText));
+        }
         SideBySide.ItemsSource = lines;
         PrepareHunkNavigation(lines);
         if (!keepPosition && lines.Length > 0)
+        {
             SideBySide.ScrollIntoView(lines[0]);
+            (SideBySide.Template?.FindName("DG_ScrollViewer", SideBySide) as ScrollViewer)?.ScrollToLeftEnd();
+        }
         UpdateHunkButton();
         UpdateImageButton();
         UpdateHunkNavigation();
         UpdateDiffFocusButton();
+    }
+
+    private double MeasureDiffColumn(IEnumerable<string> lines)
+    {
+        var font = (FontFamily)FindResource("DiffCodeFont");
+        var fontSize = (double)FindResource("DiffCodeFontSize");
+        var padding = (Thickness)FindResource("DiffCodePadding");
+        var typeface = new Typeface(font, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        var culture = CultureInfo.GetCultureInfo(UiText.Language);
+        var pixelsPerDip = VisualTreeHelper.GetDpi(SideBySide).PixelsPerDip;
+        var formattingMode = TextOptions.GetTextFormattingMode(SideBySide);
+        var maxWidth = 0d;
+        foreach (var line in lines)
+        {
+            var text = new FormattedText(line, culture, FlowDirection, typeface, fontSize,
+                Brushes.Black, null, formattingMode, pixelsPerDip);
+            maxWidth = Math.Max(maxWidth, text.WidthIncludingTrailingWhitespace);
+        }
+        // The cell also reserves space for its vertical grid line.
+        return Math.Ceiling(maxWidth + padding.Left + padding.Right + 1);
     }
 
     private object[] BuildFileRows(IEnumerable<VcsChange> files, bool staged)
@@ -156,12 +191,14 @@ public partial class VcsView
         }
     }
 
-    private void SetReferenceList(VcsReference[] refs, VcsReference? selected, bool revealSelection = false)
+    private void SetReferenceList(VcsReference[] refs, VcsReference? selected, SidebarSubmodule[] submodules, bool revealSelection = false)
     {
         var repository = RepositoryTabs.SelectedItem as VcsRepository;
-        var changed = repository != _referenceRepository || !_references.SequenceEqual(refs);
+        var changed = repository != _referenceRepository || !_references.SequenceEqual(refs)
+            || !_sidebarSubmodules.SequenceEqual(submodules);
         _referenceRepository = repository;
         _references = refs;
+        _sidebarSubmodules = submodules;
         if (changed)
             RebuildReferenceTree();
 
@@ -195,7 +232,7 @@ public partial class VcsView
             foreach (var group in groups)
             {
                 var items = group.Key.Length == 0 ? ReferenceList.Items
-                    : AddFolder(ReferenceList.Items, repository, group.Key, "", group.Key, filter.Length > 0).Items;
+                    : AddFolder(ReferenceList.Items, repository, group.Key, "", UiText.Get(group.Key), filter.Length > 0).Items;
                 var folders = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
                 foreach (var reference in group)
                 {
@@ -227,6 +264,7 @@ public partial class VcsView
                     _referenceLeaves.Add(reference.Name, leaf);
                 }
             }
+            AddSidebarSubmodules(repository, filter);
             if (HistoryView.IsChecked == true && _referenceName is { } name
                 && _referenceLeaves.TryGetValue(name, out var selected))
                 selected.IsSelected = true;
@@ -264,7 +302,7 @@ public partial class VcsView
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                ToolTip = $"无法保存引用展开状态。{error.Message}";
+                ToolTip = UiText.Format("无法保存引用展开状态。{0}", error.Message);
             }
         }
     }

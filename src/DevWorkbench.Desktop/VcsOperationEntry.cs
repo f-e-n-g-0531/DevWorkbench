@@ -8,10 +8,10 @@ internal sealed record VcsOperationEntry(DateTimeOffset Time, string Repository,
     public string LocalTime => Time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
     public string ResultLabel => Result switch
     {
-        VcsOperationResult.Succeeded => "成功",
-        VcsOperationResult.Failed => "失败",
-        VcsOperationResult.TimedOut => "超时",
-        VcsOperationResult.Canceled => "已取消",
+        VcsOperationResult.Succeeded => UiText.Get("成功"),
+        VcsOperationResult.Failed => UiText.Get("失败"),
+        VcsOperationResult.TimedOut => UiText.Get("超时"),
+        VcsOperationResult.Canceled => UiText.Get("已取消"),
         _ => ""
     };
 }

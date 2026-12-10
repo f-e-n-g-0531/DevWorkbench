@@ -16,8 +16,8 @@ public partial class VcsView
         CommitPanel.Visibility = history || _diffFocused ? Visibility.Collapsed : Visibility.Visible;
         StagedPanel.Visibility = !history && git ? Visibility.Visible : Visibility.Collapsed;
         StagedRow.Height = !history && git ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        StageButton.Content = git ? "暂存所选" : "加入版本控制";
-        CommitButton.Content = git ? "提交" : "提交到 SVN";
+        StageButton.Content = git ? UiText.Get("暂存所选") : UiText.Get("加入版本控制");
+        CommitButton.Content = git ? UiText.Get("提交") : UiText.Get("提交到 SVN");
 
         if (_draftRepository != repository)
         {
@@ -55,19 +55,19 @@ public partial class VcsView
         var files = state?.Changes ?? [];
         var stageCount = files.Count(file => file.Area == ChangeArea.Staged);
         var pendingCount = files.Length - stageCount;
-        WorkingView.Content = state is null ? "工作区变更" : $"工作区变更 ({files.Length})";
+        WorkingView.Content = state is null ? UiText.Get("工作区变更") : UiText.Format("工作区变更 ({0})", files.Length);
         var conflict = git && files.Any(file => file.Area == ChangeArea.Conflict);
         var selected = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
         var svnCount = selected.Count(VcsReader.CanCommitSvnFile);
         var ready = !_writing && working && state is not null;
         var amend = git && AmendCommit.IsChecked == true;
 
-        UnstagedHeading.Text = !working ? "文件" : git ? $"待暂存 ({pendingCount})" : $"变更文件 ({pendingCount})";
-        StagedHeading.Text = $"已暂存 ({stageCount})";
+        UnstagedHeading.Text = !working ? UiText.Get("文件") : git ? UiText.Format("待暂存 ({0})", pendingCount) : UiText.Format("变更文件 ({0})", pendingCount);
+        StagedHeading.Text = UiText.Format("已暂存 ({0})", stageCount);
         CommitScope.Text = git
-            ? conflict ? "请先处理冲突" : amend ? $"替换上次提交 · {stageCount} 个暂存文件" : $"提交全部 {stageCount} 个已暂存文件"
-            : $"提交 {svnCount} 个选中文件";
-        CommitButton.Content = git ? amend ? "修订" : "提交" : "提交到 SVN";
+            ? conflict ? UiText.Get("请先处理冲突") : amend ? UiText.Format("替换上次提交 · {0} 个暂存文件", stageCount) : UiText.Format("提交全部 {0} 个已暂存文件", stageCount)
+            : UiText.Format("提交 {0} 个选中文件", svnCount);
+        CommitButton.Content = git ? amend ? UiText.Get("修订") : UiText.Get("提交") : UiText.Get("提交到 SVN");
         AmendCommit.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
         SignCommit.Visibility = AmendCommit.Visibility;
         SignCommit.IsEnabled = ready && git;
@@ -112,11 +112,11 @@ public partial class VcsView
         }
         catch (OperationCanceledException)
         {
-            RecordOperation(repository, "读取上次提交说明", "读取上次提交说明超时。", VcsOperationResult.TimedOut);
+            RecordOperation(repository, UiText.Get("读取上次提交说明"), UiText.Get("读取上次提交说明超时。"), VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or Win32Exception)
         {
-            RecordOperation(repository, "读取上次提交说明", error.Message, VcsOperationResult.Failed);
+            RecordOperation(repository, UiText.Get("读取上次提交说明"), error.Message, VcsOperationResult.Failed);
         }
     }
 
@@ -132,10 +132,10 @@ public partial class VcsView
         var list = unstage ? StagedFiles : ChangedFiles;
         var chosen = list.SelectedItems.OfType<VcsChange>().ToArray();
         var git = repository.Kind == RepositoryKind.Git;
-        var result = unstage ? "已取消暂存。" : git ? "已暂存所选文件。" : "已将所选项加入版本控制。";
+        var result = unstage ? UiText.Get("已取消暂存。") : git ? UiText.Get("已暂存所选文件。") : UiText.Get("已将所选项加入版本控制。");
         if (git && _previewFile is { } file)
             _rememberedFile = file with { Area = unstage ? ChangeArea.Working : ChangeArea.Staged };
-        var operation = unstage ? "取消暂存" : git ? "暂存文件" : "加入版本控制";
+        var operation = unstage ? UiText.Get("取消暂存") : git ? UiText.Get("暂存文件") : UiText.Get("加入版本控制");
         await RunWriteAsync(repository, operation, async token =>
         {
             await VcsReader.StageAsync(repository, chosen, unstage, token);
@@ -152,12 +152,12 @@ public partial class VcsView
         var amend = repository.Kind == RepositoryKind.Git && AmendCommit.IsChecked == true;
         var sign = repository.Kind == RepositoryKind.Git && SignCommit.IsChecked == true;
         var selected = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
-        await RunWriteAsync(repository, amend ? "修订提交" : "提交", async token =>
+        await RunWriteAsync(repository, amend ? UiText.Get("修订提交") : UiText.Get("提交"), async token =>
         {
             var result = await VcsReader.CommitAsync(repository, state.Index, selected, message, token, amend, sign);
             var output = result.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             var headline = repository.Kind == RepositoryKind.Git ? output.FirstOrDefault() : output.LastOrDefault();
-            return headline is null ? "提交成功。" : $"提交成功 · {headline.Trim()}";
+            return headline is null ? UiText.Get("提交成功。") : UiText.Format("提交成功 · {0}", headline.Trim());
         }, committed: true);
     }
 
@@ -165,14 +165,14 @@ public partial class VcsView
     {
         if (_writing || _comparingVersions || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Svn } repository)
             return;
-        if (MessageBox.Show(Window.GetWindow(this), $"将工作副本更新到最新修订？\n\n{repository.Path}",
-                "SVN 更新", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (MessageBox.Show(Window.GetWindow(this), UiText.Format("将工作副本更新到最新修订？\n\n{0}", repository.Path),
+                UiText.Get("SVN 更新"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
 
-        await RunWriteAsync(repository, "更新工作副本", async token =>
+        await RunWriteAsync(repository, UiText.Get("更新工作副本"), async token =>
         {
             await VcsReader.UpdateSvnAsync(repository, token);
-            return "SVN 工作副本更新完成。";
+            return UiText.Get("SVN 工作副本更新完成。");
         });
     }
 
@@ -208,7 +208,7 @@ public partial class VcsView
         catch (OperationCanceledException)
         {
             outcome = VcsOperationResult.TimedOut;
-            result = "操作超时。列表将刷新，请核对当前状态和历史。";
+            result = UiText.Get("操作超时。列表将刷新，请核对当前状态和历史。");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or Win32Exception or XmlException)

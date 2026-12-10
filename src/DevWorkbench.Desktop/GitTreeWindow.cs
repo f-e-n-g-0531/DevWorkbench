@@ -27,7 +27,7 @@ internal static partial class VcsReader
         GitTreeFile file, int mode, CancellationToken token)
     {
         if (file.IsSubmodule)
-            return $"子模块提交 {file.ObjectId}";
+            return UiText.Format("子模块提交 {0}", file.ObjectId);
         if (mode == 1)
             return await CheckedAsync(repository, token, "blame", "--date=short", commit, "--", file.Path);
         if (mode == 2)
@@ -35,7 +35,7 @@ internal static partial class VcsReader
                 "--follow", "--no-notes", commit, "--", file.Path);
 
         var text = await CheckedAsync(repository, token, "cat-file", "blob", file.ObjectId);
-        return text.Contains('\0') || text.Contains('\uFFFD') ? "文件无法以 UTF-8 文本预览。" : text;
+        return text.Contains('\0') || text.Contains('\uFFFD') ? UiText.Get("文件无法以 UTF-8 文本预览。") : text;
     }
 }
 
@@ -43,7 +43,7 @@ internal sealed class GitTreeWindow : WorkbenchDialog
 {
     internal GitTreeWindow(VcsRepository repository, VcsCommit commit)
     {
-        Title = $"提交文件树 · {commit.Abbreviation}";
+        Title = UiText.Format("提交文件树 · {0}", commit.Abbreviation);
         Width = 885;
         Height = 610;
         MinWidth = 500;
@@ -66,7 +66,7 @@ internal sealed class GitTreeView : UserControl
     };
     private readonly ComboBox _mode = new()
     {
-        ItemsSource = new[] { "文件内容", "逐行追踪", "文件历史" }, SelectedIndex = 0, Width = 145, IsEnabled = false
+        ItemsSource = new[] { UiText.Get("文件内容"), UiText.Get("逐行追踪"), UiText.Get("文件历史") }, SelectedIndex = 0, Width = 145, IsEnabled = false
     };
     private CancellationTokenSource? _request;
 
@@ -103,7 +103,7 @@ internal sealed class GitTreeView : UserControl
 
     private async void ReadTree()
     {
-        _preview.Text = "正在读取提交文件树…";
+        _preview.Text = UiText.Get("正在读取提交文件树…");
         await LoadAsync(token => VcsReader.GitTreeAsync(_repository, _commit, token), files =>
         {
             var root = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
@@ -125,7 +125,7 @@ internal sealed class GitTreeView : UserControl
                 }
                 parent.Add(new TreeViewItem { Header = paths[^1], Tag = file, ToolTip = file.Path });
             }
-            _preview.Text = files.Length == 0 ? "此提交的文件树为空。" : "选择文件以查看内容。";
+            _preview.Text = files.Length == 0 ? UiText.Get("此提交的文件树为空。") : UiText.Get("选择文件以查看内容。");
             _mode.IsEnabled = files.Length > 0;
         });
     }
@@ -139,11 +139,11 @@ internal sealed class GitTreeView : UserControl
             var pending = _request;
             _request = null;
             pending?.Cancel();
-            _preview.Text = "选择文件以查看内容。";
+            _preview.Text = UiText.Get("选择文件以查看内容。");
             return;
         }
         var mode = _mode.SelectedIndex;
-        _preview.Text = "正在读取…";
+        _preview.Text = UiText.Get("正在读取…");
         await LoadAsync(token => VcsReader.GitFileInspectionAsync(_repository, _commit, file, mode, token), text =>
         {
             _preview.Text = text;
@@ -165,7 +165,7 @@ internal sealed class GitTreeView : UserControl
         catch (OperationCanceledException)
         {
             if (IsLoaded && ReferenceEquals(_request, request))
-                _preview.Text = "读取超时。";
+                _preview.Text = UiText.Get("读取超时。");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or Win32Exception)
         {

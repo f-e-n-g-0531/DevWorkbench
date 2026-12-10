@@ -33,8 +33,8 @@
     <SolidColorBrush x:Key="{x:Static SystemColors.MenuTextBrushKey}" Color="#EDF0F6" />
 
     <Style x:Key="WorkbenchPane" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource WorkbenchSidebar}" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchSidebar}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="8" />
     </Style>
@@ -42,7 +42,7 @@
         <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="VerticalAlignment" Value="Center" />
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchAccent}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchAccent}" />
     </Style>
     <DataTemplate x:Key="IconButtonContent">
         <StackPanel Orientation="Horizontal">
@@ -54,9 +54,9 @@
     </DataTemplate>
 
     <Style TargetType="Button">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
-        <Setter Property="Background" Value="{StaticResource WorkbenchPanel}" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchPanel}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="11,4" />
         <Setter Property="MinHeight" Value="26" />
@@ -70,13 +70,13 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="ButtonSurface" Property="Background" Value="{StaticResource WorkbenchHover}" />
+                            <Setter TargetName="ButtonSurface" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="ButtonSurface" Property="Background" Value="{StaticResource WorkbenchSelected}" />
+                            <Setter TargetName="ButtonSurface" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="ButtonSurface" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            <Setter TargetName="ButtonSurface" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="ButtonSurface" Property="Opacity" Value="0.43" />
@@ -87,9 +87,9 @@
         </Setter>
     </Style>
     <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-        <Setter Property="Background" Value="{StaticResource WorkbenchAccent}" />
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchAccentInk}" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchAccent}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchAccentInk}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Template">
             <Setter.Value>
@@ -100,7 +100,7 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Surface" Property="Background" Value="{StaticResource WorkbenchAccentHover}" />
+                            <Setter TargetName="Surface" Property="Background" Value="{DynamicResource WorkbenchAccentHover}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Surface" Property="Opacity" Value="0.82" />
@@ -122,25 +122,25 @@
         <Setter Property="Margin" Value="0,0,3,0" />
     </Style>
     <Style TargetType="ToggleButton">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
-                    <Border x:Name="ToggleSurface" Background="{StaticResource WorkbenchPanel}"
-                            BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="1"
+                    <Border x:Name="ToggleSurface" Background="{DynamicResource WorkbenchPanel}"
+                            BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="1"
                             Padding="{TemplateBinding Padding}" CornerRadius="5">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="ToggleSurface" Property="Background" Value="{StaticResource WorkbenchHover}" />
+                            <Setter TargetName="ToggleSurface" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="ToggleSurface" Property="Background" Value="{StaticResource WorkbenchSelected}" />
-                            <Setter TargetName="ToggleSurface" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            <Setter TargetName="ToggleSurface" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
+                            <Setter TargetName="ToggleSurface" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="ToggleSurface" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            <Setter TargetName="ToggleSurface" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="ToggleSurface" Property="Opacity" Value="0.54" />
@@ -151,11 +151,11 @@
         </Setter>
     </Style>
     <Style TargetType="TextBox">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
-        <Setter Property="Background" Value="{StaticResource WorkbenchEditor}" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
-        <Setter Property="CaretBrush" Value="{StaticResource WorkbenchText}" />
-        <Setter Property="SelectionBrush" Value="{StaticResource WorkbenchAccent}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchEditor}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource WorkbenchAccent}" />
     </Style>
     <Style x:Key="HintTextBox" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
         <Setter Property="Template">
@@ -166,7 +166,7 @@
                         <Grid>
                             <ScrollViewer x:Name="PART_ContentHost" />
                             <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Margin="{TemplateBinding Padding}"
-                                       Foreground="{StaticResource WorkbenchMuted}" Visibility="Collapsed" IsHitTestVisible="False" />
+                                       Foreground="{DynamicResource WorkbenchMuted}" Visibility="Collapsed" IsHitTestVisible="False" />
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -175,7 +175,7 @@
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="Hint" Property="Visibility" Value="Collapsed" />
-                            <Setter TargetName="InputBorder" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            <Setter TargetName="InputBorder" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -183,11 +183,11 @@
         </Setter>
     </Style>
     <Style TargetType="Menu">
-        <Setter Property="Background" Value="{StaticResource WorkbenchChrome}" />
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchChrome}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
     </Style>
     <Style TargetType="MenuItem">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
     </Style>
     <ControlTemplate x:Key="WorkbenchListSurface" TargetType="ItemsControl">
         <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
@@ -202,16 +202,16 @@
         </Border>
     </ControlTemplate>
     <Style TargetType="ListBox">
-        <Setter Property="Background" Value="{StaticResource WorkbenchSidebar}" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchSidebar}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto" />
         <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
         <Setter Property="Template" Value="{StaticResource WorkbenchListSurface}" />
     </Style>
     <Style TargetType="ListBoxItem">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="Padding" Value="7,4" />
         <Setter Property="Template">
             <Setter.Value>
@@ -223,16 +223,16 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="ItemSurface" Property="Background" Value="{StaticResource WorkbenchHover}" />
+                            <Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="ItemSurface" Property="Background" Value="{StaticResource WorkbenchSelected}" />
+                            <Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="ItemSurface" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            <Setter TargetName="ItemSurface" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
+                            <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -240,15 +240,15 @@
         </Setter>
     </Style>
     <Style TargetType="TreeView">
-        <Setter Property="Background" Value="{StaticResource WorkbenchSidebar}" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchSidebar}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto" />
         <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
         <Setter Property="Template" Value="{StaticResource WorkbenchListSurface}" />
     </Style>
     <Style TargetType="TreeViewItem">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="HeaderTemplate">
             <Setter.Value>
                 <DataTemplate>
@@ -257,7 +257,7 @@
                             <Style TargetType="TextBlock">
                                 <Style.Triggers>
                                     <Trigger Property="IsEnabled" Value="False">
-                                        <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
+                                        <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
                                     </Trigger>
                                 </Style.Triggers>
                             </Style>
@@ -268,9 +268,9 @@
         </Setter>
     </Style>
     <Style TargetType="ComboBox">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
-        <Setter Property="Background" Value="{StaticResource WorkbenchPanel}" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchPanel}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
         <Setter Property="MinHeight" Value="26" />
     </Style>
     <Style x:Key="CompactComboBox" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
@@ -286,14 +286,14 @@
                                           ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
                                           ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
                         <TextBox x:Name="PART_EditableTextBox" Style="{StaticResource HintTextBox}"
-                                 Background="{StaticResource WorkbenchPanel}" BorderThickness="0" Margin="2,2,22,2"
+                                 Background="{DynamicResource WorkbenchPanel}" BorderThickness="0" Margin="2,2,22,2"
                                  Padding="5,3" VerticalContentAlignment="Center" Visibility="Collapsed"
                                  IsReadOnly="{TemplateBinding IsReadOnly}" />
-                        <TextBlock Text="▾" Foreground="{StaticResource WorkbenchMuted}" HorizontalAlignment="Right"
+                        <TextBlock Text="▾" Foreground="{DynamicResource WorkbenchMuted}" HorizontalAlignment="Right"
                                    VerticalAlignment="Center" Margin="0,0,7,0" IsHitTestVisible="False" />
                         <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
                                IsOpen="{TemplateBinding IsDropDownOpen}">
-                            <Border Background="{StaticResource WorkbenchPanel}" BorderBrush="{StaticResource WorkbenchStrongLine}"
+                            <Border Background="{DynamicResource WorkbenchPanel}" BorderBrush="{DynamicResource WorkbenchStrongLine}"
                                     BorderThickness="1" CornerRadius="6" Padding="2" MinWidth="{TemplateBinding ActualWidth}">
                                 <ScrollViewer CanContentScroll="True" MaxHeight="{TemplateBinding MaxDropDownHeight}">
                                     <ItemsPresenter />
@@ -318,10 +318,10 @@
         </Setter>
     </Style>
     <Style TargetType="ComboBoxItem">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
     </Style>
     <Style TargetType="ScrollBar">
-        <Setter Property="Background" Value="{StaticResource WorkbenchEditor}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchEditor}" />
         <Setter Property="Width" Value="10" />
         <Setter Property="Template">
             <Setter.Value>
@@ -336,13 +336,13 @@
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="Thumb">
                                             <Border x:Name="Grip" Margin="2" CornerRadius="3"
-                                                    Background="{StaticResource WorkbenchStrongLine}" />
+                                                    Background="{DynamicResource WorkbenchStrongLine}" />
                                             <ControlTemplate.Triggers>
                                                 <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter TargetName="Grip" Property="Background" Value="{StaticResource WorkbenchMuted}" />
+                                                    <Setter TargetName="Grip" Property="Background" Value="{DynamicResource WorkbenchMuted}" />
                                                 </Trigger>
                                                 <Trigger Property="IsDragging" Value="True">
-                                                    <Setter TargetName="Grip" Property="Background" Value="{StaticResource WorkbenchAccent}" />
+                                                    <Setter TargetName="Grip" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
                                                 </Trigger>
                                             </ControlTemplate.Triggers>
                                         </ControlTemplate>
@@ -372,34 +372,34 @@
         </Style.Triggers>
     </Style>
     <Style TargetType="DataGrid">
-        <Setter Property="Background" Value="{StaticResource WorkbenchEditor}" />
-        <Setter Property="RowBackground" Value="{StaticResource WorkbenchEditor}" />
-        <Setter Property="AlternatingRowBackground" Value="{StaticResource WorkbenchEditor}" />
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchEditor}" />
+        <Setter Property="RowBackground" Value="{DynamicResource WorkbenchEditor}" />
+        <Setter Property="AlternatingRowBackground" Value="{DynamicResource WorkbenchEditor}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
         <Setter Property="BorderThickness" Value="0" />
     </Style>
     <Style TargetType="DataGridRow">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="Background" Value="{StaticResource WorkbenchHover}" />
+                <Setter Property="Background" Value="{DynamicResource WorkbenchHover}" />
             </Trigger>
             <Trigger Property="IsSelected" Value="True">
-                <Setter Property="Background" Value="{StaticResource WorkbenchSelected}" />
+                <Setter Property="Background" Value="{DynamicResource WorkbenchSelected}" />
                 <Setter Property="Foreground" Value="White" />
             </Trigger>
         </Style.Triggers>
     </Style>
     <Style TargetType="DataGridColumnHeader">
-        <Setter Property="Background" Value="{StaticResource WorkbenchPanel}" />
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchPanel}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
         <Setter Property="Padding" Value="8,5" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="BorderBrush" Value="{StaticResource WorkbenchLine}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
     </Style>
     <Style TargetType="DataGridCell">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="BorderThickness" Value="0" />
         <Style.Triggers>
             <Trigger Property="IsSelected" Value="True">
@@ -408,26 +408,26 @@
         </Style.Triggers>
     </Style>
     <Style TargetType="CheckBox">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel x:Name="CheckSurface" Orientation="Horizontal" Background="Transparent">
                         <Border x:Name="CheckOutline" Width="15" Height="15" Margin="0,0,6,0" VerticalAlignment="Center"
-                                CornerRadius="4" BorderThickness="1" BorderBrush="{StaticResource WorkbenchStrongLine}">
-                            <Path x:Name="CheckMark" Data="M 0,3 L 3,6 L 8,0" Stroke="{StaticResource WorkbenchAccentInk}"
+                                CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource WorkbenchStrongLine}">
+                            <Path x:Name="CheckMark" Data="M 0,3 L 3,6 L 8,0" Stroke="{DynamicResource WorkbenchAccentInk}"
                                   StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
                         </Border>
                         <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" RecognizesAccessKey="True" />
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="CheckOutline" Property="Background" Value="{StaticResource WorkbenchAccent}" />
-                            <Setter TargetName="CheckOutline" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            <Setter TargetName="CheckOutline" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
+                            <Setter TargetName="CheckOutline" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
                             <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="CheckOutline" Property="BorderBrush" Value="{StaticResource WorkbenchAccentHover}" />
+                            <Setter TargetName="CheckOutline" Property="BorderBrush" Value="{DynamicResource WorkbenchAccentHover}" />
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="CheckOutline" Property="BorderBrush" Value="White" />
@@ -441,10 +441,10 @@
         </Setter>
     </Style>
     <Style TargetType="Label">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
     </Style>
     <Style x:Key="SidebarChoice" TargetType="RadioButton">
-        <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="Padding" Value="9,4" />
         <Setter Property="Template">
             <Setter.Value>
@@ -455,17 +455,17 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Choice" Property="Background" Value="{StaticResource WorkbenchHover}" />
+                            <Setter TargetName="Choice" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                         </Trigger>
                         <MultiTrigger>
                             <MultiTrigger.Conditions>
                                 <Condition Property="IsChecked" Value="True" />
                                 <Condition Property="Tag" Value="{x:Null}" />
                             </MultiTrigger.Conditions>
-                            <Setter TargetName="Choice" Property="Background" Value="{StaticResource WorkbenchSelected}" />
+                            <Setter TargetName="Choice" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
                         </MultiTrigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="Choice" Property="BorderBrush" Value="{StaticResource WorkbenchAccent}" />
+                            <Setter TargetName="Choice" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Choice" Property="Opacity" Value="0.43" />

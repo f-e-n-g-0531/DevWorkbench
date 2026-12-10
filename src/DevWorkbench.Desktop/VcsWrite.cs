@@ -44,7 +44,7 @@ internal static partial class VcsReader
         VcsChange[] selected, string message, CancellationToken token, bool amend = false, bool sign = false)
     {
         if (string.IsNullOrWhiteSpace(message))
-            throw new InvalidDataException("请输入提交说明。");
+            throw new InvalidDataException(UiText.Get("请输入提交说明。"));
 
         var git = repository.Kind == RepositoryKind.Git;
         if (git)
@@ -56,13 +56,13 @@ internal static partial class VcsReader
         if (git)
         {
             if (expectedIndex is null || current.Index != expectedIndex)
-                throw new InvalidDataException("分支或暂存区已变化，请检查刷新后的变更再提交。");
+                throw new InvalidDataException(UiText.Get("分支或暂存区已变化，请检查刷新后的变更再提交。"));
             if (current.Changes.Any(file => file.Area == ChangeArea.Conflict))
-                throw new InvalidDataException("仓库中还有未解决的合并冲突。");
+                throw new InvalidDataException(UiText.Get("仓库中还有未解决的合并冲突。"));
             if (amend && current.Index.Head == "(initial)")
-                throw new InvalidDataException("当前分支暂无可修订的提交。");
+                throw new InvalidDataException(UiText.Get("当前分支暂无可修订的提交。"));
             if (!amend && string.IsNullOrEmpty(current.Index.Entries))
-                throw new InvalidDataException("暂存区没有可提交的变更。");
+                throw new InvalidDataException(UiText.Get("暂存区没有可提交的变更。"));
             options = amend ? ["--amend", "--cleanup=verbatim"] : ["--cleanup=verbatim"];
             if (sign)
                 options = [.. options, "--gpg-sign"];
@@ -70,7 +70,7 @@ internal static partial class VcsReader
         else
         {
             if (selected.Length == 0 || selected.Any(file => !CanCommitSvnFile(file) || !current.Changes.Contains(file)))
-                throw new InvalidDataException("选中的 SVN 变更已变化，请重新检查文件列表。");
+                throw new InvalidDataException(UiText.Get("选中的 SVN 变更已变化，请重新检查文件列表。"));
             targets = selected.Select(file => $"{file.Path}@").ToArray();
             options = ["--depth", "empty", "--encoding", "UTF-8"];
         }
@@ -108,6 +108,6 @@ internal static partial class VcsReader
         var root = await CheckedAsync(repository, token, "rev-parse", "--show-toplevel");
         if (!string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root.TrimEnd('\r', '\n'))),
                 Path.TrimEndingDirectorySeparator(Path.GetFullPath(repository.Path)), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("当前目录已不再是选中的 Git 仓库。");
+            throw new InvalidDataException(UiText.Get("当前目录已不再是选中的 Git 仓库。"));
     }
 }

@@ -10,7 +10,7 @@ internal sealed class GitActionDialog : WorkbenchDialog
     private readonly TextBox _input = new();
     private readonly TextBox _extra = new();
     private readonly CheckBox _option = new();
-    private readonly Button _confirm = new() { Content = "执行", IsDefault = true, MinWidth = 76, Padding = new(12, 4, 12, 4) };
+    private readonly Button _confirm = new() { Content = UiText.Get("执行"), IsDefault = true, MinWidth = 76, Padding = new(12, 4, 12, 4) };
 
     internal GitChoice? Choice => _choices.SelectedItem as GitChoice;
     internal string Input => _input.Text.Trim();
@@ -40,7 +40,7 @@ internal sealed class GitActionDialog : WorkbenchDialog
         {
             _choices.ItemsSource = choices;
             _choices.SelectedItem = choices.FirstOrDefault(item => item.Value == preferred) ?? choices.FirstOrDefault();
-            AddField("目标", _choices, "GitActionChoice");
+            AddField(UiText.Get("目标"), _choices, "GitActionChoice");
         }
         if (inputLabel is not null)
         {
@@ -57,7 +57,7 @@ internal sealed class GitActionDialog : WorkbenchDialog
             panel.Children.Add(_option);
         }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "取消", IsCancel = true, MinWidth = 76, Margin = new(0, 0, 8, 0) };
+        var cancel = new Button { Content = UiText.Get("取消"), IsCancel = true, MinWidth = 76, Margin = new(0, 0, 8, 0) };
         buttons.Children.Add(cancel);
         buttons.Children.Add(_confirm);
         panel.Children.Add(buttons);

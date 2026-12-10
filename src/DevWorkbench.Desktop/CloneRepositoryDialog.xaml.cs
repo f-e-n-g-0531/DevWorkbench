@@ -78,7 +78,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
 
     private void BrowseParent(object sender, RoutedEventArgs e)
     {
-        var picker = new OpenFolderDialog { Title = "选择父目录" };
+        var picker = new OpenFolderDialog { Title = UiText.Get("选择父目录") };
         if (Directory.Exists(ParentFolder.Text.Trim()))
             picker.InitialDirectory = ParentFolder.Text.Trim();
         if (picker.ShowDialog(this) == true)
@@ -87,7 +87,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
 
     private void BrowsePrivateKey(object sender, RoutedEventArgs e)
     {
-        var picker = new OpenFileDialog { Title = "选择 OpenSSH 私钥", CheckFileExists = true };
+        var picker = new OpenFileDialog { Title = UiText.Get("选择 OpenSSH 私钥"), CheckFileExists = true };
         if (picker.ShowDialog(this) == true)
             SshKey.Text = picker.FileName;
     }
@@ -105,23 +105,23 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         _connectionCheck = check;
         Form.IsEnabled = false;
         UpdateButtons();
-        SetConnectionStatus("正在测试连接…", "WorkbenchMuted");
+        SetConnectionStatus(UiText.Get("正在测试连接…"), "WorkbenchMuted");
         try
         {
             await VcsReader.TestGitConnectionAsync(parent, RepositoryUrl.Text.Trim(), privateKey, check.Token);
             if (!_closed)
-                SetConnectionStatus("连接成功", "WorkbenchSuccess");
+                SetConnectionStatus(UiText.Get("连接成功"), "WorkbenchSuccess");
         }
         catch (OperationCanceledException)
         {
             if (!_closed)
-                SetConnectionStatus("连接超时。", "WorkbenchWarning");
+                SetConnectionStatus(UiText.Get("连接超时。"), "WorkbenchWarning");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
             if (!_closed)
             {
-                SetConnectionStatus("连接失败", "WorkbenchWarning");
+                SetConnectionStatus(UiText.Get("连接失败"), "WorkbenchWarning");
                 ShowValidation(error.Message);
             }
         }
@@ -145,7 +145,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         var name = RepositoryName.Text.Trim();
         if (!IsDirectoryName(name))
         {
-            ShowValidation("请输入可用作文件夹名称的仓库名。");
+            ShowValidation(UiText.Get("请输入可用作文件夹名称的仓库名。"));
             return;
         }
 
@@ -154,7 +154,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
             var destination = Path.Combine(parent, name);
             if (File.Exists(destination) || (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any()))
             {
-                ShowValidation("目标已存在且不是空文件夹，请更改仓库名称或父目录。");
+                ShowValidation(UiText.Get("目标已存在且不是空文件夹，请更改仓库名称或父目录。"));
                 return;
             }
 
@@ -176,7 +176,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         privateKey = null;
         if (!Path.IsPathFullyQualified(parent) || !Directory.Exists(parent))
         {
-            ShowValidation("请选择一个存在的父目录。");
+            ShowValidation(UiText.Get("请选择一个存在的父目录。"));
             return false;
         }
 
@@ -185,7 +185,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         {
             if (!Path.IsPathFullyQualified(key) || !File.Exists(key))
             {
-                ShowValidation("请选择一个存在的 SSH 私钥文件。");
+                ShowValidation(UiText.Get("请选择一个存在的 SSH 私钥文件。"));
                 return false;
             }
             privateKey = Path.GetFullPath(key);
@@ -200,7 +200,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            ShowValidation($"无法读取默认 SSH 设置。{error.Message}");
+            ShowValidation(UiText.Format("无法读取默认 SSH 设置。{0}", error.Message));
             return false;
         }
     }

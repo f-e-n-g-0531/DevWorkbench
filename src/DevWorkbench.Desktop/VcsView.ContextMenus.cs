@@ -64,16 +64,19 @@ public partial class VcsView
         {
             AddMenuItem(menu, "FileContextStage", (string)button.Content,
                 async () => await ChangeStageAsync(staged), button.IsEnabled);
+            if (selected is [VcsChange { IsSubmodule: true } module])
+                AddMenuItem(menu, "FileContextOpenSubmodule", UiText.Get("打开子模块仓库"),
+                    () => OpenSubmodule(repository, module.Path), RepositoryMenuState.Ready);
             menu.Items.Add(new Separator());
         }
-        AddMenuItem(menu, "FileContextCopyRelative", "复制相对路径",
+        AddMenuItem(menu, "FileContextCopyRelative", UiText.Get("复制相对路径"),
             () => CopyContextText(string.Join(Environment.NewLine, selected.Select(file => file.Path))));
         var localPaths = selected.Select(file => LocalFilePath(repository, file.Path)).ToArray();
-        AddMenuItem(menu, "FileContextCopyPath", "复制完整路径",
+        AddMenuItem(menu, "FileContextCopyPath", UiText.Get("复制完整路径"),
             () => CopyContextText(string.Join(Environment.NewLine, localPaths)), localPaths.All(path => path is not null));
         if (localPaths is [string path])
         {
-            AddMenuItem(menu, "FileContextReveal", "在资源管理器中显示", () => RevealFile(path),
+            AddMenuItem(menu, "FileContextReveal", UiText.Get("在资源管理器中显示"), () => RevealFile(path),
                 File.Exists(path) || Directory.Exists(path));
         }
     }
@@ -82,20 +85,20 @@ public partial class VcsView
     {
         if (ReferenceEquals(owner, RawDiff))
         {
-            menu.Items.Add(new MenuItem { Header = "复制选中文本", Command = ApplicationCommands.Copy, CommandTarget = RawDiff });
-            menu.Items.Add(new MenuItem { Header = "全选", Command = ApplicationCommands.SelectAll, CommandTarget = RawDiff });
+            menu.Items.Add(new MenuItem { Header = UiText.Get("复制选中文本"), Command = ApplicationCommands.Copy, CommandTarget = RawDiff });
+            menu.Items.Add(new MenuItem { Header = UiText.Get("全选"), Command = ApplicationCommands.SelectAll, CommandTarget = RawDiff });
         }
         else
         {
             if (menu.Tag is TextBox { SelectionLength: > 0 } text)
-                AddMenuItem(menu, "DiffContextCopyText", "复制选中文本", () => CopyContextText(text.SelectedText));
+                AddMenuItem(menu, "DiffContextCopyText", UiText.Get("复制选中文本"), () => CopyContextText(text.SelectedText));
             if (OldDiffColumn.Visibility == Visibility.Visible)
             {
-                AddMenuItem(menu, "DiffContextCopyBefore", "复制所选行（之前）", () => CopyDiffRows("Before"));
-                AddMenuItem(menu, "DiffContextCopyAfter", "复制所选行（之后）", () => CopyDiffRows("After"));
+                AddMenuItem(menu, "DiffContextCopyBefore", UiText.Get("复制所选行（之前）"), () => CopyDiffRows("Before"));
+                AddMenuItem(menu, "DiffContextCopyAfter", UiText.Get("复制所选行（之后）"), () => CopyDiffRows("After"));
             }
             else
-                AddMenuItem(menu, "DiffContextCopyLines", "复制所选行", () => CopyDiffRows(null));
+                AddMenuItem(menu, "DiffContextCopyLines", UiText.Get("复制所选行"), () => CopyDiffRows(null));
         }
 
         if (ReferenceEquals(owner, SideBySide) && ApplyHunkButton.Visibility == Visibility.Visible)
@@ -107,9 +110,9 @@ public partial class VcsView
                 async () => await ApplyDiffSelection(linesOnly: false), ApplyHunkButton.IsEnabled);
             if (_previewFile?.Area == ChangeArea.Working)
             {
-                AddMenuItem(menu, "DiffContextDiscardLines", "撤销所选行…",
+                AddMenuItem(menu, "DiffContextDiscardLines", UiText.Get("撤销所选行…"),
                     async () => await ApplyDiffSelection(linesOnly: true, discard: true), ApplyLinesButton.IsEnabled);
-                AddMenuItem(menu, "DiffContextDiscardHunk", "撤销变更块…",
+                AddMenuItem(menu, "DiffContextDiscardHunk", UiText.Get("撤销变更块…"),
                     async () => await ApplyDiffSelection(linesOnly: false, discard: true), ApplyHunkButton.IsEnabled);
             }
         }
@@ -124,25 +127,25 @@ public partial class VcsView
 
         if (menu.Items.Count > 0)
             menu.Items.Add(new Separator());
-        AddMenuItem(menu, "DiffContextCopyPatch", "复制文件补丁", () => CopyContextText(patch), !_patchDecodingErrors);
-        AddMenuItem(menu, "DiffContextSavePatch", "另存为文件补丁…", async () =>
+        AddMenuItem(menu, "DiffContextCopyPatch", UiText.Get("复制文件补丁"), () => CopyContextText(patch), !_patchDecodingErrors);
+        AddMenuItem(menu, "DiffContextSavePatch", UiText.Get("另存为文件补丁…"), async () =>
         {
             var repository = RepositoryTabs.SelectedItem as VcsRepository;
             var dialog = new SaveFileDialog
             {
-                Title = "另存为文件补丁", FileName = file.DisplayName + ".patch",
-                Filter = "补丁文件 (*.patch)|*.patch|所有文件 (*.*)|*.*"
+                Title = UiText.Get("另存为文件补丁"), FileName = file.DisplayName + ".patch",
+                Filter = UiText.Get("补丁文件 (*.patch)|*.patch|所有文件 (*.*)|*.*")
             };
             if (dialog.ShowDialog(Window.GetWindow(this)) != true)
                 return;
             try
             {
                 await File.WriteAllBytesAsync(dialog.FileName, source.GetBytes());
-                RecordOperation(repository, "保存文件补丁", "已保存文件补丁。");
+                RecordOperation(repository, UiText.Get("保存文件补丁"), UiText.Get("已保存文件补丁。"));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                RecordOperation(repository, "保存文件补丁", error.Message, VcsOperationResult.Failed);
+                RecordOperation(repository, UiText.Get("保存文件补丁"), error.Message, VcsOperationResult.Failed);
             }
         });
     }
@@ -207,8 +210,8 @@ public partial class VcsView
         }
         catch (ExternalException error)
         {
-            RecordOperation(RepositoryTabs.SelectedItem as VcsRepository, "复制到剪贴板",
-                $"无法复制到剪贴板。{error.Message}", VcsOperationResult.Failed);
+            RecordOperation(RepositoryTabs.SelectedItem as VcsRepository, UiText.Get("复制到剪贴板"),
+                UiText.Format("无法复制到剪贴板。{0}", error.Message), VcsOperationResult.Failed);
         }
     }
 
@@ -234,7 +237,7 @@ public partial class VcsView
         }
         catch (Win32Exception error)
         {
-            RecordOperation(RepositoryTabs.SelectedItem as VcsRepository, "定位文件", error.Message, VcsOperationResult.Failed);
+            RecordOperation(RepositoryTabs.SelectedItem as VcsRepository, UiText.Get("定位文件"), error.Message, VcsOperationResult.Failed);
         }
     }
 }

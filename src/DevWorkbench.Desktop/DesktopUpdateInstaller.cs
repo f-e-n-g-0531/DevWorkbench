@@ -29,10 +29,10 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
     internal static async Task<DesktopUpdateInstaller> PrepareAsync(DesktopRelease release, CancellationToken token)
     {
         if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            throw new InvalidOperationException("此更新包仅适用于 Windows x64 版本。");
+            throw new InvalidOperationException(UiText.Get("此更新包仅适用于 Windows x64 版本。"));
         var executable = Path.Combine(AppContext.BaseDirectory, Launcher);
         if (!string.Equals(Environment.ProcessPath, executable, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"请从安装目录启动 {Launcher} 后更新。");
+            throw new InvalidOperationException(UiText.Format("请从安装目录启动 {0} 后更新。", Launcher));
 
         var update = new DesktopUpdateInstaller(AppContext.BaseDirectory, Guid.NewGuid());
         try
@@ -44,10 +44,10 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             foreach (var file in WorkerFiles.Append(HostExecutable))
             {
                 if (!File.Exists(Path.Combine(update.Payload, file)))
-                    throw new InvalidDataException($"更新包缺少 {file}。");
+                    throw new InvalidDataException(UiText.Format("更新包缺少 {0}。", file));
             }
             if (ReadVersion(Path.Combine(update.Payload, Launcher)) != release.Version)
-                throw new InvalidDataException("更新包中的程序版本与发行版本不一致。");
+                throw new InvalidDataException(UiText.Get("更新包中的程序版本与发行版本不一致。"));
             File.Delete(zip);
             token.ThrowIfCancellationRequested();
             return update;
@@ -80,7 +80,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             start.ArgumentList.Add(id.ToString("N"));
             start.ArgumentList.Add(Environment.ProcessId.ToString());
             start.ArgumentList.Add(dataRoot);
-            using var worker = Process.Start(start) ?? throw new InvalidOperationException("无法启动更新程序。");
+            using var worker = Process.Start(start) ?? throw new InvalidOperationException(UiText.Get("无法启动更新程序。"));
         }
         catch
         {
@@ -110,7 +110,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             var installedVersion = ReadVersion(Path.Combine(_install, Launcher));
             var targetVersion = ReadVersion(Path.Combine(Payload, Launcher));
             if (targetVersion is null || installedVersion is null || targetVersion.CompareTo(installedVersion) <= 0)
-                throw new InvalidDataException("当前安装已变更，此更新包无法应用。");
+                throw new InvalidDataException(UiText.Get("当前安装已变更，此更新包无法应用。"));
 
             EnsureDesktopIsClosed();
             var client = new TaskHostClient(new HostProfile(dataRoot));
@@ -166,10 +166,10 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
             or ArgumentException or InvalidOperationException or Win32Exception or OperationCanceledException or TaskHostException)
         {
-            var detail = error is OperationCanceledException ? "等待程序退出超时。" : error.Message;
+            var detail = error is OperationCanceledException ? UiText.Get("等待程序退出超时。") : error.Message;
             if (rollbackFailed)
-                detail += $"\n部分文件未能恢复。备份位置：{Backup}";
-            MessageBox.Show(detail, "DevWorkbench 更新失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                detail += UiText.Format("\n部分文件未能恢复。备份位置：{0}", Backup);
+            MessageBox.Show(detail, UiText.Get("DevWorkbench 更新失败"), MessageBoxButton.OK, MessageBoxImage.Error);
             if (desktopExited && !rollbackFailed)
             {
                 try
@@ -178,7 +178,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
                 }
                 catch (Exception restartError) when (restartError is Win32Exception or InvalidOperationException or IOException)
                 {
-                    MessageBox.Show(restartError.Message, "DevWorkbench 无法重启", MessageBoxButton.OK, MessageBoxImage.Error);
+                    MessageBox.Show(restartError.Message, UiText.Get("DevWorkbench 无法重启"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             }
             return 1;
@@ -211,7 +211,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
         {
             if (running.Any(process => !process.HasExited
                 && string.Equals(process.MainModule?.FileName, launcherPath, StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidOperationException("此安装目录中还有 DevWorkbench 窗口在运行。关闭后即可重试更新。");
+                throw new InvalidOperationException(UiText.Get("此安装目录中还有 DevWorkbench 窗口在运行。关闭后即可重试更新。"));
         }
         finally
         {
@@ -226,7 +226,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             path = Path.GetDirectoryName(path)!)
         {
             if (Path.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException($"更新路径包含符号链接或目录联接：{path}");
+                throw new IOException(UiText.Format("更新路径包含符号链接或目录联接：{0}", path));
         }
     }
 
@@ -239,7 +239,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
         start.ArgumentList.Add("--data-root");
         start.ArgumentList.Add(dataRoot);
         start.Environment[WorkerVariable] = $"{id:N}:{Environment.ProcessId}";
-        using var desktop = Process.Start(start) ?? throw new InvalidOperationException("无法重新打开 DevWorkbench。");
+        using var desktop = Process.Start(start) ?? throw new InvalidOperationException(UiText.Get("无法重新打开 DevWorkbench。"));
     }
 
     internal static void CleanWorkerAfterRestart()

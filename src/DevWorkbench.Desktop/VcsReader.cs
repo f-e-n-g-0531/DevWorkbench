@@ -15,7 +15,7 @@ internal sealed record VcsRepository(string Path, RepositoryKind Kind)
 
 internal enum ChangeArea { Working, Staged, Untracked, Conflict, History }
 
-internal sealed record VcsChange(string Path, string Status, ChangeArea Area, string? OldPath = null)
+internal sealed record VcsChange(string Path, string Status, ChangeArea Area, string? OldPath = null, bool IsSubmodule = false)
 {
     public string DisplayName
     {
@@ -29,11 +29,11 @@ internal sealed record VcsChange(string Path, string Status, ChangeArea Area, st
     public string Label => OldPath is null ? Path : $"{OldPath} → {Path}";
     public string Group => Area switch
     {
-        ChangeArea.Staged => "已暂存",
-        ChangeArea.Untracked => "未跟踪",
-        ChangeArea.Conflict => "冲突",
-        ChangeArea.History => "变更文件",
-        _ => "工作区变更"
+        ChangeArea.Staged => UiText.Get("已暂存"),
+        ChangeArea.Untracked => UiText.Get("未跟踪"),
+        ChangeArea.Conflict => UiText.Get("冲突"),
+        ChangeArea.History => UiText.Get("变更文件"),
+        _ => UiText.Get("工作区变更")
     };
 }
 
@@ -61,20 +61,31 @@ internal static partial class VcsReader
     private static readonly Encoding StrictNativeEncoding = CodePagesEncodingProvider.Instance.GetEncoding(NativeEncoding.CodePage,
         EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback) ?? StrictUtf8;
 
-    internal static VcsRepository[] Discover(string root, CancellationToken token)
+    internal static VcsRepository[] Discover(string root, int maxDepth, CancellationToken token)
     {
-        var folders = Directory.EnumerateDirectories(root, "*",
-            new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint })
-            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).Prepend(root);
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        var folders = new Queue<(string Path, int Depth)>();
+        folders.Enqueue((root, 0));
         var repositories = new List<VcsRepository>();
-        foreach (var folder in folders)
+        while (folders.TryDequeue(out var entry))
         {
             token.ThrowIfCancellationRequested();
+            var (folder, depth) = entry;
             var git = Path.Combine(folder, ".git");
             if (Directory.Exists(git) || File.Exists(git))
                 repositories.Add(new(folder, RepositoryKind.Git));
             if (Directory.Exists(Path.Combine(folder, ".svn")))
                 repositories.Add(new(folder, RepositoryKind.Svn));
+            if (depth >= maxDepth)
+                continue;
+
+            foreach (var child in Directory.EnumerateDirectories(folder, "*", options).Order(StringComparer.OrdinalIgnoreCase))
+            {
+                token.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(child);
+                if (!name.Equals(".git", StringComparison.OrdinalIgnoreCase) && !name.Equals(".svn", StringComparison.OrdinalIgnoreCase))
+                    folders.Enqueue((child, depth + 1));
+            }
         }
         return repositories.ToArray();
     }
@@ -85,7 +96,7 @@ internal static partial class VcsReader
         {
             var status = await CheckedAsync(repository, token, "status", "--xml", "--ignore-externals", "--", ".");
             return new(XDocument.Parse(status).Descendants("entry").Select(ReadSvnStatus).OfType<VcsChange>().ToArray(),
-                "SVN 工作副本");
+                UiText.Get("SVN 工作副本"));
         }
 
         var output = await CheckedAsync(repository, token, "status", "--porcelain=v2", "-z", "--branch",
@@ -121,12 +132,13 @@ internal static partial class VcsReader
             var length = entry[0] switch { '1' => 9, '2' => 10, 'u' => 11, _ => 0 };
             var fields = length == 0 ? [] : entry.Split(' ', length);
             if (fields.Length != length || length == 0 || fields[1].Length != 2)
-                throw new InvalidDataException("Git 返回了无法识别的文件状态。");
+                throw new InvalidDataException(UiText.Get("Git 返回了无法识别的文件状态。"));
 
             var path = fields[^1];
+            var isSubmodule = fields[2].StartsWith('S') || fields[3] == "160000";
             if (entry[0] == 'u')
             {
-                changes.Add(new(path, "U", ChangeArea.Conflict));
+                changes.Add(new(path, "U", ChangeArea.Conflict, IsSubmodule: isSubmodule));
                 continue;
             }
 
@@ -135,18 +147,18 @@ internal static partial class VcsReader
             if (marker[0] != '.')
             {
                 var oldPath = RenameSource(marker[0], previousPath);
-                changes.Add(new(path, marker[..1], ChangeArea.Staged, oldPath));
+                changes.Add(new(path, marker[..1], ChangeArea.Staged, oldPath, isSubmodule));
                 index.Append(marker[0]).Append('\0').Append(fields[4]).Append('\0').Append(fields[7])
                     .Append('\0').Append(path).Append('\0').Append(oldPath).Append('\0');
             }
             if (marker[1] != '.' || fields[2] is { Length: 4 } submodule && submodule[0] == 'S' && submodule[2..] != "..")
                 changes.Add(new(path, marker[1] == '.' ? "M" : marker[1..], ChangeArea.Working,
-                    RenameSource(marker[1], previousPath)));
+                    RenameSource(marker[1], previousPath), isSubmodule));
         }
 
-        var context = branch == "(detached)" ? $"分离的 HEAD · {head[..Math.Min(10, head.Length)]}" : branch;
+        var context = branch == "(detached)" ? UiText.Format("分离的 HEAD · {0}", head[..Math.Min(10, head.Length)]) : branch;
         if (head == "(initial)")
-            context += "（尚无提交）";
+            context += UiText.Get("（尚无提交）");
         if (upstream.Length > 0)
             context += $" → {upstream}" + (counts is "" or "+0 -0" ? "" : $" [{counts}]");
         return new(changes.OrderBy(file => file.Area).ThenBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray(),
@@ -245,7 +257,7 @@ internal static partial class VcsReader
         var output = await CheckedAsync(repository, token, "for-each-ref",
             "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(HEAD)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(worktreepath)",
             "refs/heads", "refs/remotes", "refs/tags").ConfigureAwait(false);
-        var references = new List<VcsReference> { new("", "全部提交", "") };
+        var references = new List<VcsReference> { new("", UiText.Get("全部提交"), "") };
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var fields = line.TrimEnd('\r').Split('\0');
@@ -267,7 +279,7 @@ internal static partial class VcsReader
         {
             var head = await RunAsync(repository, token, "rev-parse", "--verify", "--quiet", "HEAD").ConfigureAwait(false);
             if (head.ExitCode == 0)
-                references.Insert(1, new("HEAD", "分离的 HEAD", "", head.Output.Trim(), Current: true));
+                references.Insert(1, new("HEAD", UiText.Get("分离的 HEAD"), "", head.Output.Trim(), Current: true));
         }
         return references.ToArray();
     }
@@ -275,15 +287,15 @@ internal static partial class VcsReader
     internal static async Task<CommitOverviewData> CommitDetailsAsync(VcsRepository repository, VcsCommit commit, CancellationToken token)
     {
         if (repository.Kind == RepositoryKind.Svn)
-            return new(commit.Author, $"{commit.Date:yyyy-MM-dd HH:mm:ss zzz}", "", "", $"修订   {commit.Abbreviation}", commit.Message ?? "");
+            return new(commit.Author, $"{commit.Date:yyyy-MM-dd HH:mm:ss zzz}", "", "", UiText.Format("修订   {0}", commit.Abbreviation), commit.Message ?? "");
         var output = await CheckedAsync(repository, token, "show", "-s", "--no-show-signature", "--no-notes",
             "--no-decorate", "--format=%H%x00%aN <%aE>%x00%aI%x00%cN <%cE>%x00%cI%x00%B", commit.Id, "--");
         var fields = output.Split('\0', 6);
         if (fields.Length != 6)
-            throw new InvalidDataException("Git 返回了无法识别的提交信息。");
-        var parents = commit.Parents is { Length: > 0 } ids ? string.Join("\n       ", ids) : "（根提交）";
-        var refs = string.IsNullOrEmpty(commit.References) ? "" : $"\n引用   {commit.References}";
-        return new(fields[1], fields[2], fields[3], fields[4], $"SHA    {fields[0]}\n父提交 {parents}{refs}", fields[5].TrimEnd());
+            throw new InvalidDataException(UiText.Get("Git 返回了无法识别的提交信息。"));
+        var parents = commit.Parents is { Length: > 0 } ids ? string.Join("\n       ", ids) : UiText.Get("（根提交）");
+        var refs = string.IsNullOrEmpty(commit.References) ? "" : UiText.Format("\n引用   {0}", commit.References);
+        return new(fields[1], fields[2], fields[3], fields[4], UiText.Format("SHA    {0}\n父提交 {1}{2}", fields[0], parents, refs), fields[5].TrimEnd());
     }
 
     internal static async Task<VcsReference[]> BrowseReferencesAsync(VcsRepository repository, CancellationToken token)
@@ -297,7 +309,7 @@ internal static partial class VcsReader
     }
 
     private static string Subject(string? message) =>
-        message?.Split('\n', 2)[0].Trim() is { Length: > 0 } subject ? subject : "（无说明）";
+        message?.Split('\n', 2)[0].Trim() is { Length: > 0 } subject ? subject : UiText.Get("（无说明）");
 
     private static DateTimeOffset? Date(string? value) =>
         DateTimeOffset.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var date)
@@ -375,7 +387,7 @@ internal static partial class VcsReader
         var peg = (file.Status == "D" ? revision - 1 : revision).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var info = await CheckedAsync(repository, token, "info", "--xml", "-r", peg, "--", ".");
         var url = XDocument.Parse(info).Descendants("url").FirstOrDefault()?.Value
-            ?? throw new InvalidDataException("无法确定 SVN 工作副本对应的仓库地址。");
+            ?? throw new InvalidDataException(UiText.Get("无法确定 SVN 工作副本对应的仓库地址。"));
         var target = SvnChild(url, file.Path);
         return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--extensions=-p", "--depth", "empty",
             "-c", commit.Id, "--", $"{target}@{peg}");
@@ -388,25 +400,25 @@ internal static partial class VcsReader
         var relative = Path.GetRelativePath(root, path);
         if (relative == "." || relative == ".." || Path.IsPathRooted(relative)
             || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            return new("路径不在当前工作目录内。", IsRaw: false);
+            return new(UiText.Get("路径不在当前工作目录内。"), IsRaw: false);
         for (var candidate = path; !candidate.Equals(root, StringComparison.OrdinalIgnoreCase);
              candidate = Path.GetDirectoryName(candidate)!)
         {
             if (File.GetAttributes(candidate).HasFlag(FileAttributes.ReparsePoint))
-                return new("此路径包含链接，无法预览正文。", IsRaw: false);
+                return new(UiText.Get("此路径包含链接，无法预览正文。"), IsRaw: false);
         }
         if (Directory.Exists(path))
-            return new("这是一个未跟踪目录。", IsRaw: false);
+            return new(UiText.Get("这是一个未跟踪目录。"), IsRaw: false);
 
         const int limit = 256 * 1024;
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             bufferSize: 4096, useAsync: true);
         if (file.Length > limit)
-            return new("文件超过 256 KiB 预览上限。", IsRaw: false);
+            return new(UiText.Get("文件超过 256 KiB 预览上限。"), IsRaw: false);
         var bytes = new byte[limit + 1];
         var size = await file.ReadAtLeastAsync(bytes, bytes.Length, false, token);
         if (size > limit)
-            return new("文件超过 256 KiB 预览上限。", IsRaw: false);
+            return new(UiText.Get("文件超过 256 KiB 预览上限。"), IsRaw: false);
         var content = Encoding.Latin1.GetString(bytes, 0, size);
         if (content.StartsWith("ÿþ", StringComparison.Ordinal) || content.StartsWith("þÿ", StringComparison.Ordinal)
             || content.StartsWith("\0\0þÿ", StringComparison.Ordinal))
@@ -415,11 +427,11 @@ internal static partial class VcsReader
             using var reader = new StreamReader(buffer, StrictUtf8, detectEncodingFromByteOrderMarks: true);
             content = await reader.ReadToEndAsync(token);
             if (content.Contains('\0'))
-                return new("二进制文件。", IsRaw: false);
+                return new(UiText.Get("二进制文件。"), IsRaw: false);
             content = Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(content));
         }
         else if (content.Contains('\0'))
-            return new("二进制文件。", IsRaw: false);
+            return new(UiText.Get("二进制文件。"), IsRaw: false);
 
         var result = new StringBuilder(Encoding.Latin1.GetString(Encoding.UTF8.GetBytes($"--- /dev/null\n+++ {name}\n")));
         using var lines = new StringReader(content);
@@ -446,7 +458,8 @@ internal static partial class VcsReader
     {
         var result = await RunAsync(repository, token, arguments, null, patchBytes: true);
         if (result.ExitCode != 0)
-            throw new IOException($"{(repository.Kind == RepositoryKind.Git ? "Git" : "SVN")} 返回错误（{result.ExitCode}）。{result.Error.Trim()}");
+            throw new IOException(UiText.Format("{0} 返回错误（{1}）。{2}",
+                repository.Kind == RepositoryKind.Git ? "Git" : "SVN", result.ExitCode, result.Error.Trim()));
         return new(result.Output);
     }
 
@@ -458,7 +471,8 @@ internal static partial class VcsReader
     {
         var result = await RunAsync(repository, token, arguments, environment);
         if (result.ExitCode != 0)
-            throw new IOException($"{(repository.Kind == RepositoryKind.Git ? "Git" : "SVN")} 返回错误（{result.ExitCode}）。{result.Error.Trim()}");
+            throw new IOException(UiText.Format("{0} 返回错误（{1}）。{2}",
+                repository.Kind == RepositoryKind.Git ? "Git" : "SVN", result.ExitCode, result.Error.Trim()));
         return result.Output;
     }
 
@@ -524,7 +538,7 @@ internal static partial class VcsReader
         }
         catch (Win32Exception error) when (error.NativeErrorCode == 2)
         {
-            throw new IOException($"找不到 {executable}。请安装对应的命令行工具并将其加入 PATH。", error);
+            throw new IOException(UiText.Format("找不到 {0}。请安装对应的命令行工具并将其加入 PATH。", executable), error);
         }
         using var cancellation = token.Register(Stop);
         var output = ReadOutputAsync(process.StandardOutput, (binary ? 12 : 2) * 1024 * 1024);
@@ -571,7 +585,7 @@ internal static partial class VcsReader
                 if (result.Length + read > limit)
                 {
                     Stop();
-                    throw new IOException("命令输出超过预览上限。");
+                    throw new IOException(UiText.Get("命令输出超过预览上限。"));
                 }
                 result.Append(buffer, 0, read);
             }

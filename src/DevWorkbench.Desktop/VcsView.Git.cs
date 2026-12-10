@@ -29,7 +29,7 @@ public partial class VcsView
     }
 
     private async Task RunGitActionAsync(GitAction action, string title, VcsReference? target = null,
-        VcsRepository? targetRepository = null)
+        VcsRepository? targetRepository = null, string? submodulePath = null)
     {
         if (_closed || _writing || _openingGitAction || _comparingVersions
             || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Git } repository
@@ -47,20 +47,26 @@ public partial class VcsView
                 ? await VcsReader.GitSubmodulesAsync(repository, timeout.Token) : [];
             if (!IsCurrent())
                 return;
+            if (submodulePath is not null)
+            {
+                submodules = submodules.Where(module => module.Value == submodulePath).ToArray();
+                if (submodules.Length == 0)
+                    throw new InvalidDataException(UiText.Get("所选子模块已不存在。"));
+            }
             GitLocalBranch? localBranch = null;
             GitRemoteBranch? remoteBranch = null;
             if (target is not null)
             {
                 var selected = state.References.FirstOrDefault(reference => reference.Name == target.Name && reference.Target == target.Target);
                 if (selected is null)
-                    throw new InvalidDataException("所选分支已变化，请刷新后重试。");
+                    throw new InvalidDataException(UiText.Get("所选分支已变化，请刷新后重试。"));
                 target = selected;
                 var isRemote = selected.Group == "远端分支";
                 if (!isRemote)
                     localBranch = state.LocalBranches.FirstOrDefault(branch => branch.Name == selected.Label)
-                        ?? throw new InvalidDataException("所选本地分支已不存在。");
+                        ?? throw new InvalidDataException(UiText.Get("所选本地分支已不存在。"));
                 if (action == GitAction.Pull && !isRemote && !selected.Current)
-                    throw new InvalidDataException("请先检出该分支再拉取。");
+                    throw new InvalidDataException(UiText.Get("请先检出该分支再拉取。"));
                 if (isRemote && action is (GitAction.Pull or GitAction.Push or GitAction.CreatePullRequest
                         or GitAction.DeleteRemoteBranch or GitAction.TrackBranch))
                 {
@@ -77,7 +83,7 @@ public partial class VcsView
                     {
                         using var browser = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.AbsoluteUri)
                             { UseShellExecute = true });
-                        RecordOperation(repository, title, $"已打开 {selected.Label} 的 Pull Request 页面。");
+                        RecordOperation(repository, title, UiText.Format("已打开 {0} 的 Pull Request 页面。", selected.Label));
                     }
                     return;
                 }
@@ -86,14 +92,14 @@ public partial class VcsView
                     var detached = isRemote || selected.Current || selected.WorktreePath.Length > 0;
                     var picker = new Microsoft.Win32.OpenFolderDialog
                     {
-                        Title = detached ? $"选择工作树目录（{selected.Label} · 分离 HEAD）" : $"选择工作树目录（{selected.Label}）"
+                        Title = detached ? UiText.Format("选择工作树目录（{0} · 分离 HEAD）", selected.Label) : UiText.Format("选择工作树目录（{0}）", selected.Label)
                     };
                     if (picker.ShowDialog(Window.GetWindow(this)) == true && IsCurrent())
                         await RunWriteAsync(repository, title, async token =>
                         {
                             await VcsReader.GitActionAsync(repository, action, state, new(selected.Name, selected.Label, selected.Target),
                                 picker.FolderName, selected.Target, detached, token);
-                            return $"已创建工作树 · {picker.FolderName}";
+                            return UiText.Format("已创建工作树 · {0}", picker.FolderName);
                         });
                     return;
                 }
@@ -112,12 +118,12 @@ public partial class VcsView
                 await RunWriteAsync(repository, title, async token =>
                 {
                     await VcsReader.GitRemoteActionAsync(repository, state, new GitDeleteRemoteBranchRequest(target, remoteBranch), token);
-                    return $"已删除远端分支 · {remoteBranch.Label}";
+                    return UiText.Format("已删除远端分支 · {0}", remoteBranch.Label);
                 });
                 return;
             }
             var choice = target is not null ? new GitChoice(target.Name, target.Label, target.Target)
-                : action == GitAction.AddRemote ? new GitChoice(dialog.Extra, dialog.Extra) : dialog.Choice;
+                : action is GitAction.AddRemote or GitAction.AddSubmodule ? new GitChoice(dialog.Extra, dialog.Extra) : dialog.Choice;
             var input = action == GitAction.SetBranchUpstream ? dialog.Choice?.Value ?? "" : dialog.Input;
             var checkedOutBranch = action switch
             {
@@ -129,12 +135,12 @@ public partial class VcsView
             await RunWriteAsync(repository, title, async token =>
             {
                 var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, dialog.Option, token);
-                return action == GitAction.VerifySignature && result.Length > 0 ? result : $"{title}已完成。";
+                return action == GitAction.VerifySignature && result.Length > 0 ? result : UiText.Format("{0}已完成。", title);
             }, checkedOutBranch: checkedOutBranch);
         }
         catch (OperationCanceledException)
         {
-            RecordOperation(repository, title, "读取 Git 仓库状态超时。", VcsOperationResult.TimedOut);
+            RecordOperation(repository, title, UiText.Get("读取 Git 仓库状态超时。"), VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
@@ -153,11 +159,11 @@ public partial class VcsView
         GitRepositoryState state, GitLocalBranch? branch, GitRemoteBranch? remoteBranch)
     {
         if (action != GitAction.SaveStash && state.Remotes.Length == 0)
-            throw new InvalidDataException("当前仓库没有配置远端。");
+            throw new InvalidDataException(UiText.Get("当前仓库没有配置远端。"));
         if (action == GitAction.Pull && state.Branch.Length == 0)
-            throw new InvalidDataException("请先切换到要接收远端变更的本地分支。");
+            throw new InvalidDataException(UiText.Get("请先切换到要接收远端变更的本地分支。"));
         if (action == GitAction.Push && state.LocalBranches.Length == 0)
-            throw new InvalidDataException("推送需要至少一个有提交的本地分支。");
+            throw new InvalidDataException(UiText.Get("推送需要至少一个有提交的本地分支。"));
 
         var dialog = new GitOperationDialog(action, state, branch, remoteBranch) { Owner = Window.GetWindow(this) };
         var workspace = _workspace?.Id;
@@ -171,14 +177,14 @@ public partial class VcsView
                 await VcsReader.GitRemoteActionAsync(repository, state, request, token);
             else
                 await VcsReader.GitActionAsync(repository, action, state, null, dialog.Message, null, dialog.IncludeNewFiles, token);
-            return $"{title}已完成。";
+            return UiText.Format("{0}已完成。", title);
         });
     }
 
     private static GitActionDialog CreateGitDialog(GitAction action, string title, VcsRepository repository,
         GitRepositoryState state, VcsCommit? commit, GitChoice[] submodules, VcsReference? target, GitRemoteBranch? remoteBranch)
     {
-        var branchLabel = target?.Label ?? (state.Branch.Length > 0 ? state.Branch : "分离的 HEAD");
+        var branchLabel = target?.Label ?? (state.Branch.Length > 0 ? state.Branch : UiText.Get("分离的 HEAD"));
         var context = $"{repository.Label} · {branchLabel}";
         GitChoice[]? choices = null;
         string? preferred = null;
@@ -187,7 +193,7 @@ public partial class VcsView
         string? option = null;
         string? initialInput = null;
         var required = false;
-        var parentNumber = commit?.Parents is { Length: > 1 } ? "主线父提交序号" : null;
+        var parentNumber = commit?.Parents is { Length: > 1 } ? UiText.Get("主线父提交序号") : null;
 
         switch (action)
         {
@@ -198,17 +204,17 @@ public partial class VcsView
                     choices = References("refs/heads/");
                 if (action == GitAction.RenameBranch)
                 {
-                    input = "新分支名";
+                    input = UiText.Get("新分支名");
                     required = true;
                 }
                 break;
             case GitAction.FastForwardBranch:
                 if (target is { Group: "远端分支" })
-                    context += $"\n将 {state.Branch} 快进到 {target.Label}";
+                    context += UiText.Format("\n将 {0} 快进到 {1}", state.Branch, target.Label);
                 else if (target is { Current: true, Upstream.Length: > 0 })
-                    context += $"\n快进至 {target.Upstream}";
+                    context += UiText.Format("\n快进至 {0}", target.Upstream);
                 else
-                    throw new InvalidDataException("快进合并需要检出已有上游的本地分支。");
+                    throw new InvalidDataException(UiText.Get("快进合并需要检出已有上游的本地分支。"));
                 break;
             case GitAction.SetBranchUpstream:
                 choices = References("refs/remotes/");
@@ -218,14 +224,14 @@ public partial class VcsView
                 if (target is null)
                     choices = References("refs/remotes/");
                 initialInput = remoteBranch?.Name;
-                input = "本地分支名";
+                input = UiText.Get("本地分支名");
                 required = true;
                 break;
             case GitAction.TrackRemoteUpstream:
-                context += $"\n将 {target?.Label} 设为 {state.Branch} 的上游";
+                context += UiText.Format("\n将 {0} 设为 {1} 的上游", target?.Label, state.Branch);
                 break;
             case GitAction.DeleteRemoteBranch:
-                context += $"\n将在远端仓库删除 {remoteBranch?.Label}。";
+                context += UiText.Format("\n将在远端仓库删除 {0}。", remoteBranch?.Label);
                 break;
             case GitAction.RenameRemote:
             case GitAction.RemoveRemote:
@@ -233,13 +239,13 @@ public partial class VcsView
                 preferred = state.UpstreamRemote.Length > 0 ? state.UpstreamRemote : "origin";
                 if (action == GitAction.RenameRemote)
                 {
-                    input = "新远端名称";
+                    input = UiText.Get("新远端名称");
                     required = true;
                 }
                 break;
             case GitAction.AddRemote:
-                input = "远端名称";
-                extra = "远端地址";
+                input = UiText.Get("远端名称");
+                extra = UiText.Get("远端地址");
                 required = true;
                 break;
             case GitAction.ApplyStash:
@@ -247,32 +253,32 @@ public partial class VcsView
             case GitAction.DropStash:
                 choices = state.Stashes;
                 if (action is GitAction.ApplyStash or GitAction.PopStash)
-                    option = "恢复原暂存区状态";
+                    option = UiText.Get("恢复原暂存区状态");
                 break;
             case GitAction.NewBranch:
             case GitAction.NewTag:
                 if (!state.HasCommit && commit is null && target?.Target is null)
-                    throw new InvalidDataException("请先创建一个提交。");
-                context += $"\n起点：{commit?.Abbreviation ?? (target?.Target ?? state.Head)[..10]}";
+                    throw new InvalidDataException(UiText.Get("请先创建一个提交。"));
+                context += UiText.Format("\n起点：{0}", commit?.Abbreviation ?? (target?.Target ?? state.Head)[..10]);
                 required = true;
-                input = action == GitAction.NewTag ? "标签名称" : "分支名称";
+                input = action == GitAction.NewTag ? UiText.Get("标签名称") : UiText.Get("分支名称");
                 if (action == GitAction.NewBranch)
-                    option = "创建后切换到该分支";
+                    option = UiText.Get("创建后切换到该分支");
                 break;
             case GitAction.DeleteTag:
                 choices = References("refs/tags/");
                 break;
             case GitAction.RecoverBranch:
                 choices = state.Reflog;
-                input = "恢复到新分支";
+                input = UiText.Get("恢复到新分支");
                 required = true;
-                option = "创建后切换到该分支";
+                option = UiText.Get("创建后切换到该分支");
                 break;
             case GitAction.Merge:
             case GitAction.Rebase:
                 if (target is not null)
                 {
-                    context += $"\n当前分支：{state.Branch}";
+                    context += UiText.Format("\n当前分支：{0}", state.Branch);
                     break;
                 }
                 choices = state.References.Where(reference => !reference.Current && reference.Target is not null
@@ -285,7 +291,7 @@ public partial class VcsView
             case GitAction.Revert:
             case GitAction.VerifySignature:
                 if (commit is null)
-                    throw new InvalidDataException("请在历史中选中提交。");
+                    throw new InvalidDataException(UiText.Get("请在历史中选中提交。"));
                 context += $"\n{commit.Abbreviation}  {commit.Subject}";
                 if (action is GitAction.CherryPick or GitAction.Revert)
                 {
@@ -296,18 +302,26 @@ public partial class VcsView
             case GitAction.Continue:
             case GitAction.Abort:
                 if (state.Operation is null)
-                    throw new InvalidDataException("当前没有进行中的合并、变基或拣选操作。");
-                context += $"\n当前操作：{state.Operation}";
+                    throw new InvalidDataException(UiText.Get("当前没有进行中的合并、变基或拣选操作。"));
+                context += UiText.Format("\n当前操作：{0}", state.Operation);
                 break;
             case GitAction.UpdateSubmodule:
             case GitAction.SyncSubmodule:
                 choices = submodules;
                 if (action == GitAction.UpdateSubmodule)
-                    option = "递归更新嵌套子模块";
+                    option = UiText.Get("递归更新嵌套子模块");
+                break;
+            case GitAction.UpdateAllSubmodules:
+                option = UiText.Get("递归更新嵌套子模块");
+                break;
+            case GitAction.AddSubmodule:
+                input = UiText.Get("子模块相对路径");
+                extra = UiText.Get("仓库地址");
+                required = true;
                 break;
             case GitAction.LfsTrack:
             case GitAction.LfsUntrack:
-                input = "文件模式";
+                input = UiText.Get("文件模式");
                 required = true;
                 break;
             case GitAction.GitFlowFeatureStart:
@@ -316,13 +330,13 @@ public partial class VcsView
             case GitAction.GitFlowReleaseFinish:
             case GitAction.GitFlowHotfixStart:
             case GitAction.GitFlowHotfixFinish:
-                input = "分支名称";
+                input = UiText.Get("分支名称");
                 required = true;
                 break;
         }
 
         if (choices is { Length: 0 })
-            throw new InvalidDataException("当前仓库没有可用于此操作的目标。");
+            throw new InvalidDataException(UiText.Get("当前仓库没有可用于此操作的目标。"));
         return new GitActionDialog(title.TrimEnd('…'), context, choices, preferred, input, extra, option, required, initialInput);
 
         GitChoice[] References(string prefix) => state.References

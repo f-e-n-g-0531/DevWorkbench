@@ -9,7 +9,7 @@ internal enum GitAction
     Fetch, Pull, Push, AddRemote, RenameRemote, RemoveRemote,
     SaveStash, ApplyStash, PopStash, DropStash,
     CheckoutCommit, NewTag, DeleteTag, RecoverBranch, Merge, Rebase, CherryPick, Revert, Continue, Abort,
-    UpdateSubmodule, SyncSubmodule, LfsPull, LfsTrack, LfsUntrack, VerifySignature,
+    AddSubmodule, UpdateSubmodule, UpdateAllSubmodules, SyncSubmodule, LfsPull, LfsTrack, LfsUntrack, VerifySignature,
     GitFlowInit, GitFlowFeatureStart, GitFlowFeatureFinish, GitFlowReleaseStart, GitFlowReleaseFinish,
     GitFlowHotfixStart, GitFlowHotfixFinish,
     CheckoutWorktree, FastForwardBranch, SetBranchUpstream, UnsetBranchUpstream, CreatePullRequest,
@@ -95,10 +95,10 @@ internal static partial class VcsReader
             GitPullRequest pull => pull.Source.Remote,
             GitPushRequest push => push.Target.Remote,
             GitDeleteRemoteBranchRequest delete => delete.Target.Remote,
-            _ => throw new InvalidDataException("当前仓库状态不支持此操作。")
+            _ => throw new InvalidDataException(UiText.Get("当前仓库状态不支持此操作。"))
         };
         if (remote is not null && !current.Remotes.Contains(remote, StringComparer.Ordinal))
-            throw new InvalidDataException("所选远端已不存在。");
+            throw new InvalidDataException(UiText.Get("所选远端已不存在。"));
 
         string[] arguments;
         switch (request)
@@ -112,14 +112,14 @@ internal static partial class VcsReader
             case GitPullRequest pull:
                 if (expected.Branch.Length == 0 || expected.Branch != current.Branch || expected.Head != current.Head
                     || current.Operation is not null)
-                    throw new InvalidDataException("当前分支或操作状态已变化，请重新发起拉取。");
+                    throw new InvalidDataException(UiText.Get("当前分支或操作状态已变化，请重新发起拉取。"));
                 string[] strategy = pull.Rebase ? ["--rebase"] : ["--no-rebase", "--ff", "--no-edit"];
                 arguments = ["pull", .. strategy, pull.Autostash ? "--autostash" : "--no-autostash",
                     "--", pull.Source.Remote, pull.Source.Ref];
                 break;
             case GitPushRequest push:
                 if (!current.LocalBranches.Contains(push.Source))
-                    throw new InvalidDataException("所选本地分支或其上游已变化，请重新发起推送。");
+                    throw new InvalidDataException(UiText.Get("所选本地分支或其上游已变化，请重新发起推送。"));
                 var target = push.Target;
                 arguments = ["-c", $"remote.{target.Remote}.mirror=false", "push", "--no-follow-tags", "--recurse-submodules=no",
                     .. push.Tags ? new[] { "--tags" } : [],
@@ -131,12 +131,12 @@ internal static partial class VcsReader
                 var deleteTarget = delete.Target;
                 if (!current.References.Any(reference => reference.Name == delete.Reference.Name && reference.Target == deleteTarget.Head)
                     || await ResolveRemoteBranchAsync(repository, current, delete.Reference, token) != deleteTarget)
-                    throw new InvalidDataException("所选远端分支已变化，请重新发起删除。");
+                    throw new InvalidDataException(UiText.Get("所选远端分支已变化，请重新发起删除。"));
                 arguments = ["-c", $"remote.{deleteTarget.Remote}.mirror=false", "push", "--no-follow-tags", "--recurse-submodules=no",
                     $"--force-with-lease={deleteTarget.Ref}:{deleteTarget.Head}", "--", deleteTarget.Remote, $":{deleteTarget.Ref}"];
                 break;
             default:
-                throw new InvalidDataException("当前仓库状态不支持此操作。");
+                throw new InvalidDataException(UiText.Get("当前仓库状态不支持此操作。"));
         }
         await CheckedAsync(repository, token, arguments);
     }
@@ -145,10 +145,10 @@ internal static partial class VcsReader
         GitChoice? choice, string input, string? commit, bool option, CancellationToken token)
     {
         if (repository.Kind != RepositoryKind.Git)
-            throw new InvalidDataException("当前操作需要 Git 仓库。");
+            throw new InvalidDataException(UiText.Get("当前操作需要 Git 仓库。"));
         var current = await GitRepositoryAsync(repository, token);
         if (expected.Branch != current.Branch || expected.Head != current.Head || expected.Operation != current.Operation)
-            throw new InvalidDataException("当前分支或操作状态已变化，请重新发起操作。");
+            throw new InvalidDataException(UiText.Get("当前分支或操作状态已变化，请重新发起操作。"));
 
         var selected = choice?.Value ?? "";
         var startPoint = commit ?? current.Head;
@@ -158,25 +158,27 @@ internal static partial class VcsReader
                 || current.Stashes.Any(item => item.Value == selected && item.ObjectId == id)
                 || action == GitAction.RecoverBranch && current.Reflog.Any(item => item.Value == selected && item.ObjectId == id);
             if (!live)
-                throw new InvalidDataException("所选分支、标签或贮藏已变化，请重新选择。");
+                throw new InvalidDataException(UiText.Get("所选分支、标签或贮藏已变化，请重新选择。"));
         }
         if (action is GitAction.RenameRemote or GitAction.RemoveRemote
             && !current.Remotes.Contains(selected, StringComparer.Ordinal))
-            throw new InvalidDataException("所选远端已不存在。");
+            throw new InvalidDataException(UiText.Get("所选远端已不存在。"));
         if (action is GitAction.UpdateSubmodule or GitAction.SyncSubmodule
             && !(await GitSubmodulesAsync(repository, token)).Any(module => module.Value == selected))
-            throw new InvalidDataException("所选子模块已不存在。");
+            throw new InvalidDataException(UiText.Get("所选子模块已不存在。"));
+        if (action == GitAction.AddSubmodule && (selected.Length == 0 || SubmoduleDirectory(repository.Path, input) is null))
+            throw new InvalidDataException(UiText.Get("请输入仓库地址和有效的子模块相对路径。"));
         if (action is >= GitAction.GitFlowInit and <= GitAction.GitFlowHotfixFinish)
         {
             var probe = await RunAsync(repository, token, "flow", "version");
             if (probe.ExitCode != 0)
-                throw new IOException("找不到 Git Flow 扩展。Git Flow 操作需要 PATH 中的 git-flow 命令。");
+                throw new IOException(UiText.Get("找不到 Git Flow 扩展。Git Flow 操作需要 PATH 中的 git-flow 命令。"));
             if (action != GitAction.GitFlowInit && (input.Length == 0 || input.StartsWith('-')))
-                throw new InvalidDataException("请输入 Git Flow 分支名称。");
+                throw new InvalidDataException(UiText.Get("请输入 Git Flow 分支名称。"));
         }
 
         if (action is GitAction.SwitchBranch or GitAction.TrackBranch or GitAction.FastForwardBranch && current.Operation is not null)
-            throw new InvalidDataException("请先完成当前 Git 操作。");
+            throw new InvalidDataException(UiText.Get("请先完成当前 Git 操作。"));
         var branch = current.References.FirstOrDefault(reference => reference.Name == selected);
         string[] arguments = action switch
         {
@@ -219,7 +221,9 @@ internal static partial class VcsReader
             GitAction.Revert => ["revert", "--no-edit", .. Mainline(input), "--", startPoint],
             GitAction.Continue when current.Operation is { } operation => [operation, "--continue"],
             GitAction.Abort when current.Operation is { } operation => [operation, "--abort"],
+            GitAction.AddSubmodule => ["submodule", "add", "--", selected, input.Replace('\\', '/')],
             GitAction.UpdateSubmodule => ["submodule", "update", "--init", .. option ? new[] { "--recursive" } : [], "--", selected],
+            GitAction.UpdateAllSubmodules => ["submodule", "update", "--init", .. option ? new[] { "--recursive" } : [], "--"],
             GitAction.SyncSubmodule => ["submodule", "sync", "--", selected],
             GitAction.LfsPull => ["lfs", "pull"],
             GitAction.LfsTrack => ["lfs", "track", "--", input],
@@ -232,13 +236,15 @@ internal static partial class VcsReader
             GitAction.GitFlowReleaseFinish => ["flow", "release", "finish", "-m", input, input],
             GitAction.GitFlowHotfixStart => ["flow", "hotfix", "start", input],
             GitAction.GitFlowHotfixFinish => ["flow", "hotfix", "finish", "-m", input, input],
-            _ => throw new InvalidDataException("当前仓库状态不支持此操作。")
+            _ => throw new InvalidDataException(UiText.Get("当前仓库状态不支持此操作。"))
         };
+        if (action is GitAction.UpdateSubmodule or GitAction.SyncSubmodule)
+            return await CheckedAsync(repository, token, arguments, new Dictionary<string, string> { ["GIT_LITERAL_PATHSPECS"] = "1" });
         if (action != GitAction.VerifySignature)
             return await CheckedAsync(repository, token, arguments);
         var verification = await RunAsync(repository, token, arguments);
         if (verification.ExitCode != 0)
-            throw new IOException(verification.Error.Trim() is { Length: > 0 } reason ? reason : "提交没有可验证的签名。");
+            throw new IOException(verification.Error.Trim() is { Length: > 0 } reason ? reason : UiText.Get("提交没有可验证的签名。"));
         return verification.Error.Trim();
     }
 
@@ -284,7 +290,7 @@ internal static partial class VcsReader
             }
         }
         if (matches.Count != 1)
-            throw new InvalidDataException("无法从抓取规则唯一确定此远端分支。");
+            throw new InvalidDataException(UiText.Get("无法从抓取规则唯一确定此远端分支。"));
         return matches.Single();
 
         static bool MatchRef(string pattern, string referenceName, out string wildcard)
@@ -309,7 +315,7 @@ internal static partial class VcsReader
         var remote = state.Remotes.Contains(branch.UpstreamRemote, StringComparer.Ordinal) ? branch.UpstreamRemote
             : state.Remotes.FirstOrDefault(name => name == "origin") ?? state.Remotes.FirstOrDefault();
         if (remote is null)
-            throw new InvalidDataException("当前仓库没有配置远端。");
+            throw new InvalidDataException(UiText.Get("当前仓库没有配置远端。"));
         const string branchPrefix = "refs/heads/";
         var branchName = remote == branch.UpstreamRemote && branch.UpstreamRef.StartsWith(branchPrefix, StringComparison.Ordinal)
             ? branch.UpstreamRef[branchPrefix.Length..] : branch.Name;
@@ -328,20 +334,20 @@ internal static partial class VcsReader
                 address = $"ssh://{address[..colon]}/{address[(colon + 1)..].TrimStart('/')}";
         }
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("ssh" or "https" or "http" or "git"))
-            throw new InvalidDataException("此远端没有可用的 Pull Request 页面。");
+            throw new InvalidDataException(UiText.Get("此远端没有可用的 Pull Request 页面。"));
 
         var path = uri.AbsolutePath.TrimEnd('/');
         if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
             path = path[..^4];
         if (path.Split('/', StringSplitOptions.RemoveEmptyEntries).Length < 2)
-            throw new InvalidDataException("无法识别远端仓库路径。");
+            throw new InvalidDataException(UiText.Get("无法识别远端仓库路径。"));
         var source = Uri.EscapeDataString(branchName);
         var route = uri.Host switch
         {
             "github.com" => $"/compare/{source}?expand=1",
             "gitlab.com" => $"/-/merge_requests/new?merge_request%5Bsource_branch%5D={source}",
             "bitbucket.org" => $"/pull-requests/new?source={source}",
-            _ => throw new InvalidDataException("Pull Request 页面支持 GitHub、GitLab.com 和 Bitbucket Cloud。")
+            _ => throw new InvalidDataException(UiText.Get("Pull Request 页面支持 GitHub、GitLab.com 和 Bitbucket Cloud。"))
         };
         return new Uri($"https://{uri.Host}{path}{route}");
     }
