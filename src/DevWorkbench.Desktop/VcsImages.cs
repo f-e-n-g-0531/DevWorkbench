@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using DevWorkbench.Core;
@@ -101,7 +102,22 @@ internal sealed class ImageComparisonWindow : WorkbenchDialog
             panel.Children.Add(overlay);
             tabs.Items.Add(new TabItem { Header = "叠加", Content = panel });
         }
-        Content = tabs;
+        var focus = new Button { Content = "专注对比", HorizontalAlignment = HorizontalAlignment.Right, Margin = new(12, 8, 12, 0) };
+        focus.Click += (_, _) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        StateChanged += (_, _) => focus.Content = WindowState == WindowState.Maximized ? "退出专注" : "专注对比";
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape || WindowState != WindowState.Maximized)
+                return;
+            WindowState = WindowState.Normal;
+            e.Handled = true;
+        };
+
+        var layout = new DockPanel();
+        DockPanel.SetDock(focus, Dock.Top);
+        layout.Children.Add(focus);
+        layout.Children.Add(tabs);
+        Content = layout;
     }
 
     internal static BitmapSource? Decode(byte[]? data)

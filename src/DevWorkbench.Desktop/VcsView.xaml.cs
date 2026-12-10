@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Threading;
 using System.Xml;
 using DevWorkbench.Core;
 
@@ -15,6 +16,7 @@ public partial class VcsView : UserControl
     private DesktopSession? _session;
     private WorkspaceRecord? _workspace;
     private CancellationTokenSource? _request;
+    private DispatcherOperation? _pendingHistorySelection;
     private bool _updating;
     private bool _closed;
     private bool _hasDiff;
@@ -171,12 +173,14 @@ public partial class VcsView : UserControl
 
     private void SetRepositories(VcsRepository[] repositories, VcsRepository? selection = null)
     {
+        if (!Equals(RepositoryTabs.SelectedItem, selection))
+            SetDiffFocus(false);
         _updating = true;
         if (RepositoryTabs.ItemsSource is not VcsRepository[] current || !current.SequenceEqual(repositories))
             RepositoryTabs.ItemsSource = repositories;
         RepositoryTabs.SelectedItem = selection;
         _updating = false;
-        RepositoryBar.Visibility = repositories.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RepositoryBar.Visibility = repositories.Length > 0 && !_diffFocused ? Visibility.Visible : Visibility.Collapsed;
         WorkingView.IsEnabled = HistoryView.IsEnabled = selection is not null;
         Browser.Visibility = selection is null ? Visibility.Collapsed : Visibility.Visible;
         if (selection is null)
@@ -187,6 +191,8 @@ public partial class VcsView : UserControl
     internal bool TryRefreshWhenIdle()
     {
         if (_closed || _writing || _openingGitAction || _comparingVersions || _request is not null)
+            return false;
+        if (ActiveComparison is not null && _previewPatch is not null && !_refreshingPreview)
             return false;
         if (RepositoryTabs.SelectedItem is VcsRepository)
             RefreshSelectedRepository();
@@ -228,25 +234,27 @@ public partial class VcsView : UserControl
 
     private void SelectView(object sender, RoutedEventArgs e)
     {
-        if (CommitList is null)
+        if (_updating || CommitList is null)
             return;
         _rememberedFile = null;
         LoadRepository();
     }
 
-    private async void LoadRepository(string? preferredParent = null, bool refresh = false)
+    private async void LoadRepository(string? preferredParent = null, bool refresh = false, bool revealReference = false)
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
 
-        if (!refresh)
-            ClearLists();
         var history = HistoryView.IsChecked == true;
-        SetHistoryLayout(history, repository.Kind == RepositoryKind.Git);
-        SetWriteLayout(repository, history);
+        if (!refresh)
+        {
+            ClearLists();
+            SetHistoryLayout(history, repository.Kind == RepositoryKind.Git);
+            SetWriteLayout(repository, history);
+        }
         if (history)
         {
-            LoadHistory(repository, preferredParent);
+            LoadHistory(repository, preferredParent, refresh, revealReference);
             return;
         }
 
@@ -286,6 +294,15 @@ public partial class VcsView : UserControl
 
     private void SetHistoryLayout(bool history, bool git)
     {
+        UpdateHistoryPaneVisibility(history);
+        ReferencePanel.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
+        GraphColumn.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
+        ShowHistoryDetail();
+    }
+
+    private void UpdateHistoryPaneVisibility(bool history)
+    {
+        history = history && !_diffFocused;
         var previouslyVisible = HistoryPanel.Visibility == Visibility.Visible;
         if (previouslyVisible && !history)
             _historyHeight = HistoryRowHeight.Height;
@@ -295,28 +312,27 @@ public partial class VcsView : UserControl
         HistoryRowHeight.MaxHeight = double.PositiveInfinity;
         HistoryPanel.Visibility = HistorySplitter.Visibility = HistoryActions.Visibility =
             history ? Visibility.Visible : Visibility.Collapsed;
-        ReferencePanel.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
-        GraphColumn.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
-        ShowHistoryDetail();
     }
 
     private void SelectReference(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (_updating || _writing || ReferenceList.SelectedItem is not TreeViewItem { Tag: VcsReference reference }
-            || RepositoryTabs.SelectedItem is not VcsRepository repository)
+        if (_updating || _writing || e.NewValue is not TreeViewItem { Tag: VcsReference reference }
+            || RepositoryTabs.SelectedItem is not VcsRepository)
             return;
 
-        _referenceName = reference.Name;
-        HistoryView.Tag = reference;
+        ShowReferenceHistory(reference.Name);
+    }
+
+    private void ShowReferenceHistory(string referenceName, bool revealReference = false)
+    {
+        _referenceName = referenceName;
         _historyCount = HistoryPageSize;
+        _rememberedCommit = null;
         _rememberedFile = null;
-        if (HistoryView.IsChecked != true)
-        {
-            HistoryView.IsChecked = true;
-            return;
-        }
-        ClearLists();
-        LoadHistory(repository);
+        _updating = true;
+        HistoryView.IsChecked = true;
+        _updating = false;
+        LoadRepository(revealReference: revealReference);
     }
 
     private void LoadMoreHistory(object sender, RoutedEventArgs e)
@@ -328,21 +344,31 @@ public partial class VcsView : UserControl
         }
     }
 
-    private async void LoadHistory(VcsRepository repository, string? preferredParent = null)
+    private async void LoadHistory(VcsRepository repository, string? preferredParent = null, bool refresh = false,
+        bool revealReference = false)
     {
-        var selectedIds = CommitList.SelectedItems.OfType<HistoryRow>().Select(row => row.Commit.Id).ToHashSet();
-        ClearVersionComparison();
-        RepositoryStatus.Text = "正在读取历史…";
-        MoreHistoryButton.IsEnabled = false;
+        var previousSelection = SelectedHistoryRows();
+        var selectedIds = previousSelection.Select(row => row.Commit.Id).ToHashSet();
+        var previousRows = refresh ? CommitList.ItemsSource as HistoryRow[] : null;
         var scope = _referenceName;
+        if (!refresh)
+        {
+            ClearVersionComparison();
+            RepositoryStatus.Text = "正在读取历史…";
+            MoreHistoryButton.IsEnabled = false;
+        }
         var count = _historyCount;
         var search = _historySearch;
         var author = _searchAuthor;
         await RunAsync(async token =>
         {
             var history = await VcsReader.HistoryAsync(repository, token, scope, count, search, author).ConfigureAwait(false);
-            var rows = repository.Kind == RepositoryKind.Git && search.Length == 0 ? CommitGraph.Build(history.Commits)
-                : history.Commits.Select(commit => new HistoryRow(commit)).ToArray();
+            var rows = previousRows is not null && previousRows.Length == history.Commits.Length
+                && previousRows.Zip(history.Commits).All(pair => SameCommitData(pair.First.Commit, pair.Second)
+                    && pair.First.Commit.References == pair.Second.References)
+                ? previousRows
+                : repository.Kind == RepositoryKind.Git && search.Length == 0 ? CommitGraph.Build(history.Commits)
+                    : history.Commits.Select(commit => new HistoryRow(commit)).ToArray();
             return (History: history, Rows: rows);
         }, result =>
         {
@@ -360,22 +386,35 @@ public partial class VcsView : UserControl
             MoreHistoryButton.Visibility = history.HasMore && count < HistoryLimit ? Visibility.Visible : Visibility.Collapsed;
             MoreHistoryButton.IsEnabled = true;
 
-            SetReferenceList(history.References, history.Scope);
-            _updating = true;
-            GraphColumn.Width = Math.Clamp((rows.FirstOrDefault()?.LaneCount ?? 1) * 12 + 12, 52, 150);
-            CommitList.ItemsSource = rows;
-            var restored = rows.Where(row => selectedIds.Contains(row.Commit.Id)).ToArray();
-            if (restored.Length > 1)
+            SetReferenceList(history.References, history.Scope, revealReference);
+            if (!ReferenceEquals(rows, previousRows))
             {
-                foreach (var row in restored)
-                    CommitList.SelectedItems.Add(row);
+                _updating = true;
+                GraphColumn.Width = Math.Clamp((rows.FirstOrDefault()?.LaneCount ?? 1) * 12 + 12, 52, 150);
+                CommitList.ItemsSource = rows;
+                var restored = rows.Where(row => selectedIds.Contains(row.Commit.Id)).ToArray();
+                if (restored.Length > 1)
+                {
+                    foreach (var row in restored)
+                        CommitList.SelectedItems.Add(row);
+                }
+                else
+                {
+                    CommitList.SelectedItem = restored.FirstOrDefault()
+                        ?? rows.FirstOrDefault(row => row.Commit.Id == _rememberedCommit) ?? rows.FirstOrDefault();
+                }
+                _updating = false;
             }
-            else
+
+            // A commit and its parents identify the open comparison even when refs and graph lanes change.
+            if (refresh && _previewPatch is not null && string.Equals(scope, _referenceName, StringComparison.Ordinal))
             {
-                CommitList.SelectedItem = restored.FirstOrDefault()
-                    ?? rows.FirstOrDefault(row => row.Commit.Id == _rememberedCommit) ?? rows.FirstOrDefault();
+                var current = SelectedHistoryRows();
+                if (current.Length == previousSelection.Length
+                    && current.Zip(previousSelection).All(pair => SameCommitData(pair.First.Commit, pair.Second.Commit)))
+                    return;
             }
-            _updating = false;
+
             LoadHistorySelection(preferredParent);
         }, message =>
         {
@@ -384,13 +423,26 @@ public partial class VcsView : UserControl
         });
     }
 
+    private static bool SameCommitData(VcsCommit left, VcsCommit right) =>
+        left.Id == right.Id && left.Abbreviation == right.Abbreviation && left.Subject == right.Subject
+        && left.Author == right.Author && left.Date == right.Date && left.Message == right.Message
+        && (left.Parents ?? []).SequenceEqual(right.Parents ?? []);
+
     private void SelectCommit(object sender, SelectionChangedEventArgs e)
     {
         if (_updating || !ReferenceEquals(e.Source, CommitList))
             return;
-        ClearVersionComparison();
-        _rememberedFile = null;
-        LoadHistorySelection();
+
+        ResetRead();
+        _pendingHistorySelection ??= Dispatcher.InvokeAsync(() =>
+        {
+            _pendingHistorySelection = null;
+            if (_closed || HistoryView.IsChecked != true)
+                return;
+            ClearVersionComparison();
+            _rememberedFile = null;
+            LoadHistorySelection();
+        }, DispatcherPriority.DataBind);
     }
 
     private void LoadHistorySelection(string? preferredParent = null)
@@ -408,6 +460,7 @@ public partial class VcsView : UserControl
             return;
         }
         ResetRead();
+        SetDiffFocus(false);
         _previewFile = null;
         ClearCommitOverview();
         SetFiles([]);
@@ -425,7 +478,6 @@ public partial class VcsView : UserControl
             new ParentChoice(id, $"父提交 {i + 1} · {id[..10]}")).ToArray();
         var previous = _rememberedCommit == commit.Id ? preferredParent ?? (ComparisonParent.SelectedItem as ParentChoice)?.Id : null;
         _rememberedCommit = commit.Id;
-        CommitList.ScrollIntoView(row);
         _updating = true;
         ComparisonParent.ItemsSource = parents;
         ComparisonParent.SelectedItem = parents.FirstOrDefault(parent => parent.Id == previous)
@@ -483,6 +535,8 @@ public partial class VcsView : UserControl
         FileTreeDetails.IsEnabled = treeEnabled;
         var details = history && CommitDetails.IsChecked == true;
         var tree = treeEnabled && FileTreeDetails.IsChecked == true;
+        if (details || tree)
+            SetDiffFocus(false);
         CommitOverview.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
         InlineTree.Visibility = tree ? Visibility.Visible : Visibility.Collapsed;
         ChangeBrowser.Visibility = details || tree ? Visibility.Collapsed : Visibility.Visible;
@@ -500,6 +554,9 @@ public partial class VcsView : UserControl
 
     private void ClearLists()
     {
+        _pendingHistorySelection?.Abort();
+        _pendingHistorySelection = null;
+        SetDiffFocus(false);
         ClearVersionComparison();
         _working = null;
         _previewFile = null;
@@ -558,17 +615,25 @@ public partial class VcsView : UserControl
                 LoadFile(keepPreview: true);
             return;
         }
+        var matchingPreview = preserveSelection && preview is not null
+            ? files.FirstOrDefault(file => file.Path == preview.Path && file.Area == preview.Area
+                && FilesList(file).Items.Contains(file))
+            : null;
         var retained = ChangedFiles.SelectedItems.OfType<VcsChange>().FirstOrDefault()
             ?? StagedFiles.SelectedItems.OfType<VcsChange>().FirstOrDefault();
-        _previewFile = retained ?? files.FirstOrDefault(file => _rememberedFile is { } remembered && file.Path == remembered.Path
+        _previewFile = matchingPreview ?? retained ?? files.FirstOrDefault(file => _rememberedFile is { } remembered && file.Path == remembered.Path
             && file.Area == remembered.Area) ?? files.FirstOrDefault(file => file.Path == _rememberedFile?.Path)
             ?? files.FirstOrDefault();
         if (_previewFile is not null && !FilesList(_previewFile).Items.Contains(_previewFile))
             _previewFile = ChangedFiles.Items.OfType<VcsChange>().FirstOrDefault() ?? StagedFiles.Items.OfType<VcsChange>().FirstOrDefault();
-        if (_previewFile is not null && retained is null)
+        if (_diffFocused && (preview?.Path != _previewFile?.Path || preview?.Area != _previewFile?.Area))
+            SetDiffFocus(false);
+        if (matchingPreview is not null && !FilesList(matchingPreview).SelectedItems.Contains(matchingPreview))
+            FilesList(matchingPreview).SelectedItems.Add(matchingPreview);
+        else if (_previewFile is not null && retained is null)
             FilesList(_previewFile).SelectedItem = _previewFile;
         _updating = false;
-        LoadFile(keepPreview: refreshPreview && preview == _previewFile);
+        LoadFile(keepPreview: refreshPreview && matchingPreview is not null);
     }
 
     private void SelectFile(object sender, SelectionChangedEventArgs e)
@@ -593,6 +658,7 @@ public partial class VcsView : UserControl
         if (RepositoryTabs.SelectedItem is not VcsRepository repository || _previewFile is not { } file)
         {
             ResetRead();
+            SetDiffFocus(false);
             ResetDiff("没有可显示的文件差异。");
             return;
         }
@@ -621,6 +687,7 @@ public partial class VcsView : UserControl
         }, patch =>
         {
             _refreshingPreview = false;
+            DiffStatus.ToolTip = null;
             var comparison = pair?.Label ?? (parent is not null ? $"{parent.Label} → {commit!.Abbreviation}"
                 : commit?.Abbreviation ?? file.Group);
             if (keepPreview && _previewPatch == patch && comparison == _diffComparison)
@@ -634,11 +701,19 @@ public partial class VcsView : UserControl
             RenderPatch(keepPosition: keepPreview);
         }, message =>
         {
-            _refreshingPreview = false;
-            _previewPatch = null;
-            EncodingChoice.IsEnabled = false;
+            if (keepPreview)
+            {
+                // Keep the readable comparison, but prevent applying it until a fresh read succeeds.
+                DiffStatus.ToolTip = message;
+            }
+            else
+            {
+                _refreshingPreview = false;
+                _previewPatch = null;
+                EncodingChoice.IsEnabled = false;
+                DiffStatus.Text = message;
+            }
             UpdateHunkButton();
-            DiffStatus.Text = message;
         });
     }
 
@@ -648,25 +723,39 @@ public partial class VcsView : UserControl
     {
         if (_previewPatch is not { } patch || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
+        var decoded = VcsReader.DisplayPatch(patch, (DiffEncoding)EncodingChoice.SelectedIndex, repository.Kind, out _patchDecodingErrors);
+        if (keepPosition && string.Equals(decoded, RawDiff.Text, StringComparison.Ordinal))
+        {
+            UpdateDiffStatus();
+            UpdateHunkButton();
+            return;
+        }
+
         var scrollViewer = keepPosition ? SideBySide.Template?.FindName("DG_ScrollViewer", SideBySide) as ScrollViewer : null;
         var diffOffset = scrollViewer?.VerticalOffset ?? 0;
+        var diffHorizontalOffset = scrollViewer?.HorizontalOffset ?? 0;
         var rawOffset = keepPosition ? RawDiff.VerticalOffset : 0;
-        var decoded = VcsReader.DisplayPatch(patch, (DiffEncoding)EncodingChoice.SelectedIndex, repository.Kind, out _patchDecodingErrors);
+        var rawHorizontalOffset = keepPosition ? RawDiff.HorizontalOffset : 0;
         _pairedDiff = DiffLine.Parse(decoded);
         _hasDiff = !string.IsNullOrWhiteSpace(decoded);
-        DiffStatus.Text = !_hasDiff ? "此文件没有可显示的文本差异。"
-            : _patchDecodingErrors ? $"{_diffComparison} · 部分文字无法解码，可切换编码"
-            : _pairedDiff.Length > 0 ? _diffComparison : $"{_diffComparison} · 统一差异";
+        UpdateDiffStatus();
         RawDiff.Text = decoded;
         UpdateDiffLayout(keepPosition: keepPosition);
         if (keepPosition)
         {
             scrollViewer?.ScrollToVerticalOffset(diffOffset);
+            scrollViewer?.ScrollToHorizontalOffset(diffHorizontalOffset);
             RawDiff.ScrollToVerticalOffset(rawOffset);
+            RawDiff.ScrollToHorizontalOffset(rawHorizontalOffset);
         }
         else
             RawDiff.ScrollToHome();
     }
+
+    private void UpdateDiffStatus() =>
+        DiffStatus.Text = !_hasDiff ? "此文件没有可显示的文本差异。"
+            : _patchDecodingErrors ? $"{_diffComparison} · 部分文字无法解码，可切换编码"
+            : _pairedDiff.Length > 0 ? _diffComparison : $"{_diffComparison} · 统一差异";
 
     private void ResetDiff(string message)
     {
@@ -676,6 +765,7 @@ public partial class VcsView : UserControl
         EncodingChoice.IsEnabled = false;
         DiffTitle.Text = "文件差异";
         DiffStatus.Text = message;
+        DiffStatus.ToolTip = null;
         _pairedDiff = [];
         RawDiff.Clear();
         UpdateDiffLayout();

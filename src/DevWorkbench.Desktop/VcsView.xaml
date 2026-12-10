@@ -131,7 +131,27 @@
             <Setter Property="FontFamily" Value="Consolas" />
             <Setter Property="FontSize" Value="13" />
         </Style>
-        <Style x:Key="RemovedText" TargetType="TextBlock" BasedOn="{StaticResource DiffText}">
+        <Style x:Key="SelectableDiffText" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="IsReadOnly" Value="True" />
+            <Setter Property="IsUndoEnabled" Value="False" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="ContextMenu" Value="{Binding ContextMenu, RelativeSource={RelativeSource AncestorType=DataGrid}}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="RemovedText" TargetType="TextBox" BasedOn="{StaticResource SelectableDiffText}">
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Removed}" Value="True">
                     <Setter Property="Background" Value="{StaticResource WorkbenchDiffRemoved}" />
@@ -143,11 +163,15 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="AddedText" TargetType="TextBlock" BasedOn="{StaticResource DiffText}">
+        <Style x:Key="AddedText" TargetType="TextBox" BasedOn="{StaticResource SelectableDiffText}">
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Added}" Value="True">
                     <Setter Property="Background" Value="{StaticResource WorkbenchDiffAdded}" />
                     <Setter Property="Foreground" Value="{StaticResource WorkbenchDiffAddedText}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Header}" Value="True">
+                    <Setter Property="Background" Value="{StaticResource WorkbenchPanel}" />
+                    <Setter Property="Foreground" Value="{StaticResource WorkbenchMuted}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -156,7 +180,7 @@
             <Setter Property="Background" Value="{StaticResource WorkbenchDiffGutter}" />
             <Setter Property="TextAlignment" Value="Right" />
         </Style>
-        <Style x:Key="InlineCode" TargetType="TextBlock" BasedOn="{StaticResource DiffText}">
+        <Style x:Key="InlineCode" TargetType="TextBox" BasedOn="{StaticResource SelectableDiffText}">
             <Setter Property="Foreground" Value="{StaticResource WorkbenchText}" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Removed}" Value="True">
@@ -297,7 +321,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <Border Width="196" Background="{StaticResource WorkbenchSidebar}"
+            <Border x:Name="RepositorySidebar" Width="196" Background="{StaticResource WorkbenchSidebar}"
                     BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,0,1,0">
                 <DockPanel>
                     <Border DockPanel.Dock="Top" Padding="12,9" BorderBrush="{StaticResource WorkbenchLine}"
@@ -376,7 +400,8 @@
                               EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                               CanUserSortColumns="False" GridLinesVisibility="None" RowHeight="27" HeadersVisibility="Column"
                               AlternationCount="2" AlternatingRowBackground="{StaticResource WorkbenchHistoryStripe}"
-                              SelectionMode="Extended" SelectionChanged="SelectCommit" AutomationProperties.Name="提交历史">
+                              SelectionMode="Extended" SelectionUnit="FullRow"
+                              SelectionChanged="SelectCommit" AutomationProperties.Name="提交历史">
                         <DataGrid.Columns>
                             <DataGridTemplateColumn x:Name="GraphColumn" Header="" Width="52" CanUserResize="False">
                                 <DataGridTemplateColumn.CellTemplate>
@@ -493,7 +518,7 @@
                             <ColumnDefinition Width="6" />
                             <ColumnDefinition Width="*" MinWidth="280" />
                         </Grid.ColumnDefinitions>
-                            <Border Background="{StaticResource WorkbenchSidebar}">
+                            <Border x:Name="ChangedFilePanel" Background="{StaticResource WorkbenchSidebar}">
                                 <Border.Resources>
                                     <DataTemplate DataType="{x:Type local:VcsChange}">
                                         <DockPanel ToolTip="{Binding Label}">
@@ -585,13 +610,16 @@
                                 </Grid>
                                 </DockPanel>
                             </Border>
-                        <GridSplitter Grid.Column="1" Grid.RowSpan="2" Width="8" HorizontalAlignment="Stretch"
+                        <GridSplitter x:Name="DiffSplitter" Grid.Column="1" Grid.RowSpan="2" Width="8" HorizontalAlignment="Stretch"
                                       ResizeDirection="Columns" Style="{StaticResource PaneSplitter}" />
-                        <Border Grid.Column="2" Grid.RowSpan="2" Background="{StaticResource WorkbenchEditor}">
+                        <Border x:Name="DiffPane" Grid.Column="2" Grid.RowSpan="2" Background="{StaticResource WorkbenchEditor}">
                             <DockPanel>
                                 <Border DockPanel.Dock="Top" Padding="10,6" Background="{StaticResource WorkbenchSidebar}"
                                         BorderBrush="{StaticResource WorkbenchLine}" BorderThickness="0,0,0,1">
                                     <DockPanel>
+                                        <ToggleButton x:Name="FocusDiffButton" DockPanel.Dock="Right" Margin="6,0,0,0"
+                                                      Padding="8,3" Content="专注对比" Visibility="Collapsed"
+                                                      Checked="ChangeDiffFocus" Unchecked="ChangeDiffFocus" />
                                         <ComboBox x:Name="DiffLayout" DockPanel.Dock="Right" Width="102" Margin="6,0,0,0"
                                                   Style="{StaticResource CompactComboBox}" SelectedIndex="0" Visibility="Collapsed"
                                                   SelectionChanged="SelectDiffLayout" AutomationProperties.Name="差异视图">
@@ -641,6 +669,7 @@
                                     <DataGrid x:Name="SideBySide" AutoGenerateColumns="False" IsReadOnly="True"
                                               EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                               SelectionMode="Extended" RowHeight="23" SelectionChanged="SelectDiffLine"
+                                              PreviewKeyDown="CopyDiffSelection" ClipboardCopyMode="None"
                                               CanUserAddRows="False" CanUserReorderColumns="False" CanUserSortColumns="False"
                                               HeadersVisibility="None" GridLinesVisibility="Vertical" VerticalGridLinesBrush="{StaticResource WorkbenchLine}"
                                               Background="{StaticResource WorkbenchEditor}" BorderThickness="0" Visibility="Collapsed"
@@ -648,14 +677,38 @@
                                         <DataGrid.Columns>
                                             <DataGridTextColumn Header="" Binding="{Binding LeftNumber}" Width="44"
                                                                 ElementStyle="{StaticResource LineNumber}" />
-                                            <DataGridTextColumn x:Name="OldDiffColumn" Header="之前" Binding="{Binding Left}" Width="*"
-                                                                ElementStyle="{StaticResource RemovedText}" />
+                                            <DataGridTemplateColumn x:Name="OldDiffColumn" Header="之前" Width="*">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBox Text="{Binding DisplayLeft, Mode=OneWay}" Tag="Before"
+                                                                 ToolTip="{Binding HunkContext}"
+                                                                 AutomationProperties.Name="{Binding DisplayLeft}"
+                                                                 Style="{StaticResource RemovedText}" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
                                             <DataGridTextColumn Header="" Binding="{Binding RightNumber}" Width="44"
                                                                 ElementStyle="{StaticResource LineNumber}" />
-                                            <DataGridTextColumn x:Name="NewDiffColumn" Header="之后" Binding="{Binding Right}" Width="*"
-                                                                ElementStyle="{StaticResource AddedText}" />
-                                            <DataGridTextColumn x:Name="InlineDiffColumn" Binding="{Binding InlineText}" Width="*"
-                                                                ElementStyle="{StaticResource InlineCode}" />
+                                            <DataGridTemplateColumn x:Name="NewDiffColumn" Header="之后" Width="*">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBox Text="{Binding DisplayRight, Mode=OneWay}" Tag="After"
+                                                                 ToolTip="{Binding HunkContext}"
+                                                                 AutomationProperties.Name="{Binding DisplayRight}"
+                                                                 Style="{StaticResource AddedText}" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="InlineDiffColumn" Width="*">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBox Text="{Binding InlineText, Mode=OneWay}"
+                                                                 ToolTip="{Binding HunkContext}"
+                                                                 AutomationProperties.Name="{Binding InlineText}"
+                                                                 Style="{StaticResource InlineCode}" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
                                         </DataGrid.Columns>
                                     </DataGrid>
                                     <TextBox x:Name="RawDiff" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Padding="8"

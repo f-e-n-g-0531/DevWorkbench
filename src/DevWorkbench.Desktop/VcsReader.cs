@@ -368,7 +368,7 @@ internal static partial class VcsReader
         CancellationToken token)
     {
         if (commit is null)
-            return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
+            return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--extensions=-p", "--depth", "empty",
                 $"--old={file.Path}@BASE", $"--new={file.Path}@");
 
         var revision = long.Parse(commit.Id, System.Globalization.CultureInfo.InvariantCulture);
@@ -377,7 +377,7 @@ internal static partial class VcsReader
         var url = XDocument.Parse(info).Descendants("url").FirstOrDefault()?.Value
             ?? throw new InvalidDataException("无法确定 SVN 工作副本对应的仓库地址。");
         var target = SvnChild(url, file.Path);
-        return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
+        return await ReadPatchAsync(repository, token, "diff", "--internal-diff", "--extensions=-p", "--depth", "empty",
             "-c", commit.Id, "--", $"{target}@{peg}");
     }
 

@@ -17,11 +17,6 @@ internal sealed class RepositoryAuthentication(string? privateKey = null, string
 internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
 {
     internal RepositoryAuthentication? Authentication { get; private set; }
-    internal string? Source { get; private set; }
-
-    internal RepositoryAuthenticationDialog() : this(RepositoryKind.Git, repositoryPath: null, clone: true)
-    {
-    }
 
     internal static bool Edit(Window owner, DesktopSession session, RepositoryKind kind, VcsRepository? repository,
         out bool usesDefault)
@@ -37,7 +32,7 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
             readError = error.Message;
         }
 
-        var dialog = new RepositoryAuthenticationDialog(kind, repository?.Path, clone: false, existing, readError, Persist)
+        var dialog = new RepositoryAuthenticationDialog(kind, repository?.Path, existing, readError, Persist)
             { Owner = owner };
         var saved = dialog.ShowDialog() == true;
         usesDefault = dialog.Authentication is null;
@@ -52,13 +47,12 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
         }
     }
 
-    private RepositoryAuthenticationDialog(RepositoryKind kind, string? repositoryPath, bool clone,
-        RepositoryAuthentication? existing = null, string? readError = null,
-        Action<RepositoryAuthentication?>? persist = null)
+    private RepositoryAuthenticationDialog(RepositoryKind kind, string? repositoryPath,
+        RepositoryAuthentication? existing, string? readError, Action<RepositoryAuthentication?> persist)
     {
         var git = kind == RepositoryKind.Git;
         var settingsTitle = git ? "Git SSH 设置" : "SVN 账号设置";
-        Title = clone ? "克隆 Git 仓库" : repositoryPath is null ? $"默认{settingsTitle}" : settingsTitle;
+        Title = repositoryPath is null ? $"默认{settingsTitle}" : settingsTitle;
         Width = 510;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
@@ -67,27 +61,21 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
 
         var panel = new StackPanel { Margin = new(22) };
         Content = panel;
-        if (!clone)
+        var context = new TextBlock
         {
-            var context = new TextBlock
-            {
-                Text = repositoryPath ?? "适用于未单独配置认证的项目。",
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new(0, 0, 0, 14)
-            };
-            context.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
-            panel.Children.Add(context);
-        }
+            Text = repositoryPath ?? "适用于未单独配置认证的项目。",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new(0, 0, 0, 14)
+        };
+        context.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
+        panel.Children.Add(context);
 
-        var source = new TextBox();
         var privateKey = new TextBox { Text = existing?.PrivateKey ?? "" };
         var username = new TextBox { Text = existing?.Username ?? "" };
         var password = new PasswordBox { Password = existing?.Password ?? "" };
         password.SetResourceReference(Control.ForegroundProperty, "WorkbenchText");
         password.SetResourceReference(Control.BackgroundProperty, "WorkbenchEditor");
         password.SetResourceReference(Control.BorderBrushProperty, "WorkbenchLine");
-        if (clone)
-            AddField("仓库地址", "GitActionInput", source);
         if (git)
         {
             var row = new DockPanel();
@@ -101,7 +89,7 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
                 if (picker.ShowDialog(this) == true)
                     privateKey.Text = picker.FileName;
             };
-            var keyLabel = !clone && repositoryPath is null ? "SSH 私钥文件" : "SSH 私钥文件（留空使用默认设置）";
+            var keyLabel = repositoryPath is null ? "SSH 私钥文件" : "SSH 私钥文件（留空使用默认设置）";
             AddField(keyLabel, "RepositorySshKey", privateKey, row);
         }
         else
@@ -116,16 +104,13 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
         ShowError(readError);
 
         var buttons = new DockPanel { LastChildFill = false };
-        if (!clone)
-        {
-            var useDefault = new Button { Content = repositoryPath is null ? "清除默认配置" : "使用默认认证" };
-            useDefault.Click += (_, _) => Finish(null);
-            DockPanel.SetDock(useDefault, Dock.Left);
-            buttons.Children.Add(useDefault);
-        }
-        var save = new Button { Content = clone ? "下一步" : "保存", IsDefault = true, MinWidth = 78 };
+        var useDefault = new Button { Content = repositoryPath is null ? "清除默认配置" : "使用默认认证" };
+        useDefault.Click += (_, _) => Finish(null);
+        DockPanel.SetDock(useDefault, Dock.Left);
+        buttons.Children.Add(useDefault);
+        var save = new Button { Content = "保存", IsDefault = true, MinWidth = 78 };
         save.SetResourceReference(StyleProperty, "PrimaryButton");
-        AutomationProperties.SetAutomationId(save, clone ? "GitActionConfirm" : "RepositoryAuthSave");
+        AutomationProperties.SetAutomationId(save, "RepositoryAuthSave");
         save.Click += (_, _) => Save();
         DockPanel.SetDock(save, Dock.Right);
         buttons.Children.Add(save);
@@ -133,7 +118,7 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
         DockPanel.SetDock(cancel, Dock.Right);
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
-        Loaded += (_, _) => (clone ? source : git ? privateKey : username).Focus();
+        Loaded += (_, _) => (git ? privateKey : username).Focus();
 
         void AddField(string label, string id, Control field, UIElement? row = null)
         {
@@ -152,11 +137,6 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
 
         void Save()
         {
-            if (clone && string.IsNullOrWhiteSpace(source.Text))
-            {
-                ShowError("请输入仓库地址。");
-                return;
-            }
             RepositoryAuthentication? authentication;
             if (git)
             {
@@ -184,7 +164,6 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
                 }
                 authentication = new(username: user, password: secret);
             }
-            Source = clone ? source.Text.Trim() : null;
             Finish(authentication);
         }
 
@@ -192,7 +171,7 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
         {
             try
             {
-                persist?.Invoke(authentication);
+                persist(authentication);
             }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or InvalidDataException)
             {

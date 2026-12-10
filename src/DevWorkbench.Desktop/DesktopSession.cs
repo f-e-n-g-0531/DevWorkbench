@@ -139,11 +139,13 @@ internal sealed class DesktopSession(HostProfile profile)
 
     internal void RememberDiffLayout(string layout) => WritePreference(DiffLayoutPath, layout);
 
-    internal Task<HostInfo> ConnectAsync(CancellationToken token)
-    {
-        var host = Path.Combine(AppContext.BaseDirectory, "host", "DevWorkbench.TaskHost.exe");
-        return Client.ConnectOrStartAsync(host, TimeSpan.FromSeconds(10), token);
-    }
+    private static string HostExecutable => Path.Combine(AppContext.BaseDirectory, "host", "DevWorkbench.TaskHost.exe");
+
+    internal Task<HostInfo> ConnectAsync(CancellationToken token) =>
+        Client.ConnectOrStartAsync(HostExecutable, TimeSpan.FromSeconds(10), token);
+
+    internal Task ShutdownHostAsync(CancellationToken token) =>
+        Client.ShutdownInstalledHostAsync(HostExecutable, token);
 
     internal Guid? ReadSelection()
     {

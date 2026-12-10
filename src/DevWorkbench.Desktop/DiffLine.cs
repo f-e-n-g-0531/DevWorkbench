@@ -5,9 +5,12 @@ using System.Text.RegularExpressions;
 namespace DevWorkbench.Desktop;
 
 internal sealed record DiffLine(int? LeftNumber, string Left, int? RightNumber, string Right,
-    bool Removed = false, bool Added = false, bool Header = false, int HunkIndex = -1)
+    bool Removed = false, bool Added = false, bool Header = false, int HunkIndex = -1, string? HunkContext = null)
 {
-    public string InlineText => Header ? Left : Removed ? "- " + Left : Added ? "+ " + Right : "  " + Left;
+    private string HunkTitle => HunkContext ?? Left;
+    public string DisplayLeft => Header ? HunkTitle : Left;
+    public string DisplayRight => Header ? HunkTitle : Right;
+    public string InlineText => Header ? HunkTitle : Removed ? "- " + Left : Added ? "+ " + Right : "  " + Left;
 
     internal static DiffLine[] ToInline(DiffLine[] paired)
     {
@@ -61,7 +64,9 @@ internal sealed record DiffLine(int? LeftNumber, string Left, int? RightNumber, 
                 leftRemaining = Number(header.Groups[2]);
                 right = Number(header.Groups[3]);
                 rightRemaining = Number(header.Groups[4]);
-                rows.Add(new(null, line, null, "", Header: true, HunkIndex: hunkIndex));
+                var context = line.AsSpan(header.Length).Trim();
+                rows.Add(new(null, line, null, "", Header: true, HunkIndex: hunkIndex,
+                    HunkContext: context.IsEmpty ? null : context.ToString()));
                 continue;
             }
             if (leftRemaining == 0 && rightRemaining == 0 || line.Length == 0)

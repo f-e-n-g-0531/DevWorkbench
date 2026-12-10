@@ -82,8 +82,27 @@
                                VerticalAlignment="Center" FontSize="12" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
                 </Border>
-                <Image DockPanel.Dock="Left" Width="27" Height="27" Margin="0,0,6,0" VerticalAlignment="Center"
-                       Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}" />
+                <Viewbox DockPanel.Dock="Left" Width="24" Height="24" Margin="0,0,6,0" VerticalAlignment="Center"
+                         SnapsToDevicePixels="True" IsHitTestVisible="False">
+                    <Canvas Width="64" Height="64">
+                        <Rectangle Canvas.Left="2" Canvas.Top="2" Width="60" Height="60" RadiusX="14" RadiusY="14"
+                                   Stroke="#5B84AE" StrokeThickness="2">
+                            <Rectangle.Fill>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#294768" Offset="0" />
+                                    <GradientStop Color="#101D33" Offset="1" />
+                                </LinearGradientBrush>
+                            </Rectangle.Fill>
+                        </Rectangle>
+                        <Rectangle Canvas.Left="13" Canvas.Top="13" Width="18" Height="4" RadiusX="2" RadiusY="2" Fill="#B8CCEA" />
+                        <Ellipse Canvas.Left="41" Canvas.Top="13" Width="4" Height="4" Fill="#7095BD" />
+                        <Ellipse Canvas.Left="47" Canvas.Top="13" Width="4" Height="4" Fill="#75E5E1" />
+                        <Rectangle Canvas.Left="13" Canvas.Top="24" Width="22" Height="13" RadiusX="2.5" RadiusY="2.5" Fill="#C3D9F2" />
+                        <Rectangle Canvas.Left="39" Canvas.Top="24" Width="12" Height="13" RadiusX="2.5" RadiusY="2.5" Fill="#65D7DE" />
+                        <Rectangle Canvas.Left="13" Canvas.Top="41" Width="13" Height="10" RadiusX="2.5" RadiusY="2.5" Fill="#6E9BC8" />
+                        <Rectangle Canvas.Left="30" Canvas.Top="41" Width="21" Height="10" RadiusX="2.5" RadiusY="2.5" Fill="#9DBEF0" />
+                    </Canvas>
+                </Viewbox>
                 <Menu Background="Transparent" VerticalAlignment="Center">
                     <MenuItem x:Name="WorkbenchMenu" Header="工程台" Style="{StaticResource WorkbenchMenuBarItem}" FontWeight="SemiBold"
                               AutomationProperties.Name="工程台">

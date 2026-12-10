@@ -33,6 +33,34 @@ public partial class VcsView
     private readonly Dictionary<string, TreeViewItem> _referenceLeaves = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
+    private bool _diffFocused;
+
+    private void ChangeDiffFocus(object sender, RoutedEventArgs e) => SetDiffFocus(FocusDiffButton.IsChecked == true);
+
+    private void SetDiffFocus(bool focused)
+    {
+        if (_diffFocused == focused)
+            return;
+
+        _diffFocused = focused;
+        FocusDiffButton.IsChecked = focused;
+        FocusDiffButton.Content = focused ? "退出专注" : "专注对比";
+        var surrounding = focused ? Visibility.Collapsed : Visibility.Visible;
+        RepositorySidebar.Visibility = ChangedFilePanel.Visibility = DiffSplitter.Visibility = surrounding;
+        RepositoryBar.Visibility = RepositoryTabs.HasItems ? surrounding : Visibility.Collapsed;
+        var history = HistoryView.IsChecked == true;
+        CommitPanel.Visibility = history ? Visibility.Collapsed : surrounding;
+        UpdateHistoryPaneVisibility(history);
+        Grid.SetColumn(DiffPane, focused ? 0 : 2);
+        Grid.SetColumnSpan(DiffPane, focused ? 3 : 1);
+        UpdateDiffFocusButton();
+    }
+
+    private void UpdateDiffFocusButton()
+    {
+        var hasComparison = _previewFile is not null && (_hasDiff || ShowImageButton.Visibility == Visibility.Visible);
+        FocusDiffButton.Visibility = _diffFocused || hasComparison ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void SelectDiffLayout(object sender, SelectionChangedEventArgs e)
     {
@@ -71,6 +99,7 @@ public partial class VcsView
         UpdateHunkButton();
         UpdateImageButton();
         UpdateHunkNavigation();
+        UpdateDiffFocusButton();
     }
 
     private object[] BuildFileRows(IEnumerable<VcsChange> files, bool staged)
@@ -127,7 +156,7 @@ public partial class VcsView
         }
     }
 
-    private void SetReferenceList(VcsReference[] refs, VcsReference? selected)
+    private void SetReferenceList(VcsReference[] refs, VcsReference? selected, bool revealSelection = false)
     {
         var repository = RepositoryTabs.SelectedItem as VcsRepository;
         var changed = repository != _referenceRepository || !_references.SequenceEqual(refs);
@@ -141,7 +170,11 @@ public partial class VcsView
             && reference.Name != selected?.Name)
             current.IsSelected = false;
         if (selected is not null && _referenceLeaves.TryGetValue(selected.Name, out var leaf))
+        {
             leaf.IsSelected = true;
+            if (revealSelection)
+                leaf.BringIntoView();
+        }
         HistoryView.Tag = selected is { Name.Length: > 0 } ? selected : null;
         _updating = false;
     }

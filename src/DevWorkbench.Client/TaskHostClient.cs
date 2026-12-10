@@ -175,13 +175,28 @@ public sealed class TaskHostClient(HostProfile profile)
         {
             if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var id))
                 throw new Win32Exception();
-            using var host = Process.GetProcessById(id);
-            if (!string.Equals(host.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+            using var host = TryFindProcess(id);
+            if (host is null || host.HasExited)
                 return;
-            await WriteRequestAsync(pipe, "shutdown", null, token).ConfigureAwait(false);
-            await ReadResponseAsync<bool>(pipe, token).ConfigureAwait(false);
-            await host.WaitForExitAsync(token).ConfigureAwait(false);
+            try
+            {
+                if (!string.Equals(host.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+                    return;
+                await WriteRequestAsync(pipe, "shutdown", null, token).ConfigureAwait(false);
+                await ReadResponseAsync<bool>(pipe, token).ConfigureAwait(false);
+                await host.WaitForExitAsync(token).ConfigureAwait(false);
+            }
+            catch (Exception error) when ((error is IOException or Win32Exception or InvalidOperationException) && host.HasExited)
+            {
+                // The verified process completed shutdown while the pipe was closing.
+            }
         }
+    }
+
+    private static Process? TryFindProcess(int id)
+    {
+        try { return Process.GetProcessById(id); }
+        catch (ArgumentException) { return null; }
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]

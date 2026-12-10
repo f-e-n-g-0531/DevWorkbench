@@ -12,7 +12,8 @@ public partial class VcsView
     private void SetWriteLayout(VcsRepository repository, bool history)
     {
         var git = repository.Kind == RepositoryKind.Git;
-        StageButton.Visibility = CommitPanel.Visibility = history ? Visibility.Collapsed : Visibility.Visible;
+        StageButton.Visibility = history ? Visibility.Collapsed : Visibility.Visible;
+        CommitPanel.Visibility = history || _diffFocused ? Visibility.Collapsed : Visibility.Visible;
         StagedPanel.Visibility = !history && git ? Visibility.Visible : Visibility.Collapsed;
         StagedRow.Height = !history && git ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
         StageButton.Content = git ? "暂存所选" : "加入版本控制";
@@ -176,7 +177,7 @@ public partial class VcsView
     }
 
     private async Task RunWriteAsync(VcsRepository repository, string operation,
-        Func<CancellationToken, Task<string>> write, bool committed = false)
+        Func<CancellationToken, Task<string>> write, bool committed = false, string? checkedOutBranch = null)
     {
         if (_closed || _writing)
             return;
@@ -226,6 +227,11 @@ public partial class VcsView
         UpdateWriteControls();
         if (_workspace?.Id == workspace && Equals(RepositoryTabs.SelectedItem, repository))
         {
+            if (outcome == VcsOperationResult.Succeeded && checkedOutBranch is not null)
+            {
+                ShowReferenceHistory(checkedOutBranch, revealReference: true);
+                return;
+            }
             if (didCommit)
             {
                 _rememberedCommit = null;

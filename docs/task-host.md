@@ -47,7 +47,7 @@ WorkspaceRecord[] recent = await client.ListRecentWorkspacesAsync(token);
 
 - **启动和重连**。首次连接调用 `ConnectOrStartAsync`。宿主获取目录锁、初始化 SQLite 并恢复记录后开始应答 `PingAsync`。每项请求单独建立管道，连接可在多线程并发使用。界面在 I/O 异常或超时后可用同一客户端实例再次调用 `ConnectOrStartAsync`，再根据原 ID 刷新。新的 `InstanceId` 表示宿主已更换。
 - **任务请求丢失响应**。按原 GUID 查询。若需重新提交同一请求，沿用原 GUID、工作区、类型、快照 ID 和完全相同的 `InputJson`。原请求已提交时返回其现存记录，参数变动返回 `task_conflict`。新 GUID 表示全新任务。页面的取消令牌只取消 IPC 等待，任务取消走 `CancelTaskAsync`。
-- **关闭**。普通窗口关闭只停止该窗口的轮询。独立宿主继续运行，其他窗口可以连接。需要主动退出宿主时调用 `ShutdownAsync`，有排队或活动任务时返回 `host_busy`。收到确认后宿主停止接单、取消正在传输的 IPC 并退出。连接在退出应答时断开可通过再次探测确认。有进程句柄时可等待退出。重新启动沿用数据目录。
+- **关闭**。桌面正常退出时，通过 `ShutdownInstalledHostAsync` 关闭同一安装目录和数据配置的任务宿主，并等待进程退出。独立客户端可调用 `ShutdownAsync` 主动关闭其连接的宿主。有排队或活动任务时返回 `host_busy`。确认关闭后，宿主停止接单、取消正在传输的 IPC 并退出。重新启动沿用数据目录。
 - **恢复**。每个数据目录有一个 FIFO 执行队列。活跃任务在重启时标记 `Interrupted`，`ResultUnknown` 为真，同时保留最后进度和已入库证据。此前始终处于 `Queued` 的任务标记为启动前 `Cancelled`，`StartedUtc` 为空。两种任务均保留原 ID，人工确认后可用新 ID 重做。
 
 `TaskHostException.Code` 表示宿主返回的错误类别，包括 `workspace_missing`、`workspace_inaccessible`、`workspace_unavailable`、`task_kind_unavailable`、`task_conflict`、`snapshot_not_found`、`snapshot_conflict`、`host_busy` 和 `protocol_mismatch`。连接错误、超时和操作取消通过 .NET 异常传递。任务页和证据页每页 1 至 50 项，`InputJson` 用于任务小参数（最多 1024 个 UTF-16 代码单元）。快照定义的 JSON 上限为 512 KiB，正文和证据用流读写。

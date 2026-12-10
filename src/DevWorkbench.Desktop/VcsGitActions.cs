@@ -242,20 +242,22 @@ internal static partial class VcsReader
         return verification.Error.Trim();
     }
 
-    internal static Task CreateGitRepositoryAsync(string destination, string? source, string? privateKey, CancellationToken token)
+    internal static Task InitializeGitRepositoryAsync(string destination, CancellationToken token) =>
+        CheckedAsync(new VcsRepository(destination, RepositoryKind.Git), token, "init");
+
+    internal static Task CloneGitRepositoryAsync(string destination, string source, string? privateKey, CancellationToken token) =>
+        CheckedAsync(new VcsRepository(Path.GetDirectoryName(destination)!, RepositoryKind.Git), token,
+            ["clone", "--", source, destination], GitSshEnvironment(privateKey));
+
+    internal static Task TestGitConnectionAsync(string parentFolder, string source, string? privateKey, CancellationToken token) =>
+        CheckedAsync(new VcsRepository(parentFolder, RepositoryKind.Git), token,
+            ["ls-remote", "--", source, "HEAD"], GitSshEnvironment(privateKey));
+
+    private static Dictionary<string, string>? GitSshEnvironment(string? privateKey) => privateKey is null ? null : new()
     {
-        var local = new VcsRepository(destination, RepositoryKind.Git);
-        if (source is not null)
-        {
-            var environment = privateKey is null ? null : new Dictionary<string, string>
-            {
-                ["GIT_SSH_COMMAND"] = GitSshCommand(privateKey),
-                ["GIT_SSH_VARIANT"] = "ssh"
-            };
-            return CheckedAsync(local, token, ["clone", "--", source, "."], environment);
-        }
-        return CheckedAsync(local, token, "init");
-    }
+        ["GIT_SSH_COMMAND"] = GitSshCommand(privateKey),
+        ["GIT_SSH_VARIANT"] = "ssh"
+    };
 
     internal static async Task<GitRemoteBranch> ResolveRemoteBranchAsync(VcsRepository repository, GitRepositoryState state,
         VcsReference reference, CancellationToken token)

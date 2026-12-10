@@ -115,11 +115,18 @@ internal static partial class VcsReader
     }
 
     internal static Task<VcsPatch> ComparePatchAsync(VcsRepository repository, RevisionPair pair, VcsChange file,
-        CancellationToken token) => repository.Kind == RepositoryKind.Git
-        ? PatchAsync(repository, file, AsCommit(pair.To), token, pair.From)
-        : ReadPatchAsync(repository, token, "diff", "--internal-diff", "--depth", "empty",
-            $"--old={SvnChild(pair.SvnFromUrl!, file.Path)}@{pair.From}",
-            $"--new={SvnChild(pair.SvnToUrl!, file.Path)}@{pair.To}");
+        CancellationToken token)
+    {
+        if (repository.Kind == RepositoryKind.Git)
+            return PatchAsync(repository, file, AsCommit(pair.To), token, pair.From);
+
+        var target = SvnChild(pair.SvnToUrl!, file.Path);
+        // An empty old tree uses the repository root for the summary. Use the target's real path
+        // at revision zero for file diffs so SVN can find the path on one side of the comparison.
+        var baseline = pair.EmptyBase ? target : SvnChild(pair.SvnFromUrl!, file.Path);
+        return ReadPatchAsync(repository, token, "diff", "--internal-diff", "--extensions=-p", "--depth", "empty",
+            $"--old={baseline}@{pair.From}", $"--new={target}@{pair.To}");
+    }
 
     internal static VcsCommit AsCommit(string id) => new(id, id[..10], "", "", null);
 

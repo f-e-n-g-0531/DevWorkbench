@@ -28,6 +28,8 @@ public partial class MainWindow : Window
     private long _workspaceVersion;
     private bool _switching;
     private bool _connecting;
+    private bool _closing;
+    private bool _allowClose;
     private bool _closed;
     private bool _creatingRepository;
     private bool _restoreMaximized;
@@ -63,12 +65,57 @@ public partial class MainWindow : Window
             _poll.Start();
     }
 
-    private void OnClosing(object? sender, CancelEventArgs e)
+    private async void OnClosing(object? sender, CancelEventArgs e)
     {
         if (!CanRestartForUpdate)
         {
             e.Cancel = true;
             ShowNotice("版本控制操作仍在进行。");
+            return;
+        }
+
+        if (!_allowClose)
+        {
+            e.Cancel = true;
+            if (_closing)
+                return;
+
+            _closing = true;
+            IsEnabled = false;
+            _activationRefresh.Stop();
+            ShowNotice("正在退出任务宿主…");
+            // Finish the canceled closing event before requesting Close again.
+            await Dispatcher.Yield();
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await _operations.WaitAsync(timeout.Token);
+                try
+                {
+                    await _session.ShutdownHostAsync(timeout.Token);
+                }
+                finally
+                {
+                    _operations.Release();
+                }
+            }
+            catch (Exception error) when (error is IOException or TimeoutException or Win32Exception
+                or TaskHostException or OperationCanceledException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                _closing = false;
+                IsEnabled = true;
+                UpdateControls();
+                ShowNotice(error switch
+                {
+                    TaskHostException { Code: "host_busy" } => "任务宿主仍有任务，请在任务完成后退出。",
+                    OperationCanceledException or TimeoutException => "等待任务宿主退出超时，请重试。",
+                    _ => $"无法退出任务宿主。{error.Message}"
+                });
+                return;
+            }
+
+            _allowClose = true;
+            Close();
             return;
         }
 
@@ -167,7 +214,11 @@ public partial class MainWindow : Window
     private void ShowUpdateWindow(object sender, RoutedEventArgs e)
     {
         if (new UpdateWindow(_session) { Owner = this }.ShowDialog() == true)
+        {
+            // The update worker shuts down the installed host after the desktop exits.
+            _allowClose = true;
             Close();
+        }
     }
 
     private void ShowVcsOperationLog(object sender, RoutedEventArgs e)
@@ -256,23 +307,27 @@ public partial class MainWindow : Window
         if (_creatingRepository || Vcs.IsWriting)
             return;
         var clone = ReferenceEquals(sender, CloneRepository);
-        string? source = null;
-        RepositoryAuthentication? authentication = null;
+        var initialDirectory = _workspace is { Availability: WorkspaceAvailability.Available } current ? current.Path : null;
+        CloneRepositoryDialog? dialog = null;
+        string destination;
         if (clone)
         {
-            var dialog = new RepositoryAuthenticationDialog { Owner = this };
+            dialog = new CloneRepositoryDialog(_session, initialDirectory) { Owner = this };
             if (dialog.ShowDialog() != true)
                 return;
-            source = dialog.Source;
-            authentication = dialog.Authentication;
+            destination = dialog.Destination;
         }
-        var picker = new OpenFolderDialog { Title = clone ? "选择克隆目标的空目录" : "选择 Git 仓库目录" };
-        if (_workspace is { Availability: WorkspaceAvailability.Available } current)
-            picker.InitialDirectory = current.Path;
-        if (picker.ShowDialog(this) != true)
-            return;
+        else
+        {
+            var picker = new OpenFolderDialog { Title = "选择 Git 仓库目录" };
+            if (initialDirectory is not null)
+                picker.InitialDirectory = initialDirectory;
+            if (picker.ShowDialog(this) != true)
+                return;
+            destination = picker.FolderName;
+        }
 
-        var repository = new VcsRepository(picker.FolderName, RepositoryKind.Git);
+        var repository = new VcsRepository(destination, RepositoryKind.Git);
         var operation = clone ? "克隆 Git 仓库" : "初始化 Git 仓库";
         _creatingRepository = true;
         UpdateControls();
@@ -280,17 +335,17 @@ public partial class MainWindow : Window
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            var privateKey = authentication?.PrivateKey;
-            if (clone && privateKey is null)
-                privateKey = _session.ReadDefaultAuthentication(RepositoryKind.Git)?.PrivateKey;
-            await VcsReader.CreateGitRepositoryAsync(picker.FolderName, source, privateKey, timeout.Token);
+            if (dialog is not null)
+                await VcsReader.CloneGitRepositoryAsync(destination, dialog.Source, dialog.PrivateKey, timeout.Token);
+            else
+                await VcsReader.InitializeGitRepositoryAsync(destination, timeout.Token);
             _session.RecordVcsOperation(repository, operation, VcsOperationResult.Succeeded, $"{operation}已完成。");
             string? authenticationError = null;
-            if (clone)
+            if (dialog is not null)
             {
                 try
                 {
-                    _session.RememberAuthentication(repository, authentication);
+                    _session.RememberAuthentication(repository, dialog.Authentication);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
                 {
@@ -298,7 +353,7 @@ public partial class MainWindow : Window
                     _session.RecordVcsOperation(repository, "保存 SSH 设置", VcsOperationResult.Failed, authenticationError);
                 }
             }
-            await SwitchWorkspaceAsync(token => Client.OpenWorkspaceAsync(picker.FolderName, token));
+            await SwitchWorkspaceAsync(token => Client.OpenWorkspaceAsync(destination, token));
             Navigation.SelectedItem = VcsTab;
             if (authenticationError is not null)
                 ShowNotice(authenticationError);
@@ -396,7 +451,7 @@ public partial class MainWindow : Window
         _activationRefresh.Start();
     }
 
-    private bool CanRefreshOnActivation => !_closed && IsActive && IsVisible && WindowState != WindowState.Minimized
+    private bool CanRefreshOnActivation => !_closed && !_closing && IsActive && IsVisible && WindowState != WindowState.Minimized
         && _host is not null && !_connecting && !_switching && !_creatingRepository
         && _workspace is { Availability: WorkspaceAvailability.Available }
         && ReferenceEquals(Navigation.SelectedItem, VcsTab);
@@ -468,7 +523,7 @@ public partial class MainWindow : Window
     private async Task RunAsync(Func<CancellationToken, Task> operation, long? version = null,
         TimeSpan? timeout = null)
     {
-        if (_closed)
+        if (_closed || _closing)
             return;
         var lifetime = _lifetime.Token;
         try

@@ -7,6 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
@@ -26,9 +27,9 @@ public partial class VcsView
             owner.ContextMenu = menu;
             owner.ContextMenuOpening += (_, e) =>
             {
+                var target = e.CursorLeft < 0 ? Keyboard.FocusedElement : Mouse.DirectlyOver;
                 if (owner is ItemsControl list)
                 {
-                    var target = e.CursorLeft < 0 ? Keyboard.FocusedElement : Mouse.DirectlyOver;
                     var row = target is DependencyObject element ? ItemsControl.ContainerFromElement(list, element) : null;
                     if (row is not ListBoxItem { Content: VcsChange } && row is not DataGridRow { Item: DiffLine })
                     {
@@ -42,6 +43,7 @@ public partial class VcsView
                         ((DataGrid)list).SelectedItem = diffRow.Item;
                 }
 
+                menu.Tag = FindDiffTextBox(target as DependencyObject);
                 menu.Items.Clear();
                 populate(owner, menu);
                 e.Handled = menu.Items.Count == 0;
@@ -83,8 +85,22 @@ public partial class VcsView
             menu.Items.Add(new MenuItem { Header = "复制选中文本", Command = ApplicationCommands.Copy, CommandTarget = RawDiff });
             menu.Items.Add(new MenuItem { Header = "全选", Command = ApplicationCommands.SelectAll, CommandTarget = RawDiff });
         }
-        else if (ApplyHunkButton.Visibility == Visibility.Visible)
+        else
         {
+            if (menu.Tag is TextBox { SelectionLength: > 0 } text)
+                AddMenuItem(menu, "DiffContextCopyText", "复制选中文本", () => CopyContextText(text.SelectedText));
+            if (OldDiffColumn.Visibility == Visibility.Visible)
+            {
+                AddMenuItem(menu, "DiffContextCopyBefore", "复制所选行（之前）", () => CopyDiffRows("Before"));
+                AddMenuItem(menu, "DiffContextCopyAfter", "复制所选行（之后）", () => CopyDiffRows("After"));
+            }
+            else
+                AddMenuItem(menu, "DiffContextCopyLines", "复制所选行", () => CopyDiffRows(null));
+        }
+
+        if (ReferenceEquals(owner, SideBySide) && ApplyHunkButton.Visibility == Visibility.Visible)
+        {
+            menu.Items.Add(new Separator());
             AddMenuItem(menu, "DiffContextApplyLines", (string)ApplyLinesButton.Content,
                 async () => await ApplyDiffSelection(linesOnly: true), ApplyLinesButton.IsEnabled);
             AddMenuItem(menu, "DiffContextApplyHunk", (string)ApplyHunkButton.Content,
@@ -129,6 +145,50 @@ public partial class VcsView
                 RecordOperation(repository, "保存文件补丁", error.Message, VcsOperationResult.Failed);
             }
         });
+    }
+
+    private void CopyDiffSelection(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.C || Keyboard.Modifiers != ModifierKeys.Control)
+            return;
+
+        var text = FindDiffTextBox(e.OriginalSource as DependencyObject);
+        if (text is { SelectionLength: > 0 })
+            CopyContextText(text.SelectedText);
+        else
+        {
+            var side = OldDiffColumn.Visibility == Visibility.Visible
+                ? (text?.Tag as string ?? (SideBySide.CurrentColumn == OldDiffColumn ? "Before" : "After"))
+                : null;
+            CopyDiffRows(side);
+        }
+        e.Handled = true;
+    }
+
+    private void CopyDiffRows(string? side)
+    {
+        var selected = SideBySide.SelectedItems.OfType<DiffLine>().ToHashSet(ReferenceEqualityComparer.Instance);
+        var lines = SideBySide.Items.OfType<DiffLine>().Where(selected.Contains);
+        var text = side switch
+        {
+            "Before" => lines.Where(line => line.LeftNumber is not null).Select(line => line.Left),
+            "After" => lines.Where(line => line.RightNumber is not null).Select(line => line.Right),
+            _ => lines.Select(line => line.InlineText)
+        };
+        var result = text.ToArray();
+        if (result.Length > 0)
+            CopyContextText(string.Join(Environment.NewLine, result));
+    }
+
+    private static TextBox? FindDiffTextBox(DependencyObject? hit)
+    {
+        for (var node = hit; node is not null && node is not DataGridRow; node = node is Visual visual
+            ? VisualTreeHelper.GetParent(visual) : (node as FrameworkContentElement)?.Parent)
+        {
+            if (node is TextBox textBox)
+                return textBox;
+        }
+        return null;
     }
 
     private static void AddMenuItem(ContextMenu menu, string id, string title, Action action, bool enabled = true)

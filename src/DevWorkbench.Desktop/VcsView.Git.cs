@@ -119,11 +119,18 @@ public partial class VcsView
             var choice = target is not null ? new GitChoice(target.Name, target.Label, target.Target)
                 : action == GitAction.AddRemote ? new GitChoice(dialog.Extra, dialog.Extra) : dialog.Choice;
             var input = action == GitAction.SetBranchUpstream ? dialog.Choice?.Value ?? "" : dialog.Input;
+            var checkedOutBranch = action switch
+            {
+                GitAction.SwitchBranch => choice?.Value,
+                GitAction.TrackBranch => $"refs/heads/{input}",
+                GitAction.NewBranch when dialog.Option && HistoryView.IsChecked == true => $"refs/heads/{input}",
+                _ => null
+            };
             await RunWriteAsync(repository, title, async token =>
             {
                 var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, dialog.Option, token);
                 return action == GitAction.VerifySignature && result.Length > 0 ? result : $"{title}已完成。";
-            });
+            }, checkedOutBranch: checkedOutBranch);
         }
         catch (OperationCanceledException)
         {

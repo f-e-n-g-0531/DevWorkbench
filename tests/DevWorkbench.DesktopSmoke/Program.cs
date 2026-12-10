@@ -154,15 +154,16 @@ try
     var savedMonitor = savedLayout["Monitor"]!.AsObject();
     Require(savedMonitor["DeviceName"]!.GetValue<string>() == targetDisplay.DeviceName,
         $"Window placement did not save its display ({targetDisplay.DeviceName}).");
-    Require((await client.PingAsync(token)).InstanceId == host.InstanceId, "Ordinary window close stopped the host.");
+    Require(!FindPublishedHost(hostPath), "The packaged task host is still running after the desktop exited.");
 
     app = StartDesktop(profile);
     window = await MainWindow(app, token);
     await WaitWindowBounds(window, rememberedBounds, token);
     Require(await WorkspaceId(firstPath) == firstId, "Desktop restart did not restore the same workspace ID.");
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
-    Require((await client.PingAsync(token)).InstanceId == host.InstanceId, "Desktop restart replaced the existing host.");
-    Console.WriteLine("PASS: recent reopened by original ID; ordinary close kept the host; desktop restart restored the same ID");
+    var restartedHost = await client.PingAsync(token);
+    Require(restartedHost.InstanceId != host.InstanceId, "Desktop restart did not start a new host.");
+    Console.WriteLine("PASS: closing the desktop stopped the packaged host; restart restored the same workspace ID");
 
     Directory.Move(secondPath, secondPath + " moved");
     await ReopenRecent(window, secondPath, token);
@@ -204,7 +205,7 @@ try
     await WaitText(window, "ConnectionText", "宿主已连接", token);
     await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
     Require(await WorkspaceId(secondPath) == secondId, "Reconnect lost the selected workspace ID.");
-    Require((await client.PingAsync(token)).InstanceId != host.InstanceId, "Reconnect did not start a different host instance.");
+    Require((await client.PingAsync(token)).InstanceId != restartedHost.InstanceId, "Reconnect did not start a different host instance.");
     Console.WriteLine("PASS: desktop detected disconnect and reconnected to a new host by original workspace ID");
 
     var windowPattern = (WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern);
@@ -282,7 +283,7 @@ try
             && !repaired.RootElement.GetProperty("Maximized").GetBoolean(),
             "Closing the fallback window should replace the malformed layout with valid normal bounds.");
     Console.WriteLine("PASS: off-screen layout returned to a visible display and malformed layout recovered on close");
-    await client.ShutdownAsync(token);
+    Require(!FindPublishedHost(hostPath), "The packaged task host survived the final desktop exit.");
     productionStopped = true;
     return 0;
 }

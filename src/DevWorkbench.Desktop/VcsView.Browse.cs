@@ -84,9 +84,15 @@ public partial class VcsView
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository)
             return;
-        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        if (e.Key == Key.Escape && _diffFocused && DiffLayout.IsDropDownOpen == false)
+        {
+            SetDiffFocus(false);
+        }
+        else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
             var input = HistoryView.IsChecked == true ? HistorySearchBox : FileFilter;
+            if (!input.IsVisible)
+                return;
             input.Focus();
             input.SelectAll();
         }

@@ -1,0 +1,246 @@
+using System.ComponentModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using DevWorkbench.Core;
+using Microsoft.Win32;
+
+namespace DevWorkbench.Desktop;
+
+internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
+{
+    private readonly DesktopSession _session;
+    private CancellationTokenSource? _connectionCheck;
+    private string _suggestedName = "";
+    private bool _closed;
+    private bool _initialized;
+
+    internal string Source { get; private set; } = "";
+    internal string Destination { get; private set; } = "";
+    internal string? PrivateKey { get; private set; }
+    internal RepositoryAuthentication? Authentication { get; private set; }
+
+    internal CloneRepositoryDialog(DesktopSession session, string? initialDirectory)
+    {
+        _session = session;
+        InitializeComponent();
+        ParentFolder.Text = Directory.Exists(initialDirectory) ? initialDirectory!
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        _initialized = true;
+        UpdateButtons();
+        Loaded += (_, _) => RepositoryUrl.Focus();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _closed = true;
+        _connectionCheck?.Cancel();
+        base.OnClosed(e);
+    }
+
+    private void ChangeSource(object sender, TextChangedEventArgs e)
+    {
+        if (!_initialized)
+            return;
+
+        var suggestion = SuggestName(RepositoryUrl.Text.Trim());
+        if (RepositoryName.Text.Length == 0 || RepositoryName.Text == _suggestedName)
+            RepositoryName.Text = suggestion;
+        _suggestedName = suggestion;
+        ChangeField(sender, e);
+    }
+
+    private void ChangeField(object sender, TextChangedEventArgs e)
+    {
+        if (!_initialized)
+            return;
+
+        ConnectionStatus.Text = "";
+        ChangeName(sender, e);
+    }
+
+    private void ChangeName(object sender, TextChangedEventArgs e)
+    {
+        if (!_initialized)
+            return;
+
+        ShowValidation(null);
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        var hasSource = !string.IsNullOrWhiteSpace(RepositoryUrl.Text);
+        var ready = _connectionCheck is null && hasSource && !string.IsNullOrWhiteSpace(ParentFolder.Text);
+        TestConnectionButton.IsEnabled = ready;
+        CloneButton.IsEnabled = ready && !string.IsNullOrWhiteSpace(RepositoryName.Text);
+    }
+
+    private void BrowseParent(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFolderDialog { Title = "选择父目录" };
+        if (Directory.Exists(ParentFolder.Text.Trim()))
+            picker.InitialDirectory = ParentFolder.Text.Trim();
+        if (picker.ShowDialog(this) == true)
+            ParentFolder.Text = picker.FolderName;
+    }
+
+    private void BrowsePrivateKey(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFileDialog { Title = "选择 OpenSSH 私钥", CheckFileExists = true };
+        if (picker.ShowDialog(this) == true)
+            SshKey.Text = picker.FileName;
+    }
+
+    private async void TestConnection(object sender, RoutedEventArgs e)
+    {
+        if (_connectionCheck is not null)
+            return;
+        ShowValidation(null);
+        var parent = ParentFolder.Text.Trim();
+        if (!TryReadSettings(parent, out _, out var privateKey))
+            return;
+
+        using var check = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        _connectionCheck = check;
+        Form.IsEnabled = false;
+        UpdateButtons();
+        SetConnectionStatus("正在测试连接…", "WorkbenchMuted");
+        try
+        {
+            await VcsReader.TestGitConnectionAsync(parent, RepositoryUrl.Text.Trim(), privateKey, check.Token);
+            if (!_closed)
+                SetConnectionStatus("连接成功", "WorkbenchSuccess");
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_closed)
+                SetConnectionStatus("连接超时。", "WorkbenchWarning");
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
+        {
+            if (!_closed)
+            {
+                SetConnectionStatus("连接失败", "WorkbenchWarning");
+                ShowValidation(error.Message);
+            }
+        }
+        finally
+        {
+            _connectionCheck = null;
+            if (!_closed)
+            {
+                Form.IsEnabled = true;
+                UpdateButtons();
+            }
+        }
+    }
+
+    private void ConfirmClone(object sender, RoutedEventArgs e)
+    {
+        var parent = ParentFolder.Text.Trim();
+        if (!TryReadSettings(parent, out var authentication, out var privateKey))
+            return;
+
+        var name = RepositoryName.Text.Trim();
+        if (!IsDirectoryName(name))
+        {
+            ShowValidation("请输入可用作文件夹名称的仓库名。");
+            return;
+        }
+
+        try
+        {
+            var destination = Path.Combine(parent, name);
+            if (File.Exists(destination) || (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any()))
+            {
+                ShowValidation("目标已存在且不是空文件夹，请更改仓库名称或父目录。");
+                return;
+            }
+
+            Source = RepositoryUrl.Text.Trim();
+            Destination = destination;
+            Authentication = authentication;
+            PrivateKey = privateKey;
+            DialogResult = true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowValidation(error.Message);
+        }
+    }
+
+    private bool TryReadSettings(string parent, out RepositoryAuthentication? authentication, out string? privateKey)
+    {
+        authentication = null;
+        privateKey = null;
+        if (!Path.IsPathFullyQualified(parent) || !Directory.Exists(parent))
+        {
+            ShowValidation("请选择一个存在的父目录。");
+            return false;
+        }
+
+        var key = SshKey.Text.Trim();
+        if (key.Length > 0)
+        {
+            if (!Path.IsPathFullyQualified(key) || !File.Exists(key))
+            {
+                ShowValidation("请选择一个存在的 SSH 私钥文件。");
+                return false;
+            }
+            privateKey = Path.GetFullPath(key);
+            authentication = new(privateKey: privateKey);
+            return true;
+        }
+
+        try
+        {
+            privateKey = _session.ReadDefaultAuthentication(RepositoryKind.Git)?.PrivateKey;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            ShowValidation($"无法读取默认 SSH 设置。{error.Message}");
+            return false;
+        }
+    }
+
+    private void SetConnectionStatus(string message, string color)
+    {
+        ConnectionStatus.Text = message;
+        ConnectionStatus.SetResourceReference(TextBlock.ForegroundProperty, color);
+    }
+
+    private void ShowValidation(string? message)
+    {
+        ValidationMessage.Text = message ?? "";
+        ValidationMessage.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private static string SuggestName(string source)
+    {
+        if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && !uri.IsFile
+            && source.Contains("://", StringComparison.Ordinal))
+            source = Uri.UnescapeDataString(uri.AbsolutePath);
+
+        var path = source.TrimEnd('/', '\\');
+        var separator = path.LastIndexOfAny(['/', '\\']);
+        if (separator < 0)
+            separator = path.LastIndexOf(':');
+        var name = path[(separator + 1)..];
+        if (name.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+            name = name[..^4];
+        return IsDirectoryName(name) ? name : "";
+    }
+
+    private static bool IsDirectoryName(string name)
+    {
+        if (name.Length == 0 || name.EndsWith('.') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return false;
+
+        var stem = name.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
+        if (stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$")
+            return false;
+        return stem.Length != 4 || (stem[..3] is not ("COM" or "LPT")) || !"123456789¹²³".Contains(stem[3]);
+    }
+}
