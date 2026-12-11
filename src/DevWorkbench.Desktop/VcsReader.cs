@@ -616,7 +616,7 @@ internal static partial class VcsReader
         foreach (var argument in defaults.Concat(arguments))
         {
             if (git && start.ArgumentList.Count == defaults.Length
-                && argument is "add" or "restore" or "rm" or "diff" or "difftool" or "diff-tree" or "blame" or "log" or "ls-files" or "checkout" or "stash")
+                && argument is "add" or "restore" or "rm" or "diff" or "difftool" or "diff-tree" or "blame" or "log" or "ls-files" or "checkout")
                 start.ArgumentList.Add("--literal-pathspecs");
             start.ArgumentList.Add(argument);
         }

@@ -68,7 +68,9 @@ internal static partial class VcsReader
     {
         await RequireGitRootAsync(repository, token);
         string[] untracked = files.Any(file => file.Area == ChangeArea.Untracked) ? ["--include-untracked"] : [];
-        await CheckedAsync(repository, token, ["stash", "push", .. untracked, "--message", message, "--", .. GitFilePaths(files)]);
+        // Git stash generates its own pathspecs when cleaning untracked files.
+        var paths = GitFilePaths(files).Select(path => $":(top,literal){path}");
+        await CheckedAsync(repository, token, ["stash", "push", .. untracked, "--message", message, "--", .. paths]);
     }
 
     internal static async Task IgnoreGitFilesAsync(VcsRepository repository, VcsChange[] files, bool local, CancellationToken token)
