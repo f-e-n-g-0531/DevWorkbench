@@ -192,7 +192,7 @@ public partial class VcsView
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            result = await write(timeout.Token);
+            result = await Task.Run(() => write(timeout.Token), timeout.Token);
             if (committed)
             {
                 didCommit = true;

@@ -582,8 +582,11 @@ public partial class MainWindow : Window
 
     private async void Refresh(object sender, RoutedEventArgs e) => await RefreshWorkspaceAsync();
 
-    private async void HandleRefreshKey(object sender, KeyEventArgs e)
+    private async void HandleWindowShortcut(object sender, KeyEventArgs e)
     {
+        if (HandleOpenInShortcut(e))
+            return;
+
         if (e.Key != Key.F5 || Keyboard.Modifiers != ModifierKeys.None || !RefreshButton.IsEnabled)
             return;
         e.Handled = true;
@@ -775,6 +778,7 @@ public partial class MainWindow : Window
     private void UpdateControls()
     {
         var connected = _host is not null && !_connecting;
+        OpenInMenu.IsEnabled = OpenInDirectory is not null;
         ProjectAuthenticationMenu.IsEnabled = ReferenceEquals(Navigation.SelectedItem, VcsTab)
             && Vcs.RepositoryMenuState is { Kind: not null, Ready: true } && !_creatingRepository;
         ReconnectButton.IsEnabled = !_connecting && _host is null;

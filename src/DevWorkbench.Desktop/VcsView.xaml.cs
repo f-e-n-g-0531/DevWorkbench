@@ -28,7 +28,6 @@ public partial class VcsView : UserControl
     private int _historyCount = HistoryPageSize;
     private GridLength _historyHeight = new(1, GridUnitType.Star);
     private VcsWorkingState? _working;
-    private VcsChange[] _visibleScopeFiles = [];
     private bool _writing;
     private VcsRepository? _draftRepository;
     private Dictionary<VcsRepository, CommitDraft> _drafts = new();
@@ -60,6 +59,7 @@ public partial class VcsView : UserControl
     }
 
     internal string? CurrentDiffLayout => (DiffLayout.SelectedItem as ComboBoxItem)?.Tag as string;
+    internal string? SelectedRepositoryPath => (RepositoryTabs.SelectedItem as VcsRepository)?.Path;
     internal DiffEncoding CurrentDiffEncoding => (DiffEncoding)EncodingChoice.SelectedIndex;
 
     internal void SetDiffEncoding(DiffEncoding encoding) => EncodingChoice.SelectedIndex = (int)encoding;
@@ -246,7 +246,10 @@ public partial class VcsView : UserControl
         if (ActiveComparison is not null && RepositoryTabs.SelectedItem is VcsRepository repository)
         {
             RefreshWorkingChangesIndicator(repository);
-            LoadFile(keepPreview: true);
+            if (ActiveComparison is { ToWorkingTree: true } pair)
+                LoadWorkingTreeComparison(repository, pair, refresh: true);
+            else
+                LoadFile(keepPreview: true);
         }
         else
             LoadRepository((ComparisonParent.SelectedItem as ParentChoice)?.Id, refresh: true);
@@ -454,9 +457,12 @@ public partial class VcsView : UserControl
         var author = _searchAuthor;
         await RunAsync(async token =>
         {
-            var history = await VcsReader.HistoryAsync(repository, token, scope, count, search, author).ConfigureAwait(false);
-            var submodules = repository.Kind == RepositoryKind.Git
-                ? await ReadSidebarSubmodulesAsync(repository, token).ConfigureAwait(false) : [];
+            var historyRead = VcsReader.HistoryAsync(repository, token, scope, count, search, author);
+            var submodulesRead = repository.Kind == RepositoryKind.Git
+                ? ReadSidebarSubmodulesAsync(repository, token) : Task.FromResult(Array.Empty<SidebarSubmodule>());
+            await Task.WhenAll(historyRead, submodulesRead).ConfigureAwait(false);
+            var history = await historyRead.ConfigureAwait(false);
+            var submodules = await submodulesRead.ConfigureAwait(false);
             var rows = previousRows is not null && previousRows.Length == history.Commits.Length
                 && previousRows.Zip(history.Commits).All(pair => SameCommitData(pair.First.Commit, pair.Second)
                     && pair.First.Commit.References == pair.Second.References)
@@ -468,10 +474,10 @@ public partial class VcsView : UserControl
         {
             var (history, rows, submodules) = result;
             _referenceName = history.Scope?.Name;
-            var context = history.Scope?.Label ?? "SVN";
+            var context = history.IsRevisionLookup ? UiText.Get("版本查询") : history.Scope?.Label ?? "SVN";
             RepositoryStatus.Text = search.Length > 0 ? UiText.Format("{0} 条匹配 · {1}", rows.Length, context)
                 : rows.Length == 0 ? UiText.Get("此范围暂无历史记录。") : UiText.Format("{0} 条近期记录 · {1}", rows.Length, context);
-            if (search.Length > 0 && repository.Kind == RepositoryKind.Svn)
+            if (search.Length > 0 && repository.Kind == RepositoryKind.Svn && !history.IsRevisionLookup)
                 RepositoryStatus.Text += UiText.Format(" · 最近 {0} 条范围", count);
             GraphColumn.Visibility = repository.Kind == RepositoryKind.Git && search.Length == 0
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -668,86 +674,6 @@ public partial class VcsView : UserControl
         ResetDiff("");
         UpdateWriteControls();
     }
-
-    private void SetFiles(VcsChange[] files)
-    {
-        _visibleScopeFiles = files;
-        ApplyFileFilter();
-    }
-
-    private VcsChange[] ApplyFileFilter()
-    {
-        _fileFilterTimer.Stop();
-        var filter = FileFilter.Text.Trim();
-        var files = filter.Length == 0 ? _visibleScopeFiles : _visibleScopeFiles
-            .Where(file => file.Path.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                || file.OldPath?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true).ToArray();
-        _updating = true;
-        ChangedFiles.ItemsSource = BuildFileRows(files.Where(file => file.Area != ChangeArea.Staged), staged: false);
-        StagedFiles.ItemsSource = BuildFileRows(files.Where(file => file.Area == ChangeArea.Staged), staged: true);
-        _updating = false;
-        return files;
-    }
-
-    private void ShowFiles(VcsChange[] files, bool preserveSelection = false, bool refreshPreview = false)
-    {
-        var selected = preserveSelection
-            ? ChangedFiles.SelectedItems.OfType<VcsChange>().Concat(StagedFiles.SelectedItems.OfType<VcsChange>()).ToArray()
-            : [];
-        var preview = _previewFile;
-        _visibleScopeFiles = files;
-        files = ApplyFileFilter();
-        _updating = true;
-        foreach (var file in selected)
-        {
-            var list = FilesList(file);
-            if (list.Items.Contains(file))
-                list.SelectedItems.Add(file);
-        }
-        if (preserveSelection && preview is not null && FilesList(preview).SelectedItems.Contains(preview))
-        {
-            _updating = false;
-            if (refreshPreview)
-                LoadFile(keepPreview: true);
-            return;
-        }
-        var matchingPreview = preserveSelection && preview is not null
-            ? files.FirstOrDefault(file => file.Path == preview.Path && file.Area == preview.Area
-                && FilesList(file).Items.Contains(file))
-            : null;
-        var retained = ChangedFiles.SelectedItems.OfType<VcsChange>().FirstOrDefault()
-            ?? StagedFiles.SelectedItems.OfType<VcsChange>().FirstOrDefault();
-        _previewFile = matchingPreview ?? retained ?? files.FirstOrDefault(file => _rememberedFile is { } remembered && file.Path == remembered.Path
-            && file.Area == remembered.Area) ?? files.FirstOrDefault(file => file.Path == _rememberedFile?.Path)
-            ?? files.FirstOrDefault();
-        if (_previewFile is not null && !FilesList(_previewFile).Items.Contains(_previewFile))
-            _previewFile = ChangedFiles.Items.OfType<VcsChange>().FirstOrDefault() ?? StagedFiles.Items.OfType<VcsChange>().FirstOrDefault();
-        if (_diffFocused && (preview?.Path != _previewFile?.Path || preview?.Area != _previewFile?.Area))
-            SetDiffFocus(false);
-        if (matchingPreview is not null && !FilesList(matchingPreview).SelectedItems.Contains(matchingPreview))
-            FilesList(matchingPreview).SelectedItems.Add(matchingPreview);
-        else if (_previewFile is not null && retained is null)
-            FilesList(_previewFile).SelectedItem = _previewFile;
-        _updating = false;
-        LoadFile(keepPreview: refreshPreview && matchingPreview is not null);
-    }
-
-    private void SelectFile(object sender, SelectionChangedEventArgs e)
-    {
-        if (_updating || sender is not ListBox list)
-            return;
-        if (e.AddedItems.Count > 0)
-        {
-            _updating = true;
-            (ReferenceEquals(list, StagedFiles) ? ChangedFiles : StagedFiles).UnselectAll();
-            _updating = false;
-        }
-        _previewFile = e.AddedItems.OfType<VcsChange>().LastOrDefault() ?? list.SelectedItem as VcsChange;
-        LoadFile();
-        UpdateWriteControls();
-    }
-
-    private ListBox FilesList(VcsChange file) => file.Area == ChangeArea.Staged ? StagedFiles : ChangedFiles;
 
     private async void LoadFile(bool keepPreview = false)
     {

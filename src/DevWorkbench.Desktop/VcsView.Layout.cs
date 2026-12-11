@@ -9,11 +9,6 @@ namespace DevWorkbench.Desktop;
 internal sealed record CommitOverviewData(string Author, string Authored, string Committer, string Committed,
     string Identity, string Message);
 
-internal sealed record ChangeFolder(string Path, string Name, int Indent, bool Expanded, bool Staged)
-{
-    public string Label => $"{(Expanded ? "▾" : "▸")}  {Name}";
-}
-
 internal sealed record CommitDraft(string Subject, string Description, string Separator = "\n\n")
 {
     public string Message => Description.Length == 0 ? Subject : Subject + Separator + Description;
@@ -36,7 +31,6 @@ public partial class VcsView
     private VcsRepository? _referenceRepository;
     private readonly Dictionary<string, TreeViewItem> _referenceLeaves = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
     private GridLength _gitChangedFileWidth;
     private bool _diffFocused;
     private CancellationTokenSource? _diffWidthRequest;
@@ -235,44 +229,6 @@ public partial class VcsView
         }
     }
 
-    private object[] BuildFileRows(IEnumerable<VcsChange> files, bool staged)
-    {
-        var rows = new List<object>();
-        AddChildren("", files.OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray(), 0);
-        return rows.ToArray();
-
-        void AddChildren(string prefix, VcsChange[] items, int depth)
-        {
-            var entries = items.GroupBy(file =>
-            {
-                var slash = file.Path.TrimEnd('/').IndexOf('/', prefix.Length);
-                return slash >= 0 ? file.Path[..(slash + 1)] : "";
-            }, StringComparer.Ordinal);
-            foreach (var entry in entries)
-            {
-                if (entry.Key.Length == 0)
-                {
-                    rows.AddRange(entry);
-                    continue;
-                }
-                var expanded = FileFilter.Text.Length > 0 || !_collapsedFolders.Contains((entry.Key, staged));
-                rows.Add(new ChangeFolder(entry.Key, entry.Key[prefix.Length..^1], Math.Min(depth, 16) * 13 + 4, expanded, staged));
-                if (expanded)
-                    AddChildren(entry.Key, entry.ToArray(), depth + 1);
-            }
-        }
-    }
-
-    private void ToggleChangeFolder(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { DataContext: ChangeFolder folder })
-            return;
-        if (!_collapsedFolders.Add((folder.Path, folder.Staged)))
-            _collapsedFolders.Remove((folder.Path, folder.Staged));
-        ShowFiles(_visibleScopeFiles, preserveSelection: true);
-        UpdateWriteControls();
-    }
-
     private async void BrowseWorkspace(object sender, RoutedEventArgs e)
     {
         if (Window.GetWindow(this) is MainWindow window)
@@ -442,22 +398,5 @@ public partial class VcsView
         CommitIdentity.Text = details.Identity;
         CommitInfo.Text = details.Message;
         CommitChangedFiles.ItemsSource = files;
-    }
-
-    private void SelectSummaryFile(object sender, SelectionChangedEventArgs e)
-    {
-        if (CommitChangedFiles.SelectedItem is not VcsChange file)
-            return;
-        var slash = file.Path.LastIndexOf('/');
-        while (slash >= 0)
-        {
-            _collapsedFolders.Remove((file.Path[..(slash + 1)], false));
-            slash = slash == 0 ? -1 : file.Path.LastIndexOf('/', slash - 1);
-        }
-        FileFilter.Clear();
-        if (!ChangedFiles.Items.Contains(file))
-            ShowFiles(_visibleScopeFiles);
-        ChangeDetails.IsChecked = true;
-        ChangedFiles.SelectedItem = file;
     }
 }

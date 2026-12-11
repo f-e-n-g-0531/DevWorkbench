@@ -175,15 +175,21 @@ public partial class VcsView
 {
     internal async void RebaseInteractively(object sender, RoutedEventArgs e)
     {
-        if (_writing || _openingGitAction || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Git } repository
-            || CommitList.SelectedItem is not HistoryRow row)
+        if (RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git } repository
+            && CommitList.SelectedItem is HistoryRow row)
+            await RebaseFromCommitAsync(repository, row.Commit);
+    }
+
+    private async Task RebaseFromCommitAsync(VcsRepository repository, VcsCommit commit)
+    {
+        if (_closed || !RepositoryMenuState.Ready || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
         _openingGitAction = true;
         NotifyRepositoryMenuChanged();
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var plan = await VcsReader.PlanRebaseAsync(repository, row.Commit.Id, timeout.Token);
+            var plan = await VcsReader.PlanRebaseAsync(repository, commit.Id, timeout.Token);
             if (_closed || !Equals(RepositoryTabs.SelectedItem, repository))
                 return;
             var window = new RebaseWindow(plan) { Owner = Window.GetWindow(this) };

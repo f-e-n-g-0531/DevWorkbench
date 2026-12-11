@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using DevWorkbench.Core;
 using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
@@ -18,6 +19,8 @@ public partial class VcsView
     {
         Attach(ChangedFiles, FileMenu);
         Attach(StagedFiles, FileMenu);
+        Attach(CommitList, CommitMenu);
+        CommitList.ContextMenu.Style = (Style)FindResource("BranchMenu");
         Attach(SideBySide, DiffMenu);
         Attach(RawDiff, DiffMenu);
 
@@ -31,7 +34,7 @@ public partial class VcsView
                 if (owner is ItemsControl list)
                 {
                     var row = target is DependencyObject element ? ItemsControl.ContainerFromElement(list, element) : null;
-                    if (row is not ListBoxItem { Content: VcsChange } && row is not DataGridRow { Item: DiffLine })
+                    if (row is not ListBoxItem { Content: VcsChange } && row is not DataGridRow { Item: DiffLine or HistoryRow })
                     {
                         e.Handled = true;
                         return;
@@ -59,6 +62,11 @@ public partial class VcsView
             return;
 
         var staged = ReferenceEquals(list, StagedFiles);
+        if (!staged && HistoryView.IsChecked != true && repository.Kind == RepositoryKind.Git)
+        {
+            PopulateGitUnstagedMenu(menu, repository, selected);
+            return;
+        }
         var button = staged ? UnstageButton : StageButton;
         if (HistoryView.IsChecked != true)
         {
@@ -197,12 +205,14 @@ public partial class VcsView
         return null;
     }
 
-    private static void AddMenuItem(ContextMenu menu, string id, string title, Action action, bool enabled = true)
+    private static MenuItem AddMenuItem(ItemsControl menu, string id, string title, Action action, bool enabled = true,
+        string shortcut = "")
     {
-        var item = new MenuItem { Header = title, IsEnabled = enabled };
+        var item = new MenuItem { Header = title, IsEnabled = enabled, InputGestureText = shortcut };
         AutomationProperties.SetAutomationId(item, id);
         item.Click += (_, _) => action();
         menu.Items.Add(item);
+        return item;
     }
 
     private void CopyContextText(string text)

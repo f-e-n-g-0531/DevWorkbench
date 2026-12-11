@@ -17,7 +17,9 @@ public partial class VcsView
 
     private (string Side, DiffTextPoint Point)? _dragAnchor;
     private DiffTextRange? _diffTextRange;
+    private readonly HashSet<DiffCodeTextBox> _realizedDiffCode = [];
     private readonly HashSet<DiffCodeTextBox> _highlightedCode = [];
+    private DispatcherOperation? _diffHighlightRefresh;
     private DispatcherTimer? _diffDragScroll;
 
     private void SetUpDiffTextSelection()
@@ -158,30 +160,65 @@ public partial class VcsView
 
     private void LoadDiffCodeBox(object sender, RoutedEventArgs e)
     {
-        if (_diffTextRange is not null && sender is DiffCodeTextBox box)
-            HighlightDiffText(box);
+        if (sender is not DiffCodeTextBox box || !_realizedDiffCode.Add(box))
+            return;
+        box.Unloaded += UnloadDiffCodeBox;
+        box.DataContextChanged += RecycleDiffCodeBox;
+        HighlightDiffText(box);
+    }
+
+    private void UnloadDiffCodeBox(object sender, RoutedEventArgs e)
+    {
+        var box = (DiffCodeTextBox)sender;
+        box.Unloaded -= UnloadDiffCodeBox;
+        box.DataContextChanged -= RecycleDiffCodeBox;
+        _realizedDiffCode.Remove(box);
+        ClearDiffHighlight(box);
+    }
+
+    private void RecycleDiffCodeBox(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        // A recycled row can change its data context without being unloaded. Wait for its text binding.
+        if (_diffTextRange is not null && _diffHighlightRefresh?.Status != DispatcherOperationStatus.Pending)
+            _diffHighlightRefresh = Dispatcher.InvokeAsync(RefreshDiffTextHighlights, DispatcherPriority.Loaded);
     }
 
     private void RefreshDiffTextHighlights()
     {
-        foreach (var box in _highlightedCode)
-            box.Select(0, 0);
-        _highlightedCode.Clear();
-        if (_diffTextRange is not null)
-            foreach (var box in DiffCodeBoxes(SideBySide))
+        if (_diffTextRange is null)
+        {
+            foreach (var box in _highlightedCode)
+                box.Select(0, 0);
+            _highlightedCode.Clear();
+        }
+        else
+        {
+            foreach (var box in _realizedDiffCode)
                 HighlightDiffText(box);
+        }
     }
 
     private void HighlightDiffText(DiffCodeTextBox box)
     {
-        if (_diffTextRange is not { } range || !Equals(box.Tag, range.Side))
-            return;
-        var index = DiffRowIndex(box);
-        if (index < range.First.Row || index > range.Last.Row)
-            return;
-        var (start, end) = RowSelection(range, index, box.SourceText.Length);
-        box.Select(start, end - start);
-        _highlightedCode.Add(box);
+        if (_diffTextRange is { } range && Equals(box.Tag, range.Side))
+        {
+            var index = DiffRowIndex(box);
+            if (index >= range.First.Row && index <= range.Last.Row)
+            {
+                var (start, end) = RowSelection(range, index, box.SourceText.Length);
+                if (box.SelectionStart != start || box.SelectionLength != end - start)
+                    box.Select(start, end - start);
+                _highlightedCode.Add(box);
+                return;
+            }
+        }
+        ClearDiffHighlight(box);
+    }
+
+    private void ClearDiffHighlight(DiffCodeTextBox box)
+    {
+        if (_highlightedCode.Remove(box))
+            box.Select(0, 0);
     }
 
     private int DiffRowIndex(DependencyObject element) =>

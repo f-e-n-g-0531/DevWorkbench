@@ -16,12 +16,15 @@ internal static partial class VcsReader
         is ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".tif" or ".tiff" or ".ico";
 
     internal static async Task<(byte[]? Before, byte[]? After)> GitImagesAsync(VcsRepository repository, VcsChange file,
-        VcsCommit? commit, string? parent, CancellationToken token)
+        VcsCommit? commit, string? parent, CancellationToken token, bool toWorkingTree = false)
     {
         await RequireGitRootAsync(repository, token);
         var oldPath = file.OldPath ?? file.Path;
         return file.Area switch
         {
+            ChangeArea.History when toWorkingTree =>
+                (file.Status == "A" ? null : await Blob($"{parent}:{oldPath}"),
+                    file.Status == "D" ? null : await Worktree()),
             ChangeArea.History when commit is not null =>
                 (file.Status == "A" || (parent ?? commit.FirstParent) is not { } id ? null : await Blob($"{id}:{oldPath}"),
                     file.Status == "D" ? null : await Blob($"{commit.Id}:{file.Path}")),
@@ -176,7 +179,8 @@ public partial class VcsView
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             var bytes = await VcsReader.GitImagesAsync(repository, file,
-                pair is null ? commit : VcsReader.AsCommit(pair.To), pair?.From ?? parent?.Id, timeout.Token);
+                pair is null || pair.ToWorkingTree ? commit : VcsReader.AsCommit(pair.To),
+                pair?.From ?? parent?.Id, timeout.Token, toWorkingTree: pair?.ToWorkingTree == true);
             var before = ImageComparisonWindow.Decode(bytes.Before);
             var after = ImageComparisonWindow.Decode(bytes.After);
             if (!_closed && Equals(RepositoryTabs.SelectedItem, repository) && _previewFile == file

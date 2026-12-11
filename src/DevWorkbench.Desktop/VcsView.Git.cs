@@ -29,14 +29,14 @@ public partial class VcsView
     }
 
     private async Task RunGitActionAsync(GitAction action, string title, VcsReference? target = null,
-        VcsRepository? targetRepository = null, string? submodulePath = null)
+        VcsRepository? targetRepository = null, string? submodulePath = null, VcsCommit? targetCommit = null)
     {
         if (_closed || _writing || _openingGitAction || _comparingVersions
             || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Git } repository
             || targetRepository is not null && !Equals(targetRepository, repository))
             return;
         var workspace = _workspace?.Id;
-        var commit = target is null && HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null;
+        var commit = targetCommit ?? (target is null && HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null);
         _openingGitAction = true;
         NotifyRepositoryMenuChanged();
         try
@@ -95,12 +95,15 @@ public partial class VcsView
                         Title = detached ? UiText.Format("选择工作树目录（{0} · 分离 HEAD）", selected.Label) : UiText.Format("选择工作树目录（{0}）", selected.Label)
                     };
                     if (picker.ShowDialog(Window.GetWindow(this)) == true && IsCurrent())
+                    {
+                        var folder = picker.FolderName;
                         await RunWriteAsync(repository, title, async token =>
                         {
                             await VcsReader.GitActionAsync(repository, action, state, new(selected.Name, selected.Label, selected.Target),
-                                picker.FolderName, selected.Target, detached, token);
-                            return UiText.Format("已创建工作树 · {0}", picker.FolderName);
+                                folder, selected.Target, detached, token);
+                            return UiText.Format("已创建工作树 · {0}", folder);
                         });
+                    }
                     return;
                 }
             }
@@ -125,16 +128,17 @@ public partial class VcsView
             var choice = target is not null ? new GitChoice(target.Name, target.Label, target.Target)
                 : action is GitAction.AddRemote or GitAction.AddSubmodule ? new GitChoice(dialog.Extra, dialog.Extra) : dialog.Choice;
             var input = action == GitAction.SetBranchUpstream ? dialog.Choice?.Value ?? "" : dialog.Input;
+            var option = dialog.Option;
             var checkedOutBranch = action switch
             {
                 GitAction.SwitchBranch => choice?.Value,
                 GitAction.TrackBranch => $"refs/heads/{input}",
-                GitAction.NewBranch when dialog.Option && HistoryView.IsChecked == true => $"refs/heads/{input}",
+                GitAction.NewBranch when option && HistoryView.IsChecked == true => $"refs/heads/{input}",
                 _ => null
             };
             await RunWriteAsync(repository, title, async token =>
             {
-                var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, dialog.Option, token);
+                var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, option, token);
                 return action == GitAction.VerifySignature && result.Length > 0 ? result : UiText.Format("{0}已完成。", title);
             }, checkedOutBranch: checkedOutBranch);
         }
@@ -171,12 +175,13 @@ public partial class VcsView
             || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
 
+        var (request, message, includeNewFiles) = (dialog.Request, dialog.Message, dialog.IncludeNewFiles);
         await RunWriteAsync(repository, title, async token =>
         {
-            if (dialog.Request is { } request)
+            if (request is not null)
                 await VcsReader.GitRemoteActionAsync(repository, state, request, token);
             else
-                await VcsReader.GitActionAsync(repository, action, state, null, dialog.Message, null, dialog.IncludeNewFiles, token);
+                await VcsReader.GitActionAsync(repository, action, state, null, message, null, includeNewFiles, token);
             return UiText.Format("{0}已完成。", title);
         });
     }

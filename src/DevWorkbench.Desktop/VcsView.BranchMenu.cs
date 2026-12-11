@@ -21,15 +21,44 @@ public partial class VcsView
             }
 
             menu.Items.Clear();
-            if (isRemote)
-                PopulateRemoteMenu();
-            else
-                PopulateLocalMenu();
-            menu.Items.Add(new Separator());
-            var copy = new MenuItem { Header = UiText.Get("复制分支名称"), InputGestureText = "Ctrl+C" };
-            copy.Click += (_, _) => CopyContextText(reference.Label);
-            menu.Items.Add(copy);
+            PopulateBranchMenu(menu, repository, reference);
         };
+
+        leaf.PreviewKeyDown += async (_, e) =>
+        {
+            if (!RepositoryMenuState.Ready || !Equals(RepositoryTabs.SelectedItem, repository))
+                return;
+            var modifiers = Keyboard.Modifiers;
+            if (e.Key == Key.C && modifiers == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                CopyContextText(reference.Label);
+                return;
+            }
+            var (action, title) = (e.Key, modifiers) switch
+            {
+                (Key.F2, ModifierKeys.None) when !isRemote => (GitAction.RenameBranch, UiText.Get("重命名分支")),
+                (Key.Delete, ModifierKeys.None) when !isRemote && !reference.Current && reference.WorktreePath.Length == 0 =>
+                    (GitAction.DeleteBranch, UiText.Get("删除分支")),
+                (Key.B, ModifierKeys.Control | ModifierKeys.Shift) => (GitAction.NewBranch, UiText.Get("新建分支")),
+                (Key.G, ModifierKeys.Control | ModifierKeys.Shift) => (GitAction.NewTag, UiText.Get("新建标签")),
+                _ => (default, "")
+            };
+            if (title.Length == 0)
+                return;
+            e.Handled = true;
+            await RunGitActionAsync(action, title, reference, repository);
+        };
+    }
+
+    private void PopulateBranchMenu(ItemsControl menu, VcsRepository repository, VcsReference reference)
+    {
+        if (reference.Group == "远端分支")
+            PopulateRemoteMenu();
+        else
+            PopulateLocalMenu();
+        menu.Items.Add(new Separator());
+        AddMenuItem(menu, "BranchContextCopyName", UiText.Get("复制分支名称"), () => CopyContextText(reference.Label), shortcut: "Ctrl+C");
 
         void PopulateLocalMenu()
         {
@@ -78,32 +107,6 @@ public partial class VcsView
             Add(menu, GitAction.TrackRemoteUpstream, UiText.Get("设为当前分支的上游…"), current is not null);
             Add(menu, GitAction.DeleteRemoteBranch, UiText.Get("删除远端分支…"));
         }
-
-        leaf.PreviewKeyDown += async (_, e) =>
-        {
-            if (!RepositoryMenuState.Ready || !Equals(RepositoryTabs.SelectedItem, repository))
-                return;
-            var modifiers = Keyboard.Modifiers;
-            if (e.Key == Key.C && modifiers == ModifierKeys.Control)
-            {
-                e.Handled = true;
-                CopyContextText(reference.Label);
-                return;
-            }
-            var (action, title) = (e.Key, modifiers) switch
-            {
-                (Key.F2, ModifierKeys.None) when !isRemote => (GitAction.RenameBranch, UiText.Get("重命名分支")),
-                (Key.Delete, ModifierKeys.None) when !isRemote && !reference.Current && reference.WorktreePath.Length == 0 =>
-                    (GitAction.DeleteBranch, UiText.Get("删除分支")),
-                (Key.B, ModifierKeys.Control | ModifierKeys.Shift) => (GitAction.NewBranch, UiText.Get("新建分支")),
-                (Key.G, ModifierKeys.Control | ModifierKeys.Shift) => (GitAction.NewTag, UiText.Get("新建标签")),
-                _ => (default, "")
-            };
-            if (title.Length == 0)
-                return;
-            e.Handled = true;
-            await RunGitActionAsync(action, title, reference, repository);
-        };
 
         void Add(ItemsControl parent, GitAction action, string title, bool enabled = true, string shortcut = "")
         {

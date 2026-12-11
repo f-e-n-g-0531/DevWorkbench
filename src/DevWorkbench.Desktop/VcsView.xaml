@@ -474,7 +474,7 @@
                         </ComboBox>
                         <TextBox x:Name="HistorySearchBox" VerticalContentAlignment="Center" Padding="8,4"
                                  Style="{StaticResource HintTextBox}" Tag="{local:Text '搜索提交历史'}"
-                                 ToolTip="{local:Text '搜索所选引用的提交历史（Ctrl+F）'}" AutomationProperties.Name="{local:Text '提交搜索'}" />
+                                 ToolTip="{local:Text '搜索提交说明、Git 哈希或标签、SVN 修订号（Ctrl+F）'}" AutomationProperties.Name="{local:Text '提交搜索'}" />
                     </DockPanel>
                     <Button x:Name="MoreHistoryButton" DockPanel.Dock="Bottom" Click="LoadMoreHistory"
                             Content="{local:Text '载入更早记录'}" Visibility="Collapsed" Margin="6,4" Style="{StaticResource ToolbarButton}" />

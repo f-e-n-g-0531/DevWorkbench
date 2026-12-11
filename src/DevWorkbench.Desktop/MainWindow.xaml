@@ -7,7 +7,7 @@
         Background="{DynamicResource WorkbenchEditor}" Foreground="{DynamicResource WorkbenchText}"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
         WindowStartupLocation="Manual" Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed"
-        Activated="RefreshOnActivation" PreviewKeyDown="HandleRefreshKey">
+        Activated="RefreshOnActivation" PreviewKeyDown="HandleWindowShortcut">
     <Window.Resources>
         <ResourceDictionary>
             <Style x:Key="ModuleTab" TargetType="TabItem">
@@ -64,6 +64,28 @@
         <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="12,4"
                 BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
             <DockPanel>
+                <Menu DockPanel.Dock="Right" Background="Transparent" VerticalAlignment="Center">
+                    <MenuItem x:Name="OpenInMenu" Style="{StaticResource WorkbenchMenuBarItem}"
+                              IsEnabled="False" SubmenuOpened="LoadOpenInSolutions"
+                              AutomationProperties.Name="{local:Text '打开方式'}">
+                        <MenuItem.Header>
+                            <StackPanel Orientation="Horizontal">
+                                <local:WorkbenchIcon Data="{StaticResource IconOpenIn}" Margin="0,0,6,0" />
+                                <TextBlock Text="{local:Text '打开方式'}" VerticalAlignment="Center" />
+                                <Path Data="M 0,0 L 3,3 L 6,0" Stroke="{DynamicResource WorkbenchMuted}"
+                                      StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Margin="7,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </MenuItem.Header>
+                        <MenuItem Header="{local:Text '在终端中打开'}" InputGestureText="Ctrl+Alt+T" Click="OpenInTerminal">
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconTerminal}" /></MenuItem.Icon>
+                        </MenuItem>
+                        <MenuItem Header="{local:Text '在文件资源管理器中打开'}" InputGestureText="Ctrl+Alt+O" Click="OpenInExplorer">
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFolderOpen}" /></MenuItem.Icon>
+                        </MenuItem>
+                        <Separator x:Name="OpenInSolutionDivider" Visibility="Collapsed" />
+                    </MenuItem>
+                </Menu>
                 <Border DockPanel.Dock="Right" Margin="10,0,0,0" Padding="8,3" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal">
                     <Ellipse Width="6" Height="6" Margin="0,0,6,0" VerticalAlignment="Center">

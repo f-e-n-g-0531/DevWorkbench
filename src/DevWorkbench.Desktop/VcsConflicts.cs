@@ -186,10 +186,10 @@ public partial class VcsView
             var dialog = CreateConflictDialog(file, conflict, out var sources, out var editor);
             if (dialog.ShowDialog() != true || sources.SelectedItem is not ConflictSide side)
                 return;
+            var resolution = side.Stage == -1 ? editor.Text : null;
             await RunWriteAsync(repository, UiText.Get("解决冲突"), async token =>
             {
-                await VcsReader.ResolveGitConflictAsync(repository, file, conflict, side, token,
-                    side.Stage == -1 ? editor.Text : null);
+                await VcsReader.ResolveGitConflictAsync(repository, file, conflict, side, token, resolution);
                 return UiText.Format("已暂存冲突解决结果 · {0}", file.Path);
             });
         }

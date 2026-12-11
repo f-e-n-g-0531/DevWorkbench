@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Threading;
 using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
@@ -12,11 +11,6 @@ public partial class VcsView
     private bool _searchAuthor;
     private DiffLine[] _hunkHeaders = [];
     private int _hunkPosition;
-    private readonly DispatcherTimer _fileFilterTimer = new(DispatcherPriority.Background)
-    {
-        Interval = TimeSpan.FromMilliseconds(150)
-    };
-
     private void SearchHistory(object sender, RoutedEventArgs e) => StartHistorySearch(HistorySearchBox.Text.Trim());
 
     private void ClearHistorySearch(object sender, RoutedEventArgs e)
@@ -45,21 +39,6 @@ public partial class VcsView
         HistorySearchBox.Clear();
         HistorySearchMode.SelectedIndex = 0;
         ClearSearchButton.Visibility = Visibility.Collapsed;
-    }
-
-    private void ChangeFileFilter(object sender, TextChangedEventArgs e)
-    {
-        _fileFilterTimer.Stop();
-        if (_visibleScopeFiles.Length == 0)
-            return;
-        _fileFilterTimer.Start();
-    }
-
-    private void ApplyPendingFileFilter(object? sender, EventArgs e)
-    {
-        _fileFilterTimer.Stop();
-        ShowFiles(_visibleScopeFiles, preserveSelection: true);
-        UpdateWriteControls();
     }
 
     private void PrepareHunkNavigation(DiffLine[] lines)
@@ -95,6 +74,8 @@ public partial class VcsView
     private void HandleVcsKey(object sender, KeyEventArgs e)
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository)
+            return;
+        if (HandleGitFileShortcut(e) || HandleGitCommitShortcut(e))
             return;
         if (e.Key == Key.Escape && _diffFocused && DiffLayout.IsDropDownOpen == false)
         {

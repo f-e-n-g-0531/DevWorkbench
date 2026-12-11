@@ -9,10 +9,10 @@ using DevWorkbench.Core;
 namespace DevWorkbench.Desktop;
 
 internal sealed record RevisionPair(string From, string To, string? SvnFromUrl = null, string? SvnToUrl = null,
-    bool EmptyBase = false)
+    bool EmptyBase = false, bool ToWorkingTree = false)
 {
     internal string Label => SvnFromUrl is null
-        ? $"{(EmptyBase ? UiText.Get("空树") : From[..10])} → {To[..10]}"
+        ? $"{(EmptyBase ? UiText.Get("空树") : From[..10])} → {(ToWorkingTree ? UiText.Get("工作区变更") : To[..10])}"
         : $"{(EmptyBase ? UiText.Get("空目录") : $"r{From}")} → r{To}";
 }
 
@@ -92,7 +92,19 @@ internal static partial class VcsReader
     internal static async Task<VcsChange[]> CompareFilesAsync(VcsRepository repository, RevisionPair pair, CancellationToken token)
     {
         if (repository.Kind == RepositoryKind.Git)
+        {
+            if (pair.ToWorkingTree)
+            {
+                var tracked = CheckedAsync(repository, token, "diff", "--name-status", "-z", "-M", pair.From, "--");
+                var untracked = CheckedAsync(repository, token, "ls-files", "--others", "--exclude-standard", "-z", "--");
+                await Task.WhenAll(tracked, untracked);
+                var files = ParseGitChangedFiles(await tracked);
+                var paths = files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+                return [.. files, .. (await untracked).Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(path => paths.Add(path)).Select(path => new VcsChange(path, "?", ChangeArea.Untracked))];
+            }
             return await RevisionFilesAsync(repository, AsCommit(pair.To), token, pair.From);
+        }
 
         var old = pair.SvnFromUrl!;
         var next = pair.SvnToUrl!;
@@ -118,7 +130,12 @@ internal static partial class VcsReader
         CancellationToken token, DiffOptions? options = null)
     {
         if (repository.Kind == RepositoryKind.Git)
+        {
+            if (pair.ToWorkingTree)
+                return file.Area == ChangeArea.Untracked ? NewFileAsync(repository.Path, file.Path, token)
+                    : GitFilePatchAsync(repository, file, [pair.From], rootCommit: false, options ?? DiffOptions.Default, token);
             return PatchAsync(repository, file, AsCommit(pair.To), token, pair.From, options);
+        }
 
         var target = SvnChild(pair.SvnToUrl!, file.Path);
         // An empty old tree uses the repository root for the summary. Use the target's real path
@@ -196,8 +213,14 @@ public partial class VcsView
     private RevisionPair? ActiveComparison => _revisionPair ?? _historySelectionPair;
     private bool _comparingVersions;
 
-    private HistoryRow[] SelectedHistoryRows() => CommitList.SelectedItems.OfType<HistoryRow>()
-        .OrderBy(row => CommitList.Items.IndexOf(row)).ToArray();
+    private HistoryRow[] SelectedHistoryRows()
+    {
+        if (CommitList.SelectedItems.Count <= 1)
+            return CommitList.SelectedItems.OfType<HistoryRow>().ToArray();
+
+        var selected = CommitList.SelectedItems.OfType<HistoryRow>().ToHashSet<HistoryRow>(ReferenceEqualityComparer.Instance);
+        return CommitList.Items.OfType<HistoryRow>().Where(selected.Contains).ToArray();
+    }
 
     private async void LoadHistorySelectionRange(VcsRepository repository, HistoryRow[] rows)
     {
@@ -228,7 +251,7 @@ public partial class VcsView
         var rows = SelectedHistoryRows();
         var selected = rows.FirstOrDefault()?.Commit;
         var from = _revisionPair?.From ?? (rows.Length > 1 ? rows[^1].Commit.Id : selected?.FirstParent ?? "");
-        var to = _revisionPair?.To ?? selected?.Id ?? "";
+        var to = _revisionPair is { ToWorkingTree: false } pair ? pair.To : selected?.Id ?? "";
         if (repository.Kind == RepositoryKind.Svn && from.Length == 0 && long.TryParse(to, out var revision) && revision > 0)
             from = (revision - 1).ToString(CultureInfo.InvariantCulture);
         var refs = repository.Kind == RepositoryKind.Git
@@ -285,6 +308,42 @@ public partial class VcsView
     {
         ClearVersionComparison();
         LoadHistorySelection();
+    }
+
+    private async void LoadWorkingTreeComparison(VcsRepository repository, RevisionPair pair, bool refresh = false)
+    {
+        if (!refresh)
+        {
+            _pendingHistorySelection?.Abort();
+            _pendingHistorySelection = null;
+            _rememberedFile = _previewFile = null;
+            SetFiles([]);
+            ResetDiff(UiText.Get("正在读取所选提交的差异…"));
+        }
+        await RunAsync(token => VcsReader.CompareFilesAsync(repository, pair, token), files =>
+        {
+            if (!refresh)
+            {
+                _historySelectionPair = null;
+                _revisionPair = pair;
+                ChangeDetails.IsChecked = true;
+                UpdateComparisonLayout();
+                ShowHistoryDetail();
+            }
+            if (refresh && _visibleScopeFiles.SequenceEqual(files))
+                LoadFile(keepPreview: true);
+            else
+                ShowFiles(files, preserveSelection: refresh, refreshPreview: refresh);
+        }, error =>
+        {
+            if (refresh)
+                DiffStatus.ToolTip = error;
+            else
+            {
+                ClearVersionComparison();
+                ResetDiff(error);
+            }
+        });
     }
 
     private void ClearVersionComparison()

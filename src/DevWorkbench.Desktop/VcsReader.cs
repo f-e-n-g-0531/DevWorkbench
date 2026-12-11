@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Xml.Linq;
@@ -51,7 +52,8 @@ internal sealed record VcsReference(string Name, string Label, string Group, str
     public string Display => Current ? $"✓ {Label}" : Label;
 }
 
-internal sealed record VcsHistory(VcsCommit[] Commits, VcsReference[] References, VcsReference? Scope, bool HasMore);
+internal sealed record VcsHistory(VcsCommit[] Commits, VcsReference[] References, VcsReference? Scope, bool HasMore,
+    bool IsRevisionLookup = false);
 
 internal sealed record GitIndexState(string Head, string Branch, string Entries);
 internal sealed record VcsWorkingState(VcsChange[] Changes, string Context, GitIndexState? Index = null)
@@ -216,19 +218,23 @@ internal static partial class VcsReader
     internal static async Task<VcsHistory> HistoryAsync(VcsRepository repository, CancellationToken token,
         string? referenceName = null, int limit = 100, string search = "", bool author = false)
     {
-        var count = (limit + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var count = (limit + 1).ToString(CultureInfo.InvariantCulture);
         if (repository.Kind == RepositoryKind.Svn)
         {
+            var digits = search.StartsWith('r') || search.StartsWith('R') ? search.AsSpan(1) : search.AsSpan();
+            if (!author && long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var revision))
+            {
+                var id = revision.ToString(CultureInfo.InvariantCulture);
+                var lookup = await RunAsync(repository, token, "log", "--xml", "-r", id, "--", ".");
+                if (lookup.ExitCode == 0)
+                    return new(ParseSvnLog(lookup.Output), [], null, false, IsRevisionLookup: true);
+                if (lookup.Error.Contains("E160006:", StringComparison.Ordinal)
+                    || lookup.Error.Contains("E160013:", StringComparison.Ordinal))
+                    return new([], [], null, false, IsRevisionLookup: true);
+                throw new IOException(UiText.Format("SVN 返回错误（{0}）。{1}", lookup.ExitCode, lookup.Error.Trim()));
+            }
             var log = await CheckedAsync(repository, token, "log", "--xml", "--limit", count, "-r", "HEAD:0", "--", ".");
-            var revisions = XDocument.Parse(log).Descendants("logentry")
-                .Where(entry => entry.Attribute("revision") is not null)
-                .Select(entry =>
-                {
-                    var id = entry.Attribute("revision")!.Value;
-                    var message = entry.Element("msg")?.Value;
-                    return new VcsCommit(id, $"r{id}", Subject(message), entry.Element("author")?.Value ?? "",
-                        Date(entry.Element("date")?.Value), Message: message);
-                }).ToArray();
+            var revisions = ParseSvnLog(log);
             return new(revisions.Take(limit).Where(commit => search.Length == 0 ||
                 (author ? commit.Author : commit.Message ?? "").Contains(search, StringComparison.OrdinalIgnoreCase))
                 .ToArray(), [], null, revisions.Length > limit);
@@ -243,6 +249,17 @@ internal static partial class VcsReader
             .Where(fields => fields.Length == 6).ToArray();
         var references = branches.Concat(stashes.Select(fields => new VcsReference(fields[0], fields[0], "贮藏", fields[1]))).ToArray();
         var scope = references.FirstOrDefault(item => item.Name == referenceName) ?? references[0];
+        var labels = branches.Where(item => item.Target is not null).ToLookup(item => item.Target, item => item.Display);
+        if (!author && search.Length > 0)
+        {
+            var id = await ResolveGitHistorySearchAsync(repository, branches, search, token).ConfigureAwait(false);
+            if (id is not null)
+            {
+                var match = await CheckedAsync(repository, token, "log", "-1", "--no-decorate", "--no-notes",
+                    "-z", $"--format={historyFormat}", id, "--").ConfigureAwait(false);
+                return new(ParseGitLog(match).ToArray(), references, scope, false, IsRevisionLookup: true);
+            }
+        }
         var head = branches.FirstOrDefault(item => item.Current)?.Target;
         if (references.Length == 1)
             return new([], references, scope, false);
@@ -260,13 +277,24 @@ internal static partial class VcsReader
         var output = branches.Length > 1 || scope.Target is not null
             ? await CheckedAsync(repository, token, ["log", "--topo-order", "--no-decorate", "--no-notes",
                 "-n", count, "-z", $"--format={historyFormat}", .. filter, .. tips, "--"]).ConfigureAwait(false) : "";
-        var labels = branches.Where(item => item.Target is not null).ToLookup(item => item.Target, item => item.Display);
-        var commits = output.TrimEnd('\0').Split('\0').Chunk(5).Where(fields => fields.Length == 5).Select(fields =>
-            ParseCommit(fields, string.Join("  ·  ", labels[fields[0]])));
         var combined = stored.Where(commit => search.Length == 0 ||
                 (author ? commit.Author : commit.Subject).Contains(search, StringComparison.OrdinalIgnoreCase))
-            .Concat(commits).DistinctBy(commit => commit.Id).Take(limit + 1).ToArray();
+            .Concat(ParseGitLog(output)).DistinctBy(commit => commit.Id).Take(limit + 1).ToArray();
         return new(combined.Take(limit).ToArray(), references, scope, combined.Length > limit);
+
+        IEnumerable<VcsCommit> ParseGitLog(string log) => log.TrimEnd('\0').Split('\0').Chunk(5)
+            .Where(fields => fields.Length == 5)
+            .Select(fields => ParseCommit(fields, string.Join("  ·  ", labels[fields[0]])));
+
+        static VcsCommit[] ParseSvnLog(string log) => XDocument.Parse(log).Descendants("logentry")
+            .Where(entry => entry.Attribute("revision") is not null)
+            .Select(entry =>
+            {
+                var id = entry.Attribute("revision")!.Value;
+                var message = entry.Element("msg")?.Value;
+                return new VcsCommit(id, $"r{id}", Subject(message), entry.Element("author")?.Value ?? "",
+                    Date(entry.Element("date")?.Value), Message: message);
+            }).ToArray();
 
         static VcsCommit ParseCommit(string[] fields, string label, bool firstParentOnly = false)
         {
@@ -275,6 +303,31 @@ internal static partial class VcsReader
                 parents = parents.Take(1).ToArray();
             return new(fields[0], fields[0][..10], Subject(fields[4]), fields[2], Date(fields[3]), parents, label);
         }
+    }
+
+    private static async Task<string?> ResolveGitHistorySearchAsync(VcsRepository repository, VcsReference[] references,
+        string search, CancellationToken token)
+    {
+        if (search.Length is >= 4 and <= 64 && search.All(char.IsAsciiHexDigit))
+        {
+            // Resolve the object prefix directly so a same-named branch cannot shadow the hash.
+            var candidates = (await CheckedAsync(repository, token, "rev-parse", $"--disambiguate={search.ToLowerInvariant()}"))
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (candidates is [var candidate])
+            {
+                var commit = await RunAsync(repository, token, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                    $"{candidate}^{{commit}}");
+                if (commit.ExitCode == 0)
+                    return commit.Output.Trim();
+            }
+        }
+        var tagName = search.StartsWith("refs/tags/", StringComparison.Ordinal) ? search["refs/tags/".Length..] : search;
+        var tags = references.Where(item => item.Group == "标签");
+        var exact = tags.FirstOrDefault(item => item.Label == tagName);
+        if (exact is not null)
+            return exact.Target;
+        return tagName == search && char.IsAsciiDigit(search[0]) && search.Contains('.')
+            ? tags.FirstOrDefault(item => item.Label == $"v{search}")?.Target : null;
     }
 
     private static async Task<VcsReference[]> GitReferencesAsync(VcsRepository repository, CancellationToken token)
@@ -363,6 +416,11 @@ internal static partial class VcsReader
             ? await CheckedAsync(repository, token, "diff", "--name-status", "-z", "-M", parent, commit.Id, "--")
             : await CheckedAsync(repository, token, "diff-tree", "--root", "--no-commit-id", "-r", "--name-status", "-z",
                 "-M", commit.Id, "--");
+        return ParseGitChangedFiles(output);
+    }
+
+    private static VcsChange[] ParseGitChangedFiles(string output)
+    {
         var parts = output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
         var files = new List<VcsChange>();
         for (var i = 0; i < parts.Length;)
@@ -394,12 +452,18 @@ internal static partial class VcsReader
             _ when file.Area == ChangeArea.Conflict => ["--ours"],
             _ => []
         };
+        return await GitFilePatchAsync(repository, file, sides, commit is not null && parent is null, display, token);
+    }
+
+    private static Task<VcsPatch> GitFilePatchAsync(VcsRepository repository, VcsChange file, string[] sides,
+        bool rootCommit, DiffOptions display, CancellationToken token)
+    {
         string[] arguments = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", $"--unified={display.Context}",
             "--src-prefix=a/", "--dst-prefix=b/", "-M", .. display.IgnoreWhitespace ? new[] { "--ignore-all-space" } : []];
         string[] paths = file.OldPath is { } old ? [old, file.Path] : [file.Path];
-        return commit is not null && parent is null
-            ? await ReadPatchAsync(repository, token, ["diff-tree", "-r", "-p", "--no-commit-id", .. arguments, .. sides, "--", .. paths])
-            : await ReadPatchAsync(repository, token, ["diff", .. arguments, .. sides, "--", .. paths]);
+        return rootCommit
+            ? ReadPatchAsync(repository, token, ["diff-tree", "-r", "-p", "--no-commit-id", .. arguments, .. sides, "--", .. paths])
+            : ReadPatchAsync(repository, token, ["diff", .. arguments, .. sides, "--", .. paths]);
     }
 
     private static async Task<VcsPatch> SvnPatchAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
@@ -552,7 +616,7 @@ internal static partial class VcsReader
         foreach (var argument in defaults.Concat(arguments))
         {
             if (git && start.ArgumentList.Count == defaults.Length
-                && argument is "add" or "restore" or "rm" or "diff" or "diff-tree" or "blame" or "log" or "ls-files" or "checkout")
+                && argument is "add" or "restore" or "rm" or "diff" or "difftool" or "diff-tree" or "blame" or "log" or "ls-files" or "checkout" or "stash")
                 start.ArgumentList.Add("--literal-pathspecs");
             start.ArgumentList.Add(argument);
         }
