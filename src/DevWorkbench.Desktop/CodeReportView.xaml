@@ -42,7 +42,7 @@
                 <ColumnDefinition Width="5*" MinWidth="270" />
             </Grid.ColumnDefinitions>
             <DockPanel>
-                <TextBlock DockPanel.Dock="Top" Text="{local:Text '勾选项目，再选择 A 基线和 B 目标。Git 可按分支或标签浏览，SVN 显示工作副本路径的修订历史。'}"
+                <TextBlock DockPanel.Dock="Top" Text="{local:Text '勾选项目，再选择 A 基线和 B 目标。可以按分支或标签浏览 Git 提交及 SVN 修订。'}"
                            Foreground="{DynamicResource WorkbenchMuted}" TextWrapping="Wrap" Margin="0,0,0,9" />
                 <DataGrid x:Name="Projects" AutoGenerateColumns="False" IsReadOnly="True"
                           EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"

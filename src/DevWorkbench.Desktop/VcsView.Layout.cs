@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace DevWorkbench.Desktop;
 
@@ -31,6 +32,10 @@ public partial class VcsView
     private VcsRepository? _referenceRepository;
     private readonly Dictionary<string, TreeViewItem> _referenceLeaves = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DispatcherTimer _referenceFilterTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromMilliseconds(160)
+    };
     private GridLength _gitChangedFileWidth;
     private bool _diffFocused;
     private CancellationTokenSource? _diffWidthRequest;
@@ -140,7 +145,7 @@ public partial class VcsView
         InlineDiffColumn.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
         SplitDiffDivider.Visibility = formatted && split ? Visibility.Visible : Visibility.Collapsed;
         SideBySide.HeadersVisibility = split ? DataGridHeadersVisibility.Column : DataGridHeadersVisibility.None;
-        var lines = formatted ? split ? _pairedDiff : DiffLine.ToInline(_pairedDiff) : [];
+        var lines = formatted ? split ? _pairedDiff : _inlineDiff : [];
         ResetDiffTextSelection();
         SideBySide.ItemsSource = lines;
         UpdateDiffTextDisplay();
@@ -187,6 +192,7 @@ public partial class VcsView
             var widths = await Task.Run(() =>
             {
                 var typeface = new Typeface(new FontFamily(font), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                var measured = new Dictionary<string, double>(StringComparer.Ordinal);
                 double left = 0, right = 0;
                 foreach (var line in lines)
                 {
@@ -207,9 +213,16 @@ public partial class VcsView
 
                 double Measure(string line)
                 {
+                    if (line.Length == 0)
+                        return 0;
+                    if (measured.TryGetValue(line, out var width))
+                        return width;
                     var displayed = showWhitespace ? DiffCodeTextBox.MarkWhitespace(line) : line;
-                    return new FormattedText(displayed, culture, direction, typeface, fontSize,
+                    width = new FormattedText(displayed, culture, direction, typeface, fontSize,
                         Brushes.Black, null, formattingMode, pixelsPerDip).WidthIncludingTrailingWhitespace;
+                    if (line.Length <= 128 && measured.Count < 512)
+                        measured.Add(line, width);
+                    return width;
                 }
             }, request.Token);
             if (_closed || request.IsCancellationRequested)
@@ -272,6 +285,7 @@ public partial class VcsView
 
     private void RebuildReferenceTree()
     {
+        _referenceFilterTimer.Stop();
         if (ReferenceList is null)
             return;
         _updating = true;
@@ -378,7 +392,13 @@ public partial class VcsView
         }
     }
 
-    private void FilterReferences(object sender, TextChangedEventArgs e) => RebuildReferenceTree();
+    private void FilterReferences(object sender, TextChangedEventArgs e)
+    {
+        _referenceFilterTimer.Stop();
+        _referenceFilterTimer.Start();
+    }
+
+    private void ApplyPendingReferenceFilter(object? sender, EventArgs e) => RebuildReferenceTree();
 
     private void ClearCommitOverview(string text = "")
     {

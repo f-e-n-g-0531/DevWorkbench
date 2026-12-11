@@ -5,7 +5,7 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed record CodeReportVersionCatalog(VcsReference[] Scopes, VcsReference[] Tags, string? SvnTarget = null);
+internal sealed record CodeReportVersionCatalog(VcsReference[] Scopes, VcsReference[] Tags, string? Notice = null);
 internal sealed record CodeReportVersionPage(CodeReportRevision[] Versions, bool HasMore);
 
 internal static partial class VcsReader
@@ -17,16 +17,7 @@ internal static partial class VcsReader
         CancellationToken token)
     {
         if (repository.Kind == RepositoryKind.Svn)
-        {
-            var info = await CheckedAsync(repository, token, "info", "--xml", "--", ".");
-            var entry = XDocument.Parse(info).Root?.Element("entry");
-            var url = entry?.Element("url")?.Value;
-            var revision = entry?.Attribute("revision")?.Value;
-            if (string.IsNullOrEmpty(url) || !long.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out _))
-                throw new InvalidDataException(UiText.Get("无法读取项目的 SVN 工作副本地址。"));
-            var label = entry?.Element("relative-url")?.Value ?? UiText.Get("当前 SVN 路径");
-            return new([new("svn", label, "SVN", Current: true)], [], $"{url}@{revision}");
-        }
+            return await ReadSvnCodeReportScopesAsync(repository, token);
 
         await RequireGitRootAsync(repository, token);
         var references = await GitReferencesAsync(repository, token);
@@ -40,13 +31,81 @@ internal static partial class VcsReader
         return new(scopes.ToArray(), tags);
     }
 
+    private static async Task<CodeReportVersionCatalog> ReadSvnCodeReportScopesAsync(VcsRepository repository,
+        CancellationToken token)
+    {
+        var info = await CheckedAsync(repository, token, "info", "--xml", "--", ".");
+        var entry = XDocument.Parse(info).Root?.Element("entry");
+        var url = entry?.Element("url")?.Value;
+        var root = entry?.Element("repository")?.Element("root")?.Value;
+        var relative = entry?.Element("relative-url")?.Value;
+        var revision = entry?.Attribute("revision")?.Value;
+        if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(root) || relative is null || !relative.StartsWith("^/", StringComparison.Ordinal)
+            || !long.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            throw new InvalidDataException(UiText.Get("无法读取项目的 SVN 工作副本地址。"));
+
+        var path = Uri.UnescapeDataString(relative[2..]);
+        var current = new VcsReference(path, "^/" + path, "SVN", $"{url}@{revision}", Current: true);
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var layoutIndex = Array.FindIndex(parts, part => part is "trunk" or "branches" or "tags");
+        var layoutPath = layoutIndex < 0 ? path : string.Join('/', parts.Take(layoutIndex));
+        var suffix = layoutIndex < 0 ? "" : string.Join('/', parts.Skip(layoutIndex + (parts[layoutIndex] == "trunk" ? 1 : 2)));
+        var layoutUrl = SvnChild(root, layoutPath);
+        try
+        {
+            var peg = (await CheckedAsync(repository, token, "info", "--show-item", "revision", "-r", "HEAD", "--", $"{layoutUrl}@HEAD")).Trim();
+            if (!long.TryParse(peg, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                throw new InvalidDataException(UiText.Get("无法读取 SVN 仓库的最新修订号。"));
+
+            var folders = await ReadDirectoriesAsync(layoutPath, peg);
+            var scopes = new List<VcsReference> { path == layoutPath ? current with { Target = $"{url}@{peg}" } : current };
+            if (folders.Contains("trunk", StringComparer.Ordinal))
+                AddScope(JoinPath(JoinPath(layoutPath, "trunk"), suffix), "trunk");
+
+            var groups = await Task.WhenAll(folders.Where(folder => folder is "branches" or "tags").Select(async folder =>
+            {
+                var folderPath = JoinPath(layoutPath, folder);
+                return (Group: folder, Path: folderPath, Children: await ReadDirectoriesAsync(folderPath, peg));
+            }));
+            foreach (var group in groups)
+                foreach (var child in group.Children)
+                    AddScope(JoinPath(JoinPath(group.Path, child), suffix), group.Group);
+
+            return new(scopes.OrderByDescending(scope => scope.Current).ThenBy(scope => scope.Group == "tags")
+                .ThenBy(scope => scope.Label, StringComparer.OrdinalIgnoreCase).ToArray(), []);
+
+            void AddScope(string scopePath, string group)
+            {
+                var match = scopePath == path;
+                var scope = new VcsReference(scopePath, "^/" + scopePath, group, $"{SvnChild(root, scopePath)}@{peg}", match);
+                if (match)
+                    scopes[0] = scope;
+                else
+                    scopes.Add(scope);
+            }
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException)
+        {
+            return new([current], [], UiText.Format("无法列出 SVN 分支和标签。{0}", error.Message));
+        }
+
+        async Task<string[]> ReadDirectoriesAsync(string directory, string peg)
+        {
+            var listing = await CheckedAsync(repository, token, "list", "--xml", "--depth", "immediates", "--", $"{SvnChild(root, directory)}@{peg}");
+            return XDocument.Parse(listing).Descendants("entry").Where(item => (string?)item.Attribute("kind") == "dir")
+                .Select(item => (string?)item.Element("name")).OfType<string>().ToArray();
+        }
+
+        static string JoinPath(string parent, string child) => parent.Length == 0 ? child : child.Length == 0 ? parent : $"{parent}/{child}";
+    }
+
     internal static async Task<CodeReportVersionPage> ReadCodeReportVersionsAsync(VcsRepository repository,
         CodeReportVersionCatalog catalog, VcsReference scope, int skip, string? oldest, CancellationToken token)
     {
         var count = (CodeReportVersionPageSize + 1).ToString(CultureInfo.InvariantCulture);
-        if (catalog.SvnTarget is { } target)
+        if (repository.Kind == RepositoryKind.Svn && scope.Target is { } target)
         {
-            var start = oldest is null ? "HEAD"
+            var start = oldest is null ? target[(target.LastIndexOf('@') + 1)..]
                 : (long.Parse(oldest, CultureInfo.InvariantCulture) - 1).ToString(CultureInfo.InvariantCulture);
             var log = await CheckedAsync(repository, token, "log", "--xml", "--limit", count, "-r", $"{start}:0", "--", target);
             var entries = XDocument.Parse(log).Descendants("logentry").Where(entry => entry.Attribute("revision") is not null)

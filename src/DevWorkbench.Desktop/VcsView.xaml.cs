@@ -32,6 +32,7 @@ public partial class VcsView : UserControl
     private VcsRepository? _draftRepository;
     private Dictionary<VcsRepository, CommitDraft> _drafts = new();
     private DiffLine[] _pairedDiff = [];
+    private DiffLine[] _inlineDiff = [];
     private VcsPatch? _previewPatch;
     private DiffEncoding _displayedDiffEncoding;
     private string _decodedDiffText = "";
@@ -48,6 +49,7 @@ public partial class VcsView : UserControl
         SetUpContextMenus();
         SetUpDiffTextSelection();
         _fileFilterTimer.Tick += ApplyPendingFileFilter;
+        _referenceFilterTimer.Tick += ApplyPendingReferenceFilter;
     }
 
     internal void Attach(DesktopSession session)
@@ -148,6 +150,7 @@ public partial class VcsView : UserControl
         _ = _repositoryTabStatusRequest?.CancelAsync();
         _ = _diffWidthRequest?.CancelAsync();
         _fileFilterTimer.Stop();
+        _referenceFilterTimer.Stop();
     }
 
     private async void Discover(WorkspaceRecord workspace, VcsRepository? previous)
@@ -208,9 +211,12 @@ public partial class VcsView : UserControl
             ResetWorkingChangesIndicator();
         }
         _updating = true;
-        _repositoriesWithChanges.IntersectWith(repositories);
-        if (RepositoryTabs.ItemsSource is not VcsRepository[] current || !current.SequenceEqual(repositories))
+        var tabsChanged = RepositoryTabs.ItemsSource is not VcsRepository[] current || !current.SequenceEqual(repositories);
+        if (tabsChanged)
+        {
+            _repositoriesWithChanges.IntersectWith(repositories);
             RepositoryTabs.ItemsSource = repositories;
+        }
         RepositoryTabs.SelectedItem = selection;
         _updating = false;
         RepositoryBar.Visibility = repositories.Length > 0 && !_diffFocused ? Visibility.Visible : Visibility.Collapsed;
@@ -219,7 +225,7 @@ public partial class VcsView : UserControl
         if (selection is null)
             ClearLists();
         UpdateWriteControls();
-        RefreshOtherRepositoryTabs();
+        RefreshOtherRepositoryTabs(restart: tabsChanged, force: true);
     }
 
     internal bool TryRefreshWhenIdle()
@@ -229,7 +235,7 @@ public partial class VcsView : UserControl
         if (RepositoryTabs.SelectedItem is VcsRepository repository)
         {
             RefreshOtherRepositoryTabs();
-            if (ActiveComparison is not null && _previewPatch is not null && !_refreshingPreview)
+            if (ActiveComparison is { ToWorkingTree: false } && _previewPatch is not null && !_refreshingPreview)
                 RefreshWorkingChangesIndicator(repository);
             else
                 RefreshSelectedRepository();
@@ -775,12 +781,13 @@ public partial class VcsView : UserControl
         });
     }
 
-    private sealed record DecodedDiff(string Text, DiffLine[] Lines, bool HasDecodingErrors);
+    private sealed record DecodedDiff(string Text, DiffLine[] Paired, DiffLine[] Inline, bool HasDecodingErrors);
 
     private static DecodedDiff DecodeDiff(VcsPatch patch, DiffEncoding encoding, RepositoryKind kind, CancellationToken token)
     {
         var text = VcsReader.DisplayPatch(patch, encoding, kind, out var errors);
-        return new(text, DiffLine.Parse(text, token), errors);
+        var paired = DiffLine.Parse(text, token);
+        return new(text, paired, DiffLine.ToInline(paired, token), errors);
     }
 
     private void RenderPatch(DecodedDiff preview, DiffEncoding encoding, bool keepPosition = false)
@@ -800,7 +807,8 @@ public partial class VcsView : UserControl
         var diffHorizontalOffset = scrollViewer?.HorizontalOffset ?? 0;
         var rawOffset = keepPosition ? RawDiff.VerticalOffset : 0;
         var rawHorizontalOffset = keepPosition ? RawDiff.HorizontalOffset : 0;
-        _pairedDiff = preview.Lines;
+        _pairedDiff = preview.Paired;
+        _inlineDiff = preview.Inline;
         _hasDiff = !string.IsNullOrWhiteSpace(decoded);
         UpdateDiffStatus();
         _decodedDiffText = decoded;
@@ -831,6 +839,7 @@ public partial class VcsView : UserControl
         DiffStatus.Text = message;
         DiffStatus.ToolTip = null;
         _pairedDiff = [];
+        _inlineDiff = [];
         _decodedDiffText = "";
         RawDiff.Clear();
         UpdateDiffLayout();

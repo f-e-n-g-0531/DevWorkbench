@@ -12,11 +12,12 @@ internal sealed record DiffLine(int? LeftNumber, string Left, int? RightNumber, 
     public string DisplayRight => Header ? HunkTitle : Right;
     public string InlineText => Header ? HunkTitle : Removed ? "- " + Left : Added ? "+ " + Right : "  " + Left;
 
-    internal static DiffLine[] ToInline(DiffLine[] paired)
+    internal static DiffLine[] ToInline(DiffLine[] paired, CancellationToken token)
     {
         var result = new List<DiffLine>(paired.Length);
         for (var start = 0; start < paired.Length;)
         {
+            token.ThrowIfCancellationRequested();
             if (!paired[start].Removed && !paired[start].Added)
             {
                 result.Add(paired[start++]);
@@ -27,10 +28,10 @@ internal sealed record DiffLine(int? LeftNumber, string Left, int? RightNumber, 
                 end++;
             for (var i = start; i < end; i++)
                 if (paired[i].Removed)
-                    result.Add(paired[i] with { Right = "", RightNumber = null, Added = false });
+                    result.Add(paired[i].Added ? paired[i] with { Right = "", RightNumber = null, Added = false } : paired[i]);
             for (var i = start; i < end; i++)
                 if (paired[i].Added)
-                    result.Add(paired[i] with { Left = "", LeftNumber = null, Removed = false });
+                    result.Add(paired[i].Removed ? paired[i] with { Left = "", LeftNumber = null, Removed = false } : paired[i]);
             start = end;
         }
         return result.ToArray();

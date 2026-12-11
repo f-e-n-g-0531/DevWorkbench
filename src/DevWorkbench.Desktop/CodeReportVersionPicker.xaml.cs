@@ -4,7 +4,6 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Xml;
-using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
@@ -12,7 +11,7 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
 {
     private readonly VcsRepository _repository;
     private readonly CodeReportRevision? _previous;
-    private readonly ObservableCollection<CodeReportRevision> _versions = [];
+    private ObservableCollection<CodeReportRevision> _versions = [];
     private CodeReportVersionCatalog? _catalog;
     private CancellationTokenSource? _request;
 
@@ -25,8 +24,6 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
         InitializeComponent();
         Title = $"{side} · {project}";
         VersionList.ItemsSource = _versions;
-        if (repository.Kind == RepositoryKind.Svn)
-            ScopeLabel.Content = UiText.Get("SVN 工作副本路径");
     }
 
     private async void LoadCatalog(object sender, RoutedEventArgs e)
@@ -38,19 +35,45 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
 
         _catalog = catalog;
         ScopePicker.ItemsSource = catalog.Scopes;
-        if (catalog.Scopes.Length == 0)
+        FilterScopeList();
+        if (ScopePicker.Items.IsEmpty)
         {
-            PickerStatus.Text = UiText.Get("此项目没有可选版本。");
+            PickerStatus.Text = catalog.Scopes.Length == 0 ? UiText.Get("此项目没有可选版本。") : "";
             return;
         }
-        ScopePicker.SelectedItem = catalog.Scopes.FirstOrDefault(scope => scope.Name == _previous?.Scope) ?? catalog.Scopes[0];
-        ScopePicker.Focus();
+        ScopePicker.SelectedItem = ScopePicker.Items.OfType<VcsReference>().FirstOrDefault(scope => scope.Name == _previous?.Scope)
+            ?? ScopePicker.Items[0];
+        ScopePicker.ScrollIntoView(ScopePicker.SelectedItem);
+    }
+
+    private void FilterScopes(object sender, TextChangedEventArgs e) => FilterScopeList();
+
+    private void FilterScopeList()
+    {
+        if (_catalog is not { } catalog)
+            return;
+
+        var query = ScopeSearch.Text.Trim();
+        ScopePicker.Items.Filter = query.Length == 0 ? null : item => item is VcsReference scope
+            && (scope.Label.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || scope.Name.Contains(query, StringComparison.OrdinalIgnoreCase));
+        var notice = ScopePicker.Items.IsEmpty && query.Length > 0 ? UiText.Get("没有匹配的分支或路径。") : catalog.Notice;
+        ScopeNotice.Text = notice ?? "";
+        ScopeNotice.ToolTip = notice;
+        ScopeNotice.Visibility = notice is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async void SelectScope(object sender, SelectionChangedEventArgs e)
     {
         _versions.Clear();
         MoreButton.Visibility = Visibility.Collapsed;
+        if (ScopePicker.SelectedItem is null)
+        {
+            _ = _request?.CancelAsync();
+            _request = null;
+            PickerStatus.Text = "";
+            return;
+        }
         await LoadVersionsAsync();
     }
 
@@ -67,8 +90,16 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
         if (page is null)
             return;
 
-        foreach (var version in page.Versions)
-            _versions.Add(version);
+        if (skip == 0)
+        {
+            _versions = new(page.Versions);
+            VersionList.ItemsSource = _versions;
+        }
+        else
+        {
+            foreach (var version in page.Versions)
+                _versions.Add(version);
+        }
         if (SelectedVersion is null && _previous is { } previous && previous.Scope == scope.Name)
         {
             var match = page.Versions.FirstOrDefault(version => version.Id == previous.Id && version.Label == previous.Label);

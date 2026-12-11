@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -9,8 +10,10 @@ namespace DevWorkbench.Desktop;
 
 public partial class VcsView
 {
+    private static readonly TimeSpan RepositoryTabRefreshInterval = TimeSpan.FromSeconds(20);
     private readonly HashSet<VcsRepository> _repositoriesWithChanges = [];
     private CancellationTokenSource? _repositoryTabStatusRequest;
+    private long? _lastRepositoryTabRefresh;
     private int _repositorySelectionVersion;
 
     private void SetUpRepositoryTabStatus()
@@ -39,10 +42,18 @@ public partial class VcsView
         AutomationProperties.SetHelpText(tab, hasChanges ? UiText.Get("有未提交的变更") : "");
     }
 
-    private async void RefreshOtherRepositoryTabs()
+    private async void RefreshOtherRepositoryTabs(bool restart = false, bool force = false)
     {
-        _ = _repositoryTabStatusRequest?.CancelAsync();
+        if (restart)
+        {
+            _ = _repositoryTabStatusRequest?.CancelAsync();
+            _repositoryTabStatusRequest = null;
+            _lastRepositoryTabRefresh = null;
+        }
         if (_closed || RepositoryTabs.ItemsSource is not VcsRepository[] { Length: > 1 } repositories)
+            return;
+        if (_repositoryTabStatusRequest is not null || (!force && _lastRepositoryTabRefresh is { } last
+            && Stopwatch.GetElapsedTime(last) < RepositoryTabRefreshInterval))
             return;
 
         var selected = RepositoryTabs.SelectedItem as VcsRepository;
@@ -63,7 +74,8 @@ public partial class VcsView
                 try
                 {
                     var hasChanges = await Task.Run(() => VcsReader.HasWorkingChangesAsync(repository, timeout.Token), timeout.Token);
-                    if (!timeout.IsCancellationRequested && selectionVersion == _repositorySelectionVersion)
+                    if (ReferenceEquals(_repositoryTabStatusRequest, request) && !timeout.IsCancellationRequested
+                        && selectionVersion == _repositorySelectionVersion)
                         SetRepositoryTabStatus(repository, hasChanges);
                 }
                 catch (Exception error) when (error is OperationCanceledException or IOException or InvalidDataException
@@ -76,7 +88,10 @@ public partial class VcsView
         finally
         {
             if (ReferenceEquals(_repositoryTabStatusRequest, request))
+            {
                 _repositoryTabStatusRequest = null;
+                _lastRepositoryTabRefresh = Stopwatch.GetTimestamp();
+            }
         }
     }
 }
