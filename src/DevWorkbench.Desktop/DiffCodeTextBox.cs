@@ -10,6 +10,12 @@ public sealed class DiffCodeTextBox : TextBox
     public static readonly DependencyProperty ShowWhitespaceProperty = DependencyProperty.Register(
         nameof(ShowWhitespace), typeof(bool), typeof(DiffCodeTextBox), new PropertyMetadata(false, RefreshText));
 
+    public DiffCodeTextBox()
+    {
+        // A local null stops the text editor from opening its own menu over the grid's menu.
+        ContextMenu = null;
+    }
+
     public string SourceText
     {
         get => (string)GetValue(SourceTextProperty);

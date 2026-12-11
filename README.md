@@ -4,7 +4,7 @@ DevWorkbench（工程台）是一个面向 Windows 的开源工程工作台，�
 
 ## 下载
 
-从 GitHub Releases 下载 Windows x64 ZIP，完整解压后运行 `DevWorkbench.exe`。旧版本的入口为 `DevWorkbench.Desktop.exe`。需要 .NET 10 Desktop Runtime x64。版本变更页通过 PATH 使用 Git 或 Subversion。 [GitHub Releases](https://github.com/f-e-n-g-0531/DevWorkbench/releases) · [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
+从 GitHub Releases 下载 Windows x64（64 位）或 x86（32 位）ZIP，完整解压后运行 `DevWorkbench.exe`。旧版本的入口为 `DevWorkbench.Desktop.exe`。需要安装与所下载版本架构一致的 .NET 10 Desktop Runtime。版本变更页通过 PATH 使用 Git 或 Subversion。 [GitHub Releases](https://github.com/f-e-n-g-0531/DevWorkbench/releases) · [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 ## 功能范围
 

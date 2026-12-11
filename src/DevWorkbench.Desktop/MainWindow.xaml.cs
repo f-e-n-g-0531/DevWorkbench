@@ -187,6 +187,7 @@ public partial class MainWindow : Window
         _poll.Stop();
         _activationRefresh.Stop();
         Vcs.Close();
+        CodeReport.Close();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }
@@ -198,6 +199,8 @@ public partial class MainWindow : Window
         _activationRefresh.Stop();
         if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
             Vcs.ShowWorkspace(_switching ? null : _workspace);
+        else if (ReferenceEquals(Navigation.SelectedItem, CodeReportTab))
+            CodeReport.ShowWorkspace(_switching ? null : _workspace, _session);
         UpdateRepositoryMenus();
     }
 
@@ -546,6 +549,7 @@ public partial class MainWindow : Window
         _switching = true;
         ShowNotice();
         Vcs.ShowWorkspace(null);
+        CodeReport.ShowWorkspace(null, _session);
         UpdateControls();
 
         try
@@ -761,6 +765,8 @@ public partial class MainWindow : Window
             : UiText.Get("工作区");
         if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
             Vcs.ShowWorkspace(_workspace);
+        else if (ReferenceEquals(Navigation.SelectedItem, CodeReportTab))
+            CodeReport.ShowWorkspace(_workspace, _session);
     }
 
     private static string WorkspaceDisplayName(string path)

@@ -1,13 +1,16 @@
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory = 'artifacts/publish/win-x64',
-    [ValidateSet('win-x64', 'win-arm64')]
+    [string]$OutputDirectory,
+    [ValidateSet('win-x64', 'win-x86', 'win-arm64')]
     [string]$RuntimeIdentifier = 'win-x64',
     [string]$DotNet = 'dotnet'
 )
 
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
+if (-not $PSBoundParameters.ContainsKey('OutputDirectory')) {
+    $OutputDirectory = "artifacts/publish/$RuntimeIdentifier"
+}
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if ((Test-Path -LiteralPath $output) -and (Get-ChildItem -LiteralPath $output -Force | Select-Object -First 1)) {
     throw "Use a fresh publish directory: $output"

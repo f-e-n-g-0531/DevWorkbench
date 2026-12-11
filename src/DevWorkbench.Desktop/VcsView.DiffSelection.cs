@@ -26,11 +26,28 @@ public partial class VcsView
     private void SetUpDiffTextSelection()
     {
         SideBySide.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(BeginDiffTextSelection), handledEventsToo: true);
-        SideBySide.AddHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler(DragDiffTextSelection), handledEventsToo: true);
-        SideBySide.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(EndDiffTextSelection), handledEventsToo: true);
+        DiffTextSurface.AddHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler(DragDiffTextSelection), handledEventsToo: true);
+        DiffTextSurface.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(EndDiffTextSelection), handledEventsToo: true);
         SideBySide.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(CopyDiffSelection), handledEventsToo: true);
-        SideBySide.LostMouseCapture += LoseDiffTextCapture;
+        DiffTextSurface.LostMouseCapture += LoseDiffTextCapture;
+        var copy = new CommandBinding(ApplicationCommands.Copy);
+        copy.CanExecute += CanCopy;
+        copy.PreviewCanExecute += CanCopy;
+        copy.PreviewExecuted += (_, e) =>
+        {
+            CopyFormattedDiff(e.OriginalSource as DependencyObject);
+            e.Handled = true;
+        };
+        SideBySide.CommandBindings.Add(copy);
+
+        void CanCopy(object sender, CanExecuteRoutedEventArgs e)
+        {
+            e.CanExecute = HasDiffTextSelection || SideBySide.SelectedItems.Count > 0;
+            e.Handled = true;
+        }
     }
+
+    private bool HasDiffTextSelection => _diffTextRange is { } range && range.Anchor != range.End;
 
     private void BeginDiffTextSelection(object sender, MouseButtonEventArgs e)
     {
@@ -54,7 +71,7 @@ public partial class VcsView
         _diffRowsHost = VisualTreeHelper.GetParent(row) as Panel;
         _selectDiffWordOnClick = e.ClickCount > 1;
         BeginDiffTextDrag(box, side, line, index, position);
-        Mouse.Capture(SideBySide, CaptureMode.SubTree);
+        DiffTextSurface.CaptureMouse();
     }
 
     private void BeginDiffTextDrag(DiffCodeTextBox box, string side, DiffLine line, int index, Point position)
@@ -94,6 +111,7 @@ public partial class VcsView
         var x = pointer.X >= SideBySide.ActualWidth ? Math.Max(0, SideBySide.ActualWidth - 20) : Math.Max(0, pointer.X);
         var gridHit = SideBySide.InputHitTest(new Point(x, pointer.Y)) as DependencyObject;
         var row = gridHit is null ? null : ItemsControl.ContainerFromElement(SideBySide, gridHit) as DataGridRow;
+        row ??= FindNearestDiffRow(pointer.Y);
         if (row is null)
             return;
         var index = row.GetIndex();
@@ -102,11 +120,36 @@ public partial class VcsView
         var box = DiffCodeBoxes(row).FirstOrDefault(candidate => Equals(candidate.Tag, anchor.Side));
         if (box is null)
             return;
-        var end = new DiffTextPoint(index, TextOffset(box, SideBySide.TranslatePoint(pointer, box)));
+        var position = SideBySide.TranslatePoint(pointer, box);
+        var offset = position.Y < 0 ? 0 : position.Y >= box.ActualHeight ? box.SourceText.Length : TextOffset(box, position);
+        var end = new DiffTextPoint(index, offset);
         if (_diffTextRange?.End == end)
             return;
         _diffTextRange = new(anchor.Side, anchor.Point, end);
         RefreshDiffTextHighlights();
+    }
+
+    private DataGridRow? FindNearestDiffRow(double y)
+    {
+        if (_diffRowsHost is null || y < 0 || y >= SideBySide.ActualHeight)
+            return null;
+
+        DataGridRow? nearest = null;
+        var distance = double.PositiveInfinity;
+        foreach (var row in _diffRowsHost.Children.OfType<DataGridRow>())
+        {
+            var top = row.TranslatePoint(new Point(), SideBySide).Y;
+            var bottom = top + row.ActualHeight;
+            if (bottom <= 0 || top >= SideBySide.ActualHeight)
+                continue;
+            var gap = Math.Max(0, Math.Max(top - y, y - bottom));
+            if (gap < distance)
+            {
+                distance = gap;
+                nearest = row;
+            }
+        }
+        return nearest;
     }
 
     private int DiffScrollDirection(Point point) => point.Y < 0 ? -1 : point.Y >= SideBySide.ActualHeight ? 1 : 0;
@@ -168,7 +211,7 @@ public partial class VcsView
 
     private void LoseDiffTextCapture(object sender, MouseEventArgs e)
     {
-        if (ReferenceEquals(e.OriginalSource, SideBySide))
+        if (ReferenceEquals(e.OriginalSource, DiffTextSurface))
             FinishDiffTextDrag();
     }
 
@@ -176,8 +219,8 @@ public partial class VcsView
     {
         _dragAnchor = null;
         _diffDragScroll?.Stop();
-        if (SideBySide.IsMouseCaptured)
-            SideBySide.ReleaseMouseCapture();
+        if (DiffTextSurface.IsMouseCaptured)
+            DiffTextSurface.ReleaseMouseCapture();
     }
 
     private void ResetDiffTextSelection()

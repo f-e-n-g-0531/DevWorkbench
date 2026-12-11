@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
-using System.Runtime.InteropServices;
+using System.Reflection.PortableExecutable;
 using System.Windows;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
@@ -28,8 +28,6 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
 
     internal static async Task<DesktopUpdateInstaller> PrepareAsync(DesktopRelease release, CancellationToken token)
     {
-        if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            throw new InvalidOperationException(UiText.Get("此更新包仅适用于 Windows x64 版本。"));
         var executable = Path.Combine(AppContext.BaseDirectory, Launcher);
         if (!string.Equals(Environment.ProcessPath, executable, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(UiText.Format("请从安装目录启动 {0} 后更新。", Launcher));
@@ -46,6 +44,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
                 if (!File.Exists(Path.Combine(update.Payload, file)))
                     throw new InvalidDataException(UiText.Format("更新包缺少 {0}。", file));
             }
+            update.VerifyPackageArchitecture();
             if (ReadVersion(Path.Combine(update.Payload, Launcher)) != release.Version)
                 throw new InvalidDataException(UiText.Get("更新包中的程序版本与发行版本不一致。"));
             File.Delete(zip);
@@ -112,6 +111,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             if (targetVersion is null || installedVersion is null || targetVersion.CompareTo(installedVersion) <= 0)
                 throw new InvalidDataException(UiText.Get("当前安装已变更，此更新包无法应用。"));
 
+            VerifyPackageArchitecture();
             EnsureDesktopIsClosed();
             var client = new TaskHostClient(new HostProfile(dataRoot));
             await client.ShutdownInstalledHostAsync(Path.Combine(_install, HostExecutable), timeout.Token);
@@ -164,6 +164,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             return 0;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+            or BadImageFormatException
             or ArgumentException or InvalidOperationException or Win32Exception or OperationCanceledException or TaskHostException)
         {
             var detail = error is OperationCanceledException ? UiText.Get("等待程序退出超时。") : error.Message;
@@ -210,7 +211,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
         try
         {
             if (running.Any(process => !process.HasExited
-                && string.Equals(process.MainModule?.FileName, launcherPath, StringComparison.OrdinalIgnoreCase)))
+                && string.Equals(WindowsProcess.ReadExecutablePath(process), launcherPath, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException(UiText.Get("此安装目录中还有 DevWorkbench 窗口在运行。关闭后即可重试更新。"));
         }
         finally
@@ -232,6 +233,23 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
 
     private static DesktopVersion? ReadVersion(string launcher) =>
         DesktopVersion.Parse(FileVersionInfo.GetVersionInfo(launcher).ProductVersion?.Split('+', 2)[0] ?? "");
+
+    private void VerifyPackageArchitecture()
+    {
+        var expected = DesktopUpdates.PackageRuntimeIdentifier switch
+        {
+            "win-x86" => Machine.I386,
+            "win-x64" => Machine.Amd64,
+            _ => Machine.Unknown
+        };
+        foreach (var executable in new[] { Launcher, HostExecutable })
+        {
+            using var stream = File.OpenRead(Path.Combine(Payload, executable));
+            using var image = new PEReader(stream);
+            if (image.PEHeaders.PEHeader is null || expected == Machine.Unknown || image.PEHeaders.CoffHeader.Machine != expected)
+                throw new InvalidDataException(UiText.Get("更新包的架构与当前安装不一致。"));
+        }
+    }
 
     private void Restart(string dataRoot)
     {

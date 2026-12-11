@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Xml;
 using System.Xml.Linq;
@@ -53,7 +54,7 @@ internal sealed record DesktopVersion(Version Number, int? Preview) : IComparabl
 internal sealed record DesktopRelease(DesktopVersion Version, Uri Page)
 {
     public string Tag => $"v{Version}";
-    public string PackageName => $"DevWorkbench-{Tag}-win-x64.zip";
+    public string PackageName => $"DevWorkbench-{Tag}-{DesktopUpdates.PackageRuntimeIdentifier}.zip";
 }
 
 internal static class DesktopUpdates
@@ -66,8 +67,28 @@ internal static class DesktopUpdates
     private static readonly HttpClient ReleaseClient = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     private static readonly HttpClient DownloadClient = new(new HttpClientHandler { UseCookies = false });
 
-    internal static Task<DesktopRelease?> CheckAsync(UpdateChannel channel, CancellationToken token) =>
-        channel == UpdateChannel.Preview ? CheckPreviewAsync(token) : CheckReleaseAsync(token);
+    internal static string? PackageRuntimeIdentifier { get; } = RuntimeInformation.ProcessArchitecture switch
+    {
+        Architecture.X86 => "win-x86",
+        Architecture.X64 => "win-x64",
+        _ => null
+    };
+
+    internal static async Task<DesktopRelease?> CheckAsync(UpdateChannel channel, CancellationToken token)
+    {
+        var release = channel == UpdateChannel.Preview ? await CheckPreviewAsync(token) : await CheckReleaseAsync(token);
+        if (release is null || release.Version.CompareTo(CurrentVersion) <= 0)
+            return release;
+        if (PackageRuntimeIdentifier is null)
+            return null;
+
+        using var response = await DownloadClient.GetAsync(ManifestUrl(release), token);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return null;
+        response.EnsureSuccessStatusCode();
+        var manifest = await response.Content.ReadAsStringAsync(token);
+        return FindChecksum(manifest, release.PackageName) is null ? null : release;
+    }
 
     private static DesktopVersion ReadCurrentVersion()
     {
@@ -135,13 +156,13 @@ internal static class DesktopUpdates
 
     internal static async Task DownloadAsync(DesktopRelease release, string destination, CancellationToken token)
     {
-        var baseUrl = $"{Project}/releases/download/{release.Tag}";
-        var manifest = await DownloadClient.GetStringAsync($"{baseUrl}/SHA256SUMS.txt", token);
-        var checksum = ReadChecksum(manifest, release.PackageName);
+        var manifest = await DownloadClient.GetStringAsync(ManifestUrl(release), token);
+        var checksum = FindChecksum(manifest, release.PackageName)
+            ?? throw new InvalidDataException(UiText.Get("发布校验清单缺少此更新包的 SHA-256。"));
         var temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".DevWorkbench-{Guid.NewGuid():N}.tmp");
         try
         {
-            using var response = await DownloadClient.GetAsync($"{baseUrl}/{release.PackageName}",
+            using var response = await DownloadClient.GetAsync($"{DownloadBaseUrl(release)}/{release.PackageName}",
                 HttpCompletionOption.ResponseHeadersRead, token);
             response.EnsureSuccessStatusCode();
             await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
@@ -172,7 +193,11 @@ internal static class DesktopUpdates
         }
     }
 
-    private static string ReadChecksum(string manifest, string package)
+    private static string DownloadBaseUrl(DesktopRelease release) => $"{Project}/releases/download/{release.Tag}";
+
+    private static string ManifestUrl(DesktopRelease release) => $"{DownloadBaseUrl(release)}/SHA256SUMS.txt";
+
+    private static string? FindChecksum(string manifest, string package)
     {
         foreach (var line in manifest.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -181,6 +206,6 @@ internal static class DesktopUpdates
                 && checksum.Length == 64 && checksum.All(Uri.IsHexDigit))
                 return checksum;
         }
-        throw new InvalidDataException(UiText.Get("发布校验清单缺少此更新包的 SHA-256。"));
+        return null;
     }
 }

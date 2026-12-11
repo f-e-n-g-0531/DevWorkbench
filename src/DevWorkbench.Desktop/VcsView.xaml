@@ -167,7 +167,6 @@
             <Setter Property="FontFamily" Value="{StaticResource DiffCodeFont}" />
             <Setter Property="FontSize" Value="{StaticResource DiffCodeFontSize}" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="ContextMenu" Value="{Binding ContextMenu, RelativeSource={RelativeSource AncestorType=DataGrid}}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
@@ -789,7 +788,7 @@
                                         </WrapPanel>
                                     </DockPanel>
                                 </Border>
-                                <Grid>
+                                <Grid x:Name="DiffTextSurface">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="*" />
                                         <RowDefinition Height="Auto" />

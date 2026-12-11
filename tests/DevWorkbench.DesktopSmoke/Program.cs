@@ -327,8 +327,8 @@ static async Task CheckNavigation(AutomationElement window, CancellationToken to
     var navigation = await Control(window, "Navigation", token);
     var tabs = navigation.FindAll(TreeScope.Children,
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-    Require(tabs.Count == 1 && tabs[0].Current.Name == "版本变更",
-        "Top navigation must show only the Version Changes module.");
+    Require(tabs.Count == 2 && tabs[0].Current.Name == "版本变更" && tabs[1].Current.Name == "代码报告",
+        "Top navigation must show Version Changes and Code Report.");
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
     Console.WriteLine("PASS: top navigation opened directly to Version Changes");
 }

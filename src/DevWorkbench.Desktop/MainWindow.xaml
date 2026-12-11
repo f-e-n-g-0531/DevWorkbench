@@ -32,7 +32,7 @@
                         <ControlTemplate TargetType="TabItem">
                             <Grid Background="Transparent" MinHeight="32" Margin="0,0,4,0">
                                 <StackPanel Orientation="Horizontal" Margin="13,0" VerticalAlignment="Center">
-                                    <local:WorkbenchIcon x:Name="TabIcon" Data="{StaticResource IconBranch}"
+                                    <local:WorkbenchIcon x:Name="TabIcon" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
                                                          Foreground="{TemplateBinding Foreground}" Margin="0,0,7,0" />
                                     <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
                                 </StackPanel>
@@ -288,8 +288,11 @@
                     </Grid>
                 </ControlTemplate>
             </TabControl.Template>
-            <TabItem x:Name="VcsTab" Header="{local:Text '版本变更'}">
+            <TabItem x:Name="VcsTab" Header="{local:Text '版本变更'}" Tag="{StaticResource IconBranch}">
                 <local:VcsView x:Name="Vcs" />
+            </TabItem>
+            <TabItem x:Name="CodeReportTab" Header="{local:Text '代码报告'}" Tag="{StaticResource IconChanges}">
+                <local:CodeReportView x:Name="CodeReport" />
             </TabItem>
         </TabControl>
     </DockPanel>

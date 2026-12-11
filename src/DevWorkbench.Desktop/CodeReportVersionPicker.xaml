@@ -1,0 +1,34 @@
+<local:WorkbenchDialog x:Class="DevWorkbench.Desktop.CodeReportVersionPicker" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DevWorkbench.Desktop"
+    Width="620" Height="495" MinWidth="430" MinHeight="310"
+    ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Loaded="LoadCatalog" Closed="ClosePicker">
+    <DockPanel Margin="16">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Label x:Name="ScopeLabel" DockPanel.Dock="Left" Target="{Binding ElementName=ScopePicker}"
+                   Content="{local:Text '分支 / 标签'}" VerticalAlignment="Center" Padding="0,0,10,0" />
+            <ComboBox x:Name="ScopePicker" Style="{StaticResource CompactComboBox}" DisplayMemberPath="Display"
+                      SelectionChanged="SelectScope" />
+        </DockPanel>
+        <TextBlock x:Name="PickerStatus" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"
+                   Foreground="{DynamicResource WorkbenchMuted}" AutomationProperties.LiveSetting="Polite" />
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="ChooseButton" Content="{local:Text '选择'}" Click="ChooseVersion"
+                        Style="{StaticResource PrimaryButton}" IsDefault="True" IsEnabled="False" Margin="0,0,8,0" />
+                <Button Content="{local:Text '取消'}" IsCancel="True" />
+            </StackPanel>
+            <Button x:Name="MoreButton" HorizontalAlignment="Left" Content="{local:Text '载入更早记录'}"
+                    Visibility="Collapsed" Click="LoadOlder" />
+        </DockPanel>
+        <ListBox x:Name="VersionList" AutomationProperties.Name="{local:Text '可选版本'}"
+                 SelectionChanged="SelectVersion" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <TextBlock Text="{Binding Caption}" ToolTip="{Binding Caption}" TextTrimming="CharacterEllipsis" />
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+    </DockPanel>
+</local:WorkbenchDialog>

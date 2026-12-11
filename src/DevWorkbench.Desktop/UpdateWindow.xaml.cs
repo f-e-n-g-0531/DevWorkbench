@@ -132,7 +132,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
             UpdateStatus.Text = UiText.Format("版本 {0} 已准备就绪。重启后生效。", release.Version);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
-            or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException)
+            or BadImageFormatException or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException)
         {
             if (!_closed)
                 UpdateStatus.Text = error is OperationCanceledException ? UiText.Get("下载更新超时。") : UiText.Format("下载更新失败。{0}", error.Message);

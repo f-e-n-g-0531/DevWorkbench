@@ -5,10 +5,10 @@
 | 触发条件 | CI 执行内容 | 发行渠道 |
 | --- | --- | --- |
 | Pull Request、推送到 `main` | 还原依赖并构建 Windows 解决方案 | 日常构建 |
-| 推送 `vX.Y.Z-preview.N` 标签 | 校验版本、构建 Windows x64 发布目录、运行宿主验收和桌面冒烟、打包并核验 SHA-256 | Preview，标为 GitHub Pre-release |
-| 推送 `vX.Y.Z` 标签 | 校验版本、构建 Windows x64 发布目录、运行宿主验收和桌面冒烟、打包并核验 SHA-256 | Release，发布为 GitHub 正式发行版 |
+| 推送 `vX.Y.Z-preview.N` 标签 | 校验版本、为 Windows x64 和 x86 分别构建、运行宿主验收和桌面冒烟、打包并核验 SHA-256 | Preview，标为 GitHub Pre-release |
+| 推送 `vX.Y.Z` 标签 | 校验版本、为 Windows x64 和 x86 分别构建、运行宿主验收和桌面冒烟、打包并核验 SHA-256 | Release，发布为 GitHub 正式发行版 |
 
-Preview 和 Release 均由 GitHub Actions 构建、测试并发布。测试通过后，GitHub Releases 提供同一次流水线生成的 Windows x64 ZIP 和 `SHA256SUMS.txt`。 [工作流](../.github/workflows/windows.yml)
+Preview 和 Release 均由 GitHub Actions 构建、测试并发布。两个架构都通过测试后，GitHub Releases 提供 `win-x64.zip` 和 `win-x86.zip` 发行包，以及同时列出两个包的 `SHA256SUMS.txt`。 [工作流](../.github/workflows/windows.yml)
 
 1. 在 `Directory.Build.props` 设置 `Version`，将本次要发布的源码和版本号全部提交。
 2. 先推送源码分支到 GitHub，并确认远端分支包含该提交。
@@ -20,11 +20,11 @@ Preview 和 Release 均由 GitHub Actions 构建、测试并发布。测试通�
 
 「工程台 → 检查更新」默认使用 Release 渠道。选择 Preview 后，应用从 GitHub 的发行动态检查预览版，并记住渠道选择。
 
-发现新版本时，点击「下载更新」。应用会自动下载、校验并解开更新包。就绪后点击「重启并更新」，应用会更新当前安装并重新打开上次的工作区。应用内更新适用于安装目录可写的 Windows x64 版本。
+发现新版本时，点击「下载更新」。应用会自动下载、校验并解开与当前安装架构一致的更新包。就绪后点击「重启并更新」，应用会更新当前安装并重新打开上次的工作区。应用内更新支持安装目录可写的 Windows x64 和 x86 版本。
 
 ## 本地 EXE 构建和手动验证
 
-在仓库根目录使用 PowerShell、.NET 10 SDK 和对应架构的 .NET 10 Desktop Runtime。`Publish-Windows.ps1` 生成供本地运行的桌面 EXE 和任务宿主目录。运行脚本时使用新的输出目录。`-DotNet` 可指定本地 SDK 的 `dotnet.exe`。
+在仓库根目录使用 PowerShell、.NET 10 SDK 和对应架构的 .NET 10 Desktop Runtime。`Publish-Windows.ps1` 生成供本地运行的桌面 EXE 和任务宿主目录。以 `-RuntimeIdentifier win-x86` 构建 32 位版，默认输出到 `artifacts/publish/win-x86`。运行脚本时使用新的输出目录。`-DotNet` 可指定本地 SDK 的 `dotnet.exe`。
 
 ```powershell
 dotnet restore DevWorkbench.slnx

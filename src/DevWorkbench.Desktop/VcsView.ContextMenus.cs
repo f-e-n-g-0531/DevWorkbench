@@ -24,7 +24,7 @@ public partial class VcsView
         Attach(SideBySide, DiffMenu);
         Attach(RawDiff, DiffMenu);
 
-        static void Attach(Control owner, Action<Control, ContextMenu> populate)
+        void Attach(Control owner, Action<Control, ContextMenu> populate)
         {
             var menu = new ContextMenu { PlacementTarget = owner };
             owner.ContextMenu = menu;
@@ -34,7 +34,8 @@ public partial class VcsView
                 if (owner is ItemsControl list)
                 {
                     var row = target is DependencyObject element ? ItemsControl.ContainerFromElement(list, element) : null;
-                    if (row is not ListBoxItem { Content: VcsChange } && row is not DataGridRow { Item: DiffLine or HistoryRow })
+                    if (row is not ListBoxItem { Content: VcsChange } && row is not DataGridRow { Item: DiffLine or HistoryRow }
+                        && !(ReferenceEquals(owner, SideBySide) && HasDiffTextSelection))
                     {
                         e.Handled = true;
                         return;
@@ -100,7 +101,7 @@ public partial class VcsView
         {
             var text = SelectedDiffText() ?? (menu.Tag is DiffCodeTextBox { SelectionLength: > 0 } box ? box.SelectedSourceText : null);
             if (!string.IsNullOrEmpty(text))
-                AddMenuItem(menu, "DiffContextCopyText", UiText.Get("复制选中文本"), () => CopyContextText(text));
+                AddMenuItem(menu, "DiffContextCopyText", UiText.Get("复制选中文本"), () => CopyContextText(text), shortcut: "Ctrl+C");
             if (OldDiffColumn.Visibility == Visibility.Visible)
             {
                 AddMenuItem(menu, "DiffContextCopyBefore", UiText.Get("复制所选行（之前）"), () => CopyDiffRows("Before"));
@@ -161,10 +162,16 @@ public partial class VcsView
 
     private void CopyDiffSelection(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.C || Keyboard.Modifiers != ModifierKeys.Control)
+        if (e.Key is not (Key.C or Key.Insert) || Keyboard.Modifiers != ModifierKeys.Control)
             return;
 
-        var text = FindDiffTextBox(e.OriginalSource as DependencyObject);
+        CopyFormattedDiff(e.OriginalSource as DependencyObject);
+        e.Handled = true;
+    }
+
+    private void CopyFormattedDiff(DependencyObject? source)
+    {
+        var text = FindDiffTextBox(source);
         if (SelectedDiffText() is { Length: > 0 } range)
             CopyContextText(range);
         else if (text is DiffCodeTextBox { SelectionLength: > 0 } box)
@@ -176,7 +183,6 @@ public partial class VcsView
                 : null;
             CopyDiffRows(side);
         }
-        e.Handled = true;
     }
 
     private void CopyDiffRows(string? side)

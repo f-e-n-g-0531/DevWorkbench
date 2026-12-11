@@ -60,10 +60,10 @@ internal static partial class VcsReader
     }
 
     private static async Task<RevisionPair> ResolveSvnComparisonAsync(VcsRepository repository, string from, string to,
-        CancellationToken token, bool allowEmptyBase = false)
+        CancellationToken token, bool allowEmptyBase = false, string? fromTarget = null, string? toTarget = null)
     {
-        var oldInfo = SvnInfo(from, allowEmptyBase);
-        var newInfo = SvnInfo(to, allowMissing: false);
+        var oldInfo = SvnInfo(from, fromTarget ?? ".", allowEmptyBase);
+        var newInfo = SvnInfo(to, toTarget ?? ".", allowMissing: false);
         await Task.WhenAll(oldInfo, newInfo);
         var before = await oldInfo;
         var after = await newInfo ?? throw new InvalidDataException(UiText.Format("找不到 r{0} 对应的仓库路径。", to));
@@ -73,9 +73,9 @@ internal static partial class VcsReader
             throw new InvalidDataException(UiText.Get("无法确定 SVN 仓库根路径。"));
         return new("0", to, after.Root, after.Url, EmptyBase: true);
 
-        async Task<(string Url, string? Root)?> SvnInfo(string revision, bool allowMissing)
+        async Task<(string Url, string? Root)?> SvnInfo(string revision, string target, bool allowMissing)
         {
-            var result = await RunAsync(repository, token, "info", "--xml", "-r", revision, "--", ".");
+            var result = await RunAsync(repository, token, "info", "--xml", "-r", revision, "--", target);
             if (result.ExitCode != 0)
             {
                 if (allowMissing && (result.Error.Contains("E195012:", StringComparison.Ordinal)

@@ -180,7 +180,7 @@ public sealed class TaskHostClient(HostProfile profile)
                 return;
             try
             {
-                if (!string.Equals(host.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(WindowsProcess.ReadExecutablePath(host), executable, StringComparison.OrdinalIgnoreCase))
                     return;
                 await WriteRequestAsync(pipe, "shutdown", null, token).ConfigureAwait(false);
                 await ReadResponseAsync<bool>(pipe, token).ConfigureAwait(false);

@@ -11,11 +11,16 @@ permissions:
 
 jobs:
   build:
-    name: Windows x64 build and release validation
+    name: Windows ${{ matrix.rid }} build and release validation
     runs-on: windows-2025
     timeout-minutes: 20
-    outputs:
-      channel: ${{ steps.version.outputs.channel }}
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: ${{ fromJSON(github.ref_type == 'tag' && '["win-x64", "win-x86"]' || '["win-x64"]') }}
+    env:
+      PUBLISH_RID: ${{ matrix.rid }}
+      PUBLISH_DIRECTORY: artifacts/publish/${{ matrix.rid }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -34,30 +39,59 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Verify release tag and determine channel
-        id: version
+      - name: Verify release tag
         if: github.ref_type == 'tag'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $version = dotnet msbuild src/DevWorkbench.Desktop/DevWorkbench.Desktop.csproj -nologo -getProperty:Version
           $number = '(?:0|[1-9][0-9]*)'
-          $tagPattern = "^v$number\.$number\.$number(?<preview>-preview\.[1-9][0-9]*)?$"
+          $tagPattern = "^v$number\.$number\.$number(-preview\.[1-9][0-9]*)?$"
           if ($env:GITHUB_REF_NAME -cne "v$version" -or -not ($env:GITHUB_REF_NAME -cmatch $tagPattern)) {
             throw "Release tag '$env:GITHUB_REF_NAME' does not match application version '$version'."
           }
-          $channel = if ($Matches['preview']) { 'preview' } else { 'release' }
-          "channel=$channel" >> $env:GITHUB_OUTPUT
       - name: Restore and build
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet restore DevWorkbench.slnx
           dotnet build DevWorkbench.slnx -c Release --no-restore
-      - name: Publish Windows x64
+      - name: Publish Windows package
         if: github.ref_type == 'tag'
         shell: pwsh
-        run: ./scripts/Publish-Windows.ps1 -OutputDirectory artifacts/publish/win-x64
+        run: ./scripts/Publish-Windows.ps1 -RuntimeIdentifier $env:PUBLISH_RID -OutputDirectory $env:PUBLISH_DIRECTORY
+      - name: Verify package architecture
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $expected = if ($env:PUBLISH_RID -eq 'win-x86') { 0x014c } else { 0x8664 }
+          foreach ($file in 'DevWorkbench.exe', 'host/DevWorkbench.TaskHost.exe', 'host/e_sqlite3.dll') {
+            $path = Join-Path $env:PUBLISH_DIRECTORY $file
+            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead((Resolve-Path -LiteralPath $path).Path))
+            try {
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $expected) {
+                throw "Unexpected architecture in $path for $env:PUBLISH_RID."
+              }
+            } finally {
+              $reader.Dispose()
+            }
+          }
+      - name: Install .NET 10 Desktop Runtime x86
+        if: github.ref_type == 'tag' && matrix.rid == 'win-x86'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $install = Join-Path $env:RUNNER_TEMP 'dotnet-install.ps1'
+          $runtime = Join-Path $env:RUNNER_TEMP 'dotnet-x86'
+          Invoke-WebRequest 'https://dot.net/v1/dotnet-install.ps1' -OutFile $install
+          & $install -Channel 10.0 -Runtime windowsdesktop -Architecture x86 -InstallDir $runtime -NoPath
+          $runtimes = & (Join-Path $runtime 'dotnet.exe') --list-runtimes
+          if (-not ($runtimes -match '^Microsoft\.WindowsDesktop\.App 10\.0\.')) {
+            throw 'The .NET 10 Desktop Runtime x86 is missing.'
+          }
+          "DOTNET_ROOT_X86=$runtime" >> $env:GITHUB_ENV
       - name: Install Subversion tools
         if: github.ref_type == 'tag'
         shell: pwsh
@@ -77,29 +111,31 @@ jobs:
         if: github.ref_type == 'tag'
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           & ./tests/DevWorkbench.Acceptance/bin/Release/net10.0-windows/DevWorkbench.Acceptance.exe `
-            artifacts/publish/win-x64/host/DevWorkbench.TaskHost.exe `
+            (Join-Path $env:PUBLISH_DIRECTORY 'host/DevWorkbench.TaskHost.exe') `
             tests/DevWorkbench.TestHost/bin/Release/net10.0-windows/DevWorkbench.TestHost.exe `
             artifacts/acceptance
       - name: Run desktop smoke tests
         if: github.ref_type == 'tag'
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           & ./tests/DevWorkbench.DesktopSmoke/bin/Release/net10.0-windows/DevWorkbench.DesktopSmoke.exe `
-            artifacts/publish/win-x64 artifacts/desktop-smoke
+            $env:PUBLISH_DIRECTORY artifacts/desktop-smoke
       - name: Archive tested release
         if: github.ref_type == 'tag'
         shell: pwsh
         run: |
-          $bundle = "DevWorkbench-$env:GITHUB_REF_NAME-win-x64.zip"
+          $bundle = "DevWorkbench-$env:GITHUB_REF_NAME-$env:PUBLISH_RID.zip"
           New-Item -ItemType Directory -Path artifacts/release | Out-Null
-          Compress-Archive -Path artifacts/publish/win-x64/* -DestinationPath "artifacts/release/$bundle"
+          Compress-Archive -Path "$env:PUBLISH_DIRECTORY/*" -DestinationPath "artifacts/release/$bundle"
           $hash = (Get-FileHash -LiteralPath "artifacts/release/$bundle" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $bundle" | Set-Content -LiteralPath artifacts/release/SHA256SUMS.txt -Encoding ascii
+          "$hash  $bundle" | Set-Content -LiteralPath "artifacts/release/$env:PUBLISH_RID.sha256" -Encoding ascii
       - uses: actions/upload-artifact@v4
         if: github.ref_type == 'tag'
         with:
-          name: windows-release
+          name: windows-release-${{ matrix.rid }}
           path: artifacts/release/
           if-no-files-found: error
 
@@ -117,22 +153,23 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: windows-release
+          pattern: windows-release-*
           path: release
+          merge-multiple: true
       - name: Verify and publish
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_CHANNEL: ${{ needs.build.outputs.channel }}
         run: |
+          bundles=("DevWorkbench-$GITHUB_REF_NAME-win-x64.zip" "DevWorkbench-$GITHUB_REF_NAME-win-x86.zip")
+          tr -d '\r' < win-x64.sha256 > SHA256SUMS.txt
+          tr -d '\r' < win-x86.sha256 >> SHA256SUMS.txt
           sha256sum --strict --check SHA256SUMS.txt
           release_flags=()
-          case "$RELEASE_CHANNEL" in
-            preview) release_flags+=(--prerelease --latest=false) ;;
-            release) ;;
-            *) echo "Unexpected release channel: $RELEASE_CHANNEL" >&2; exit 1 ;;
-          esac
+          if [[ "$GITHUB_REF_NAME" == *-preview.* ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
           gh release create "$GITHUB_REF_NAME" \
-            "DevWorkbench-$GITHUB_REF_NAME-win-x64.zip" SHA256SUMS.txt \
+            "${bundles[@]}" SHA256SUMS.txt \
             --verify-tag --title "DevWorkbench $GITHUB_REF_NAME" --notes-from-tag "${release_flags[@]}"
