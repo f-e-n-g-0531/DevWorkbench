@@ -32,8 +32,8 @@
                         <ControlTemplate TargetType="TabItem">
                             <Grid Background="Transparent" MinHeight="37" Margin="0,0,4,0">
                                 <StackPanel Orientation="Horizontal" Margin="13,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="TabIcon" Style="{StaticResource WorkbenchIcon}" Text="{TemplateBinding Tag}"
-                                               Foreground="{TemplateBinding Foreground}" Margin="0,0,7,0" />
+                                    <local:WorkbenchIcon x:Name="TabIcon" Data="{StaticResource IconBranch}"
+                                                         Foreground="{TemplateBinding Foreground}" Margin="0,0,7,0" />
                                     <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
                                 </StackPanel>
                                 <Border x:Name="TabUnderline" Width="24" Height="2" CornerRadius="1"
@@ -87,23 +87,28 @@
                 </StackPanel>
                 </Border>
                 <Menu Background="Transparent" VerticalAlignment="Center">
-                    <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}" FontWeight="SemiBold"
-                              AutomationProperties.Name="{local:Text '工程台'}">
+                    <MenuItem x:Name="WorkspaceMenu" Style="{StaticResource WorkbenchMenuBarItem}" FontWeight="SemiBold"
+                              AutomationProperties.Name="{Binding Text, ElementName=WorkspaceMenuLabel}">
+                        <MenuItem.Header>
+                            <TextBlock x:Name="WorkspaceMenuLabel" Text="{local:Text '工作区'}" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+                        </MenuItem.Header>
                         <MenuItem x:Name="BrowseButton" Header="{local:Text '打开工作区…'}" Click="Browse">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xED25;" /></MenuItem.Icon>
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFolderOpen}" /></MenuItem.Icon>
                         </MenuItem>
+                        <MenuItem x:Name="RecentMenu" Header="{local:Text '最近工作区'}" />
+                        <MenuItem x:Name="RefreshButton" Header="{local:Text '刷新工作区'}" InputGestureText="F5" Click="Refresh">
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconRefresh}" /></MenuItem.Icon>
+                        </MenuItem>
+                        <Separator />
                         <MenuItem x:Name="RepositoryMenu" Header="{local:Text 'Git 仓库'}">
                             <MenuItem x:Name="InitRepository" Header="{local:Text '初始化 Git 仓库…'}" Click="CreateRepository" />
                             <MenuItem x:Name="CloneRepository" Header="{local:Text '克隆 Git 仓库…'}" Click="CreateRepository" />
                         </MenuItem>
                         <MenuItem x:Name="CheckoutSvnRepository" Header="{local:Text '拉取 SVN 仓库…'}" Click="CreateRepository" />
-                        <MenuItem x:Name="RecentMenu" Header="{local:Text '最近工作区'}" />
-                        <MenuItem x:Name="RefreshButton" Header="{local:Text '刷新工作区'}" InputGestureText="F5" Click="Refresh">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE72C;" /></MenuItem.Icon>
-                        </MenuItem>
-                        <Separator />
+                    </MenuItem>
+                    <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE81C;" /></MenuItem.Icon>
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconHistory}" /></MenuItem.Icon>
                         </MenuItem>
                         <MenuItem x:Name="ReconnectButton" Header="{local:Text '连接任务宿主'}" Click="Reconnect" />
                     </MenuItem>
@@ -155,13 +160,13 @@
                     </MenuItem>
                     <MenuItem x:Name="GitRemoteMenu" Header="{local:Text '远端'}" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE895;" /></MenuItem.Icon>
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFetch}" /></MenuItem.Icon>
                         </MenuItem>
                         <MenuItem x:Name="GitPull" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE896;" /></MenuItem.Icon>
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPull}" /></MenuItem.Icon>
                         </MenuItem>
                         <MenuItem x:Name="GitPush" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE898;" /></MenuItem.Icon>
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPush}" /></MenuItem.Icon>
                         </MenuItem>
                         <Separator />
                         <MenuItem x:Name="GitAddRemote" Header="{local:Text '添加远端…'}" Tag="AddRemote" Click="RunGitAction" />
@@ -171,10 +176,10 @@
                     </MenuItem>
                     <MenuItem x:Name="GitStashMenu" Header="{local:Text '贮藏'}" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem x:Name="GitSaveStash" Header="{local:Text '保存贮藏…'}" Tag="SaveStash" Click="RunGitAction">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE74E;" /></MenuItem.Icon>
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconStash}" /></MenuItem.Icon>
                         </MenuItem>
                         <MenuItem x:Name="GitApplyStash" Header="{local:Text '应用贮藏…'}" Tag="ApplyStash" Click="RunGitAction">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE7A7;" /></MenuItem.Icon>
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconApplyStash}" /></MenuItem.Icon>
                         </MenuItem>
                         <MenuItem Header="{local:Text '弹出贮藏…'}" Tag="PopStash" Click="RunGitAction" />
                         <MenuItem Header="{local:Text '删除贮藏…'}" Tag="DropStash" Click="RunGitAction" />
@@ -221,7 +226,7 @@
                     <MenuItem x:Name="SvnMenu" Header="SVN" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <Separator />
                         <MenuItem x:Name="SvnUpdate" Header="{local:Text '拉取（更新工作副本）…'}" Click="UpdateSvn">
-                            <MenuItem.Icon><TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE896;" /></MenuItem.Icon>
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPull}" /></MenuItem.Icon>
                         </MenuItem>
                         <Separator />
                         <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowSvnChanges" />
@@ -255,7 +260,7 @@
                     </Grid>
                 </ControlTemplate>
             </TabControl.Template>
-            <TabItem x:Name="VcsTab" Header="{local:Text '版本变更'}" Tag="&#xE943;">
+            <TabItem x:Name="VcsTab" Header="{local:Text '版本变更'}">
                 <local:VcsView x:Name="Vcs" />
             </TabItem>
         </TabControl>

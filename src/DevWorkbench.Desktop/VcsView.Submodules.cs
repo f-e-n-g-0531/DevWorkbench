@@ -160,6 +160,8 @@ public partial class VcsView
 
     private void OpenSubmodule(VcsRepository parent, string relative)
     {
+        if (_workspace is not { } workspace)
+            return;
         if (VcsReader.FindSubmoduleDirectory(parent.Path, relative) is not { } path)
         {
             RepositoryStatus.Text = UiText.Get("子模块尚未检出，请先初始化或更新。");
@@ -174,36 +176,42 @@ public partial class VcsView
             child = new(path, RepositoryKind.Git) { Session = _session };
             SetRepositories([.. tabs, child], parent);
         }
+        try
+        {
+            _session?.RememberOpenedSubmodule(workspace.Id, path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ToolTip = UiText.Format("无法保存已打开的子模块。{0}", error.Message);
+        }
         RepositoryTabs.SelectedItem = child;
     }
 
     private static async Task<VcsRepository[]> DiscoverWithSubmodulesAsync(string root, int maxDepth,
-        VcsRepository[] openTabs, string? saved, CancellationToken token)
+        string[] openedSubmodules, VcsRepository[] openTabs, string? saved, CancellationToken token)
     {
         var discovered = VcsReader.Discover(root, maxDepth, token);
-        var paths = openTabs.Where(repository => repository.Kind == RepositoryKind.Git).Select(repository => repository.Path);
+        var paths = openedSubmodules.Concat(openTabs.Where(repository => repository.Kind == RepositoryKind.Git)
+            .Select(repository => repository.Path));
         const string gitKeyPrefix = "Git\n";
         if (saved?.StartsWith(gitKeyPrefix, StringComparison.Ordinal) == true)
             paths = paths.Append(saved[gitKeyPrefix.Length..]);
 
         var result = new List<VcsRepository>(discovered);
+        var seen = discovered.Where(repository => repository.Kind == RepositoryKind.Git)
+            .Select(repository => repository.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var path in paths)
         {
             token.ThrowIfCancellationRequested();
-            if (!Path.IsPathFullyQualified(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0
-                || result.Any(repository => repository.Kind == RepositoryKind.Git
-                    && string.Equals(repository.Path, path, StringComparison.OrdinalIgnoreCase)))
+            if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path)
+                || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || seen.Contains(path))
                 continue;
-            foreach (var parent in discovered.Where(repository => repository.Kind == RepositoryKind.Git))
-            {
-                var relative = Path.GetRelativePath(parent.Path, path);
-                if (VcsReader.FindSubmoduleDirectory(parent.Path, relative) is not { } resolved)
-                    continue;
-                var candidate = new VcsRepository(resolved, RepositoryKind.Git);
-                if (await VcsReader.IsGitSubmoduleAsync(candidate, token))
-                    result.Add(candidate);
-                break;
-            }
+            var relative = Path.GetRelativePath(root, path);
+            if (VcsReader.FindSubmoduleDirectory(root, relative) is not { } resolved || !seen.Add(resolved))
+                continue;
+            var candidate = new VcsRepository(resolved, RepositoryKind.Git);
+            if (await VcsReader.IsGitSubmoduleAsync(candidate, token))
+                result.Add(candidate);
         }
         return result.ToArray();
     }

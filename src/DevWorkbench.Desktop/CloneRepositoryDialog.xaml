@@ -11,8 +11,7 @@
         </Grid.ColumnDefinitions>
         <Border Width="49" Height="49" CornerRadius="12" HorizontalAlignment="Left" VerticalAlignment="Top"
                 Margin="0,2,0,0" Background="{DynamicResource WorkbenchSelected}">
-            <TextBlock Text="&#xE896;" FontSize="24" HorizontalAlignment="Center"
-                       Style="{StaticResource WorkbenchIcon}" />
+            <local:WorkbenchIcon Data="{StaticResource IconPull}" Width="24" Height="24" HorizontalAlignment="Center" />
         </Border>
         <StackPanel Grid.Column="1">
             <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="16" FontWeight="SemiBold" />
@@ -46,7 +45,7 @@
                 <DockPanel Grid.Row="2" Grid.Column="1">
                     <Button DockPanel.Dock="Right" Click="BrowseParent" Width="29" Padding="0" Margin="4,0,0,0"
                             ToolTip="{local:Text '选择父目录'}" AutomationProperties.Name="{local:Text '选择父目录'}">
-                        <TextBlock Text="&#xE838;" Style="{StaticResource WorkbenchIcon}" />
+                        <local:WorkbenchIcon Data="{StaticResource IconFolderOpen}" />
                     </Button>
                     <TextBox x:Name="ParentFolder" Style="{StaticResource HintTextBox}" Tag="{local:Text '选择或输入父目录'}"
                              Padding="7,4" MinHeight="28" TextChanged="ChangeField" />

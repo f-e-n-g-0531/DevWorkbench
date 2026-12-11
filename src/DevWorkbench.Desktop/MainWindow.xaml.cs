@@ -738,7 +738,16 @@ public partial class MainWindow : Window
 
     private void ShowWorkspace()
     {
-        WorkbenchMenu.ToolTip = _workspace?.Path;
+        WorkspaceMenu.ToolTip = _workspace?.Path;
+        if (_workspace is { } workspace)
+        {
+            var folder = Path.GetFileName(Path.TrimEndingDirectorySeparator(workspace.Path));
+            WorkspaceMenuLabel.Text = UiText.Format("工作区 · {0}", folder.Length == 0 ? workspace.Path : folder);
+        }
+        else
+        {
+            WorkspaceMenuLabel.Text = UiText.Get("工作区");
+        }
         if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
             Vcs.ShowWorkspace(_workspace);
     }

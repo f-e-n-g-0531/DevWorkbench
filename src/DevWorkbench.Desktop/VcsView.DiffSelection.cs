@@ -38,18 +38,20 @@ public partial class VcsView
             || FindDiffTextBox(e.OriginalSource as DependencyObject) is not DiffCodeTextBox box)
             return;
         var index = DiffRowIndex(box);
-        if (index < 0 || box is not { Tag: string side, DataContext: DiffLine line }
-            || !SideBySide.CaptureMouse())
+        if (index < 0 || box is not { Tag: string side, DataContext: DiffLine line })
             return;
 
-        // Capture on the initial press before the cell's own mouse handler starts a selection.
+        // Capture extends dragging outside the grid. The selection inside it works without capture.
         e.Handled = true;
-        BeginDiffTextDrag(box, side, line, index, e.GetPosition(box));
+        var position = e.GetPosition(box);
+        var cell = FindDiffGridCell(box);
+        cell?.Focus();
+        BeginDiffTextDrag(box, side, line, index, position);
+        SideBySide.CaptureMouse();
     }
 
     private void BeginDiffTextDrag(DiffCodeTextBox box, string side, DiffLine line, int index, Point position)
     {
-        box.Focus();
         SideBySide.SelectedItem = line;
         var point = new DiffTextPoint(index, TextOffset(box, position));
         _dragAnchor = (side, point);
@@ -59,8 +61,13 @@ public partial class VcsView
 
     private void DragDiffTextSelection(object sender, MouseEventArgs e)
     {
-        if (e.LeftButton != MouseButtonState.Pressed || _dragAnchor is not { } anchor)
+        if (_dragAnchor is not { } anchor)
             return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            FinishDiffTextDrag();
+            return;
+        }
         var pointer = e.GetPosition(SideBySide);
         if (DiffScrollDirection(pointer) != 0)
         {
@@ -130,7 +137,7 @@ public partial class VcsView
     private void LoseDiffTextCapture(object sender, MouseEventArgs e)
     {
         if (ReferenceEquals(e.OriginalSource, SideBySide))
-            FinishDiffTextDrag();
+            _diffDragScroll?.Stop();
     }
 
     private void FinishDiffTextDrag()
@@ -179,6 +186,14 @@ public partial class VcsView
 
     private int DiffRowIndex(DependencyObject element) =>
         (ItemsControl.ContainerFromElement(SideBySide, element) as DataGridRow)?.GetIndex() ?? -1;
+
+    private static DataGridCell? FindDiffGridCell(DependencyObject element)
+    {
+        for (DependencyObject? node = element; node is not null && node is not DataGridRow; node = VisualTreeHelper.GetParent(node))
+            if (node is DataGridCell cell)
+                return cell;
+        return null;
+    }
 
     private string? SelectedDiffText()
     {

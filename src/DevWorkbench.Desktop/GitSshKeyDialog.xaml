@@ -7,7 +7,7 @@
     <DockPanel Margin="20">
         <Border DockPanel.Dock="Left" Width="46" Height="46" VerticalAlignment="Top" Margin="0,0,16,0"
                 CornerRadius="12" Background="{DynamicResource WorkbenchSelected}">
-            <TextBlock Text="&#xE192;" Style="{StaticResource WorkbenchIcon}" FontSize="22" HorizontalAlignment="Center" />
+            <local:WorkbenchIcon Data="{StaticResource IconKey}" Width="24" Height="24" HorizontalAlignment="Center" />
         </Border>
         <StackPanel>
             <TextBlock Text="{local:Text 'Ed25519 密钥'}" FontSize="16" FontWeight="SemiBold" />

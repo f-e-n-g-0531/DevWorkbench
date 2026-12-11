@@ -201,7 +201,7 @@ try
     await client.ShutdownAsync(token);
     // Allow for the 15-second host poll, a tick skipped during workspace changes, and the pipe timeout.
     await WaitText(window, "ConnectionText", "宿主未连接", token, timeout: TimeSpan.FromSeconds(35));
-    await InvokeMenu(window, "ReconnectButton", token);
+    await InvokeMenu(window, "WorkbenchMenu", "ReconnectButton", token);
     await WaitText(window, "ConnectionText", "宿主已连接", token);
     await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
     Require(await WorkspaceId(secondPath) == secondId, "Reconnect lost the selected workspace ID.");
@@ -527,7 +527,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await File.WriteAllTextAsync(Path.Combine(workspace, gitPath), "git-staged\n", token);
     await RunTool("git", workspace, token, "add", "--", gitPath);
     await File.WriteAllTextAsync(Path.Combine(workspace, gitPath), "git-uncommitted\n", token);
-    await InvokeMenu(window, "RefreshButton", token);
+    await InvokeMenu(window, "WorkspaceMenu", "RefreshButton", token);
     await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
     await Invoke(window, "CommitButton", token);
     await WaitText(window, "StagedHeading", "已暂存 (0)", token);
@@ -553,11 +553,11 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
     await WaitValue(window, "RawDiff", "+svn-uncommitted", token);
     await WaitValue(window, "RawDiff", "+工作区雾效参数", token);
-    await InvokeMenu(window, "RefreshButton", token);
+    await InvokeMenu(window, "WorkspaceMenu", "RefreshButton", token);
     await WaitValue(window, "RawDiff", "+svn-uncommitted", token);
     var working = Path.Combine(workspace, "svn-working");
     await File.WriteAllTextAsync(Path.Combine(working, "svn-notes.txt"), "retain this file\n", token);
-    await InvokeMenu(window, "RefreshButton", token);
+    await InvokeMenu(window, "WorkspaceMenu", "RefreshButton", token);
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 2 项变更", token);
     await SelectItem(await Control(window, "ChangedFiles", token), "svn-notes.txt", token);
     await Invoke(window, "StageButton", token);
@@ -659,7 +659,7 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     baseline[2] = "second edit";
     baseline[22] = "third edit across hunks";
     await File.WriteAllLinesAsync(patchFile, baseline, token);
-    await InvokeMenu(window, "RefreshButton", token);
+    await InvokeMenu(window, "WorkspaceMenu", "RefreshButton", token);
     await WaitText(window, "RepositoryStatus", "ui-branch → origin/ui-branch [+1 -0] · 3 项变更", token);
     await SelectItem(await Control(window, "ChangedFiles", token), patchPath, token);
     await WaitValue(window, "RawDiff", "+third edit across hunks", token);
@@ -707,7 +707,7 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await File.WriteAllTextAsync(encodingPath, "旧版颜色参数\n", gbk, token);
     await RunTool("git", workspace, token, "add", "--", "encoding.txt");
     await File.WriteAllTextAsync(encodingPath, "新版着色参数\n", utf8Bom, token);
-    await InvokeMenu(window, "RefreshButton", token);
+    await InvokeMenu(window, "WorkspaceMenu", "RefreshButton", token);
     await SelectItem(await Control(window, "ChangedFiles", token), "encoding.txt", token);
     await WaitValue(window, "RawDiff", "旧版颜色参数", token);
     await WaitValue(window, "RawDiff", "新版着色参数", token);
@@ -824,7 +824,7 @@ static AutomationElement? FindWindow(Process app, AutomationProperty property, s
 
 static async Task PickDirectory(Process app, AutomationElement window, string path, CancellationToken token)
 {
-    await InvokeMenu(window, "BrowseButton", token);
+    await InvokeMenu(window, "WorkspaceMenu", "BrowseButton", token);
     var dialog = await FindDialog(app, window, "选择工作区目录", token);
     await SetNativePath(dialog, path, token);
     await Invoke(dialog, "1", token);
@@ -889,8 +889,8 @@ static AutomationElement? FindNativeDialog(Process app, AutomationElement window
 
 static async Task ReopenRecent(AutomationElement window, string path, CancellationToken token)
 {
-    var workbench = await Control(window, "WorkbenchMenu", token);
-    var recent = await OpenMenuChild(workbench, menu => menu.Current.AutomationId == "RecentMenu", "RecentMenu", token);
+    var workspace = await Control(window, "WorkspaceMenu", token);
+    var recent = await OpenMenuChild(workspace, menu => menu.Current.AutomationId == "RecentMenu", "RecentMenu", token);
     var entry = await OpenMenuChild(recent, menu => menu.Current.Name == path
         || menu.Current.Name.StartsWith($"{path}（", StringComparison.Ordinal), $"recent workspace {path}", token);
     ((InvokePattern)entry.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
@@ -920,10 +920,10 @@ static async Task<AutomationElement> OpenMenuChild(AutomationElement parent, Fun
     }
 }
 
-static async Task InvokeMenu(AutomationElement window, string id, CancellationToken token)
+static async Task InvokeMenu(AutomationElement window, string parentId, string id, CancellationToken token)
 {
-    var workbench = await Control(window, "WorkbenchMenu", token);
-    var item = await OpenMenuChild(workbench, menu => menu.Current.AutomationId == id, id, token);
+    var parent = await Control(window, parentId, token);
+    var item = await OpenMenuChild(parent, menu => menu.Current.AutomationId == id, id, token);
     ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
 }
 
@@ -1010,7 +1010,7 @@ static Task<AutomationElement> WaitText(AutomationElement window, string id, str
 
 static async Task WaitOperation(Process app, AutomationElement window, string expected, CancellationToken token, bool prefix = false)
 {
-    await InvokeMenu(window, "OpenVcsOperationLog", token);
+    await InvokeMenu(window, "WorkbenchMenu", "OpenVcsOperationLog", token);
     var log = await FindDialog(app, window, "版本控制日志", token);
     try
     {

@@ -24,12 +24,12 @@ internal sealed class GitOperationDialog : WorkbenchDialog
     internal GitOperationDialog(GitAction action, GitRepositoryState state, GitLocalBranch? branch = null,
         GitRemoteBranch? remoteBranch = null)
     {
-        var (title, description, glyph) = action switch
+        var (title, description, iconResource) = action switch
         {
-            GitAction.Fetch => (UiText.Get("获取"), UiText.Get("从远端仓库获取最新变更"), "\uE896"),
-            GitAction.Pull => (UiText.Get("拉取"), UiText.Get("把远端分支的变更整合到当前本地分支"), "\uE896"),
-            GitAction.Push => (UiText.Get("推送"), UiText.Get("将本地分支推送到远端仓库"), "\uE898"),
-            GitAction.SaveStash => (UiText.Get("保存贮藏"), UiText.Get("将工作区的本地改动保存到新的贮藏"), "\uE7B8"),
+            GitAction.Fetch => (UiText.Get("获取"), UiText.Get("从远端仓库获取最新变更"), "IconFetch"),
+            GitAction.Pull => (UiText.Get("拉取"), UiText.Get("把远端分支的变更整合到当前本地分支"), "IconPull"),
+            GitAction.Push => (UiText.Get("推送"), UiText.Get("将本地分支推送到远端仓库"), "IconPush"),
+            GitAction.SaveStash => (UiText.Get("保存贮藏"), UiText.Get("将工作区的本地改动保存到新的贮藏"), "IconStash"),
             _ => throw new InvalidDataException(UiText.Get("不支持此 Git 操作。"))
         };
         Title = title;
@@ -53,12 +53,11 @@ internal sealed class GitOperationDialog : WorkbenchDialog
         body.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         layout.Children.Add(body);
 
-        var icon = new TextBlock
+        var icon = new WorkbenchIcon
         {
-            Text = glyph, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            Data = (Geometry)FindResource(iconResource), Width = 24, Height = 24,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
-        icon.SetResourceReference(StyleProperty, "WorkbenchIcon");
-        icon.FontSize = 24;
         var emblem = new Border
         {
             Width = 51, Height = 51, CornerRadius = new(26), BorderThickness = new(1),
@@ -85,7 +84,8 @@ internal sealed class GitOperationDialog : WorkbenchDialog
 
         var close = new Button
         {
-            Content = "×", FontSize = 16, Padding = new(5, 0, 5, 0), Margin = new(0, 4, 5, 0),
+            Content = (Geometry)FindResource("IconClose"), ContentTemplate = (DataTemplate)FindResource("IconOnlyContent"),
+            Padding = new(5, 0, 5, 0), Margin = new(0, 4, 5, 0),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, ToolTip = UiText.Get("关闭")
         };
         close.SetResourceReference(StyleProperty, "ToolbarButton");

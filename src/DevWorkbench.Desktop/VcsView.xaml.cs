@@ -156,7 +156,16 @@ public partial class VcsView : UserControl
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
         }
-        await RunAsync(token => Task.Run(() => DiscoverWithSubmodulesAsync(workspace.Path, depth, openTabs, saved, token), token),
+        string[] openedSubmodules = [];
+        try
+        {
+            openedSubmodules = _session?.ReadOpenedSubmodules(workspace.Id) ?? [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+        await RunAsync(token => Task.Run(() => DiscoverWithSubmodulesAsync(workspace.Path, depth,
+                openedSubmodules, openTabs, saved, token), token),
             discovered =>
             {
                 var repositories = discovered.Select(repository => repository with { Session = _session }).ToArray();

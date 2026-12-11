@@ -203,6 +203,45 @@ internal sealed class DesktopSession(HostProfile profile)
     internal void RememberRepository(Guid workspaceId, string key) =>
         WritePreference(RepositoryPath(workspaceId), key);
 
+    private string OpenedSubmodulesPath(Guid workspaceId) =>
+        Path.Combine(profile.DataRoot, $"desktop-opened-submodules-{workspaceId:N}.json");
+
+    internal string[] ReadOpenedSubmodules(Guid workspaceId)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<string[]>(File.ReadAllText(OpenedSubmodulesPath(workspaceId))) ?? [];
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or JsonException)
+        {
+            return [];
+        }
+    }
+
+    internal void RememberOpenedSubmodule(Guid workspaceId, string path)
+    {
+        using var mutex = new Mutex(false, $@"Local\{profile.PipeName}.DesktopOpenedSubmodules.{workspaceId:N}");
+        try
+        {
+            if (!mutex.WaitOne(TimeSpan.FromSeconds(1)))
+                throw new IOException(UiText.Get("仓库标签记录正在使用。"));
+        }
+        catch (AbandonedMutexException)
+        {
+            // The previous writer exited. The last atomic snapshot is still readable.
+        }
+        try
+        {
+            var paths = ReadOpenedSubmodules(workspaceId);
+            if (!paths.Contains(path, StringComparer.OrdinalIgnoreCase))
+                WritePreference(OpenedSubmodulesPath(workspaceId), JsonSerializer.Serialize<string[]>([.. paths, path]));
+        }
+        finally
+        {
+            mutex.ReleaseMutex();
+        }
+    }
+
     internal RepositoryAuthentication? ReadAuthentication(VcsRepository repository) =>
         ReadAuthenticationFile(AuthenticationPath(repository), UiText.Get("项目"));
 

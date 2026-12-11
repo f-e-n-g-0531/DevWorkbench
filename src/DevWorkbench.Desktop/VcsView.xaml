@@ -55,9 +55,8 @@
                                     <Ellipse x:Name="CurrentBranchMark" DockPanel.Dock="Left" Width="5" Height="5" Margin="0,0,5,0"
                                              Fill="{DynamicResource WorkbenchAccent}" VerticalAlignment="Center"
                                              Visibility="Collapsed" />
-                                    <TextBlock x:Name="ReferenceIcon" DockPanel.Dock="Left" Margin="0,0,7,0"
-                                               Style="{StaticResource WorkbenchIcon}" Foreground="{DynamicResource WorkbenchMuted}"
-                                               Text="&#xE943;" />
+                                    <local:WorkbenchIcon x:Name="ReferenceIcon" DockPanel.Dock="Left" Margin="0,0,7,0"
+                                                         Foreground="{DynamicResource WorkbenchMuted}" Data="{StaticResource IconBranch}" />
                                     <ContentPresenter x:Name="PART_Header" ContentSource="Header" VerticalAlignment="Center" />
                                 </DockPanel>
                             </Border>
@@ -68,19 +67,26 @@
                                 <Setter TargetName="Expander" Property="Visibility" Value="Hidden" />
                             </Trigger>
                             <Trigger Property="HasItems" Value="True">
-                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE8B7;" />
+                                <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconFolder}" />
                             </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="HasItems" Value="True" />
+                                    <Condition Property="IsExpanded" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconFolderOpen}" />
+                            </MultiTrigger>
                             <DataTrigger Binding="{Binding Tag.Group, RelativeSource={RelativeSource TemplatedParent}}" Value="标签">
-                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE8EC;" />
+                                <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconTag}" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding Tag.Group, RelativeSource={RelativeSource TemplatedParent}}" Value="远端分支">
-                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE895;" />
+                                <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconRemote}" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding Tag.Group, RelativeSource={RelativeSource TemplatedParent}}" Value="贮藏">
-                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE74E;" />
+                                <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconStash}" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding Tag.Group, RelativeSource={RelativeSource TemplatedParent}}" Value="子模块">
-                                <Setter TargetName="ReferenceIcon" Property="Text" Value="&#xE71B;" />
+                                <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconSubmodule}" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding Tag.CanOpen, RelativeSource={RelativeSource TemplatedParent}}" Value="False">
                                 <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
@@ -93,6 +99,7 @@
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="ReferenceSurface" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
+                                <Setter TargetName="ReferenceIcon" Property="Foreground" Value="{DynamicResource WorkbenchAccent}" />
                             </Trigger>
                             <DataTrigger Binding="{Binding ContextMenu.IsOpen, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
                                 <Setter TargetName="ReferenceSurface" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
@@ -171,15 +178,20 @@
         <Style x:Key="DiffToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
             <Setter Property="Width" Value="25" />
             <Setter Property="Padding" Value="0" />
-            <Setter Property="FontSize" Value="14" />
             <Setter Property="Margin" Value="1,0" />
+            <Setter Property="ContentTemplate" Value="{StaticResource IconOnlyContent}" />
             <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource WorkbenchAccent}" />
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="DiffToolButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
             <Setter Property="Width" Value="25" />
             <Setter Property="Padding" Value="0" />
-            <Setter Property="FontSize" Value="14" />
             <Setter Property="Margin" Value="1,0" />
+            <Setter Property="ContentTemplate" Value="{StaticResource IconOnlyContent}" />
             <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
         </Style>
         <Style x:Key="RemovedText" TargetType="TextBox" BasedOn="{StaticResource SelectableDiffText}">
@@ -315,7 +327,7 @@
             <ListBox.ItemTemplate>
                 <DataTemplate>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE8B7;" Margin="0,0,8,0" />
+                        <local:WorkbenchIcon Data="{StaticResource IconRepository}" Margin="0,0,8,0" />
                         <TextBlock Text="{Binding Label}" ToolTip="{Binding Path}" />
                     </StackPanel>
                 </DataTemplate>
@@ -337,13 +349,13 @@
             </Border.Style>
             <StackPanel HorizontalAlignment="Center">
                 <Border Width="44" Height="44" CornerRadius="10" Background="{DynamicResource WorkbenchSelected}">
-                    <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE838;" FontSize="20" HorizontalAlignment="Center" />
+                    <local:WorkbenchIcon Data="{StaticResource IconFolderOpen}" Width="24" Height="24" HorizontalAlignment="Center" />
                 </Border>
                 <TextBlock Text="{local:Text '版本变更'}" FontSize="20" FontWeight="SemiBold" Margin="0,12,0,5" HorizontalAlignment="Center" />
                 <TextBlock x:Name="EmptyWorkspaceMessage" Text="{Binding Text, ElementName=RepositoryStatus}" Foreground="{DynamicResource WorkbenchMuted}"
                            TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,16" />
                 <Button Content="{local:Text '打开工作区…'}" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Center"
-                        Tag="&#xED25;" ContentTemplate="{StaticResource IconButtonContent}"
+                        Tag="{StaticResource IconFolderOpen}" ContentTemplate="{StaticResource IconButtonContent}"
                         Click="BrowseWorkspace" Padding="14,6" />
             </StackPanel>
         </Border>
@@ -369,7 +381,7 @@
                             <RadioButton.ContentTemplate>
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE8F1;" Margin="0,0,9,0" />
+                                        <local:WorkbenchIcon Data="{StaticResource IconChanges}" Margin="0,0,9,0" />
                                         <TextBlock Text="{Binding}" />
                                     </StackPanel>
                                 </DataTemplate>
@@ -380,7 +392,7 @@
                             <RadioButton.ContentTemplate>
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource WorkbenchIcon}" Text="&#xE81C;" Margin="0,0,9,0" />
+                                        <local:WorkbenchIcon Data="{StaticResource IconHistory}" Margin="0,0,9,0" />
                                         <TextBlock Text="{Binding}" />
                                     </StackPanel>
                                 </DataTemplate>
@@ -408,12 +420,12 @@
                 <DockPanel>
                     <DockPanel DockPanel.Dock="Top" Margin="8,6,8,6">
                         <Button x:Name="CompareHistoryButton" DockPanel.Dock="Right" Margin="5,0,0,0"
-                                Tag="&#xE8AB;" ContentTemplate="{StaticResource IconButtonContent}"
+                                Tag="{StaticResource IconCompare}" ContentTemplate="{StaticResource IconButtonContent}"
                                 Padding="8,3" Content="{local:Text '比较版本…'}" Click="CompareHistory" />
                         <Button x:Name="ClearSearchButton" DockPanel.Dock="Right" Margin="5,0,0,0"
                                 Padding="8,3" Content="{local:Text '清除'}" Click="ClearHistorySearch" Visibility="Collapsed" />
                         <Button x:Name="SearchHistoryButton" DockPanel.Dock="Right" Margin="5,0,0,0"
-                                Tag="&#xE721;" ContentTemplate="{StaticResource IconButtonContent}"
+                                Tag="{StaticResource IconSearch}" ContentTemplate="{StaticResource IconButtonContent}"
                                 Padding="8,3" Content="{local:Text '搜索'}" Click="SearchHistory" />
                         <ComboBox x:Name="HistorySearchMode" DockPanel.Dock="Left" Width="96" Margin="0,0,5,0"
                                   Style="{StaticResource CompactComboBox}"
@@ -573,8 +585,8 @@
                                                            VerticalAlignment="Center"
                                                            FontWeight="SemiBold" FontFamily="Consolas" FontSize="11" />
                                             </Border>
-                                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource WorkbenchIcon}" Text="&#xE8A5;"
-                                                       Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,6,0" />
+                                            <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconChanges}"
+                                                                 Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,6,0" />
                                             <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                         </DockPanel>
                                     </DataTemplate>
@@ -584,7 +596,7 @@
                                             <Button Style="{StaticResource ToolbarButton}" HorizontalAlignment="Left"
                                                     MinHeight="20" Padding="1,0" Click="ToggleChangeFolder"
                                                     Content="{Binding Label}" AutomationProperties.Name="{Binding Name}"
-                                                    Tag="&#xE8B7;" ContentTemplate="{StaticResource IconButtonContent}" />
+                                                    Tag="{StaticResource IconFolder}" ContentTemplate="{StaticResource IconButtonContent}" />
                                         </DockPanel>
                                     </DataTemplate>
                                 </Border.Resources>
@@ -655,10 +667,9 @@
                                         <Button x:Name="ResolveConflictButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="{local:Text '解决冲突…'}" Click="ResolveConflict" Visibility="Collapsed" />
                                         <Button x:Name="ShowImageButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
-                                                Tag="&#xE8B9;" ContentTemplate="{StaticResource IconButtonContent}"
+                                                Tag="{StaticResource IconImage}" ContentTemplate="{StaticResource IconButtonContent}"
                                                 Content="{local:Text '图片对比…'}" Click="CompareImage" Visibility="Collapsed" />
-                                        <TextBlock DockPanel.Dock="Left" Style="{StaticResource WorkbenchIcon}"
-                                                   Text="&#xE8A5;" Margin="0,0,8,0" />
+                                        <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconCompare}" Margin="0,0,8,0" />
                                         <TextBlock x:Name="DiffTitle" Text="{local:Text '文件差异'}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                     </DockPanel>
@@ -694,18 +705,19 @@
                                                 <ComboBoxItem x:Name="RawDiffLayout" Content="{local:Text '原始补丁'}" Tag="Raw" />
                                             </ComboBox>
                                             <StackPanel x:Name="DiffTools" Orientation="Horizontal" Margin="0,2,0,2" Visibility="Collapsed">
-                                                <ToggleButton x:Name="IgnoreWhitespaceButton" Content="␣" Style="{StaticResource DiffToolToggle}"
+                                                <ToggleButton x:Name="IgnoreWhitespaceButton" Content="{StaticResource IconIgnoreWhitespace}" Style="{StaticResource DiffToolToggle}"
                                                               ToolTip="{local:Text '忽略空白差异'}" Click="ReloadDiffOptions" />
-                                                <ToggleButton x:Name="WhitespaceCharactersButton" Content="¶" Style="{StaticResource DiffToolToggle}"
+                                                <ToggleButton x:Name="WhitespaceCharactersButton" Content="{StaticResource IconShowWhitespace}" Style="{StaticResource DiffToolToggle}"
                                                               ToolTip="{local:Text '显示空白字符'}" Click="ChangeDiffWrapping" />
-                                                <ToggleButton x:Name="WrapDiffButton" Content="↵" Style="{StaticResource DiffToolToggle}"
+                                                <ToggleButton x:Name="WrapDiffButton" Content="{StaticResource IconWrap}" Style="{StaticResource DiffToolToggle}"
                                                               ToolTip="{local:Text '自动换行'}" Click="ChangeDiffWrapping" />
-                                                <Button x:Name="LessContextButton" Content="−" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
-                                                <Button x:Name="MoreContextButton" Content="+" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
-                                                <ToggleButton x:Name="FullContextButton" Content="↕" Style="{StaticResource DiffToolToggle}"
+                                                <Button x:Name="LessContextButton" Content="{StaticResource IconLessContext}" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
+                                                <Button x:Name="MoreContextButton" Content="{StaticResource IconMoreContext}" Style="{StaticResource DiffToolButton}" Click="ChangeDiffContext" />
+                                                <ToggleButton x:Name="FullContextButton" Content="{StaticResource IconFullContext}" Style="{StaticResource DiffToolToggle}"
                                                               ToolTip="{local:Text '显示完整上下文'}" Click="ReloadDiffOptions" />
                                             </StackPanel>
                                             <ToggleButton x:Name="FocusDiffButton" Margin="6,2,0,2" Padding="8,3"
+                                                          Tag="{StaticResource IconFocus}" ContentTemplate="{StaticResource IconButtonContent}"
                                                           Content="{local:Text '专注对比'}" Visibility="Collapsed"
                                                           Checked="ChangeDiffFocus" Unchecked="ChangeDiffFocus" />
                                         </WrapPanel>
@@ -787,7 +799,7 @@
                                     <CheckBox x:Name="SignCommit" Content="{local:Text '签名'}" Margin="0,1" />
                                 </WrapPanel>
                                 <Button x:Name="CommitButton" Click="CommitSelected" Content="{local:Text '提交'}" Margin="0,7,0,0"
-                                        Tag="&#xE8FB;" ContentTemplate="{StaticResource IconButtonContent}"
+                                        Tag="{StaticResource IconCommit}" ContentTemplate="{StaticResource IconButtonContent}"
                                         Style="{StaticResource PrimaryButton}" IsEnabled="False" />
                                 <TextBlock x:Name="CommitScope" Foreground="{DynamicResource WorkbenchMuted}" FontSize="12"
                                            TextAlignment="Center" TextWrapping="Wrap" Margin="0,5,0,0" />

@@ -5,6 +5,7 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="WorkbenchIcons.xaml" />
                 <ResourceDictionary Source="DarkWorkbench.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
