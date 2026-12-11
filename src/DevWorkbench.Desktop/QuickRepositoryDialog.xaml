@@ -1,0 +1,28 @@
+<local:WorkbenchDialog x:Class="DevWorkbench.Desktop.QuickRepositoryDialog" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DevWorkbench.Desktop"
+    Title="{local:Text '快速切换仓库'}" Width="540" Height="390" MinWidth="420" MinHeight="290"
+    ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FocusManager.FocusedElement="{Binding ElementName=RepositoryQuery}">
+    <DockPanel Margin="16">
+        <TextBox x:Name="RepositoryQuery" DockPanel.Dock="Top" Margin="0,0,0,8" Style="{StaticResource HintTextBox}"
+                 Tag="{local:Text '按名称或路径搜索仓库'}" AutomationProperties.Name="{local:Text '按名称或路径搜索仓库'}"
+                 TextChanged="FilterRepositories" PreviewKeyDown="FocusResults" />
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+            <Button Content="{local:Text '取消'}" IsCancel="True" MinWidth="66" Margin="0,0,8,0" />
+            <Button x:Name="ChooseRepository" Content="{local:Text '打开'}" Style="{StaticResource PrimaryButton}"
+                    IsDefault="True" MinWidth="72" Click="OpenRepository" />
+        </StackPanel>
+        <ListBox x:Name="RepositoryResults" SelectionChanged="SelectRepository" MouseDoubleClick="OpenByMouse"
+                 VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel ToolTip="{Binding Path}">
+                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Path}" Foreground="{DynamicResource WorkbenchMuted}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+    </DockPanel>
+</local:WorkbenchDialog>

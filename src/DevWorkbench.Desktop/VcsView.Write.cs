@@ -229,7 +229,7 @@ public partial class VcsView
         {
             if (outcome == VcsOperationResult.Succeeded && checkedOutBranch is not null)
             {
-                ShowReferenceHistory(checkedOutBranch, revealReference: true);
+                LocateBranch(checkedOutBranch, revealReference: true);
                 return;
             }
             if (didCommit)

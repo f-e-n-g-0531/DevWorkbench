@@ -491,7 +491,11 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     }
     var nested = await TreeItem(refs, "origin/release/2026/nested", token);
     ((SelectionItemPattern)nested.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-    await WaitText(window, "RepositoryStatus", "2 条近期记录 · origin/release/2026/nested", token);
+    await WaitText(window, "RepositoryStatus", "4 条近期记录 · 全部提交", token);
+    await SelectRadio(window, "CommitDetails", token);
+    var remoteTip = (await RunTool("git", workspace, token, "rev-parse", "refs/remotes/origin/release/2026/nested")).Trim();
+    await WaitValue(window, "CommitIdentity", remoteTip, token);
+    await SelectRadio(window, "ChangeDetails", token);
     var tagsGroup = await TreeItem(refs, "标签", token);
     ((ExpandCollapsePattern)tagsGroup.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
     var tag = await TreeItem(refs, "release-smoke", token);

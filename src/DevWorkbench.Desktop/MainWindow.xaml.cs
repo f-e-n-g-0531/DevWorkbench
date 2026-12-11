@@ -213,6 +213,8 @@ public partial class MainWindow : Window
         var showGit = active && kind == RepositoryKind.Git;
         var showSvn = active && kind == RepositoryKind.Svn;
         SetRepositoryMenu(GitOperationsMenu, showGit, ready);
+        GitToolbar.Visibility = showGit ? Visibility.Visible : Visibility.Collapsed;
+        GitToolbar.IsEnabled = ready && !_switching && !_creatingRepository;
         SetRepositoryMenu(SvnMenu, showSvn, ready);
         GitCommitMenu.IsEnabled = gitCommit;
         SvnAdd.IsEnabled = svnAdd;
@@ -229,6 +231,7 @@ public partial class MainWindow : Window
     }
 
     private void RunGitAction(object sender, RoutedEventArgs e) => Vcs.RunGitAction(sender, e);
+    private void QuickChooseRepository(object sender, RoutedEventArgs e) => Vcs.ChooseRepository();
 
     private void ShowGitSubmodules(object sender, RoutedEventArgs e) => Vcs.ShowGitSubmodules();
     private void ShowGitTree(object sender, RoutedEventArgs e) => Vcs.ShowGitTree(sender, e);

@@ -171,10 +171,8 @@ public partial class VcsView
         UpdateWriteControls();
     }
 
-    private void SelectSummaryFile(object sender, SelectionChangedEventArgs e)
+    private void OpenSummaryFile(VcsChange file)
     {
-        if (CommitChangedFiles.SelectedItem is not VcsChange file)
-            return;
         var slash = file.Path.LastIndexOf('/');
         while (slash >= 0)
         {

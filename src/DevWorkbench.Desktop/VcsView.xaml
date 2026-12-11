@@ -563,6 +563,11 @@
                             BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,1,0,1"
                             Padding="8,4" Visibility="Collapsed">
                         <DockPanel>
+                            <Button x:Name="ExpandHistoryDetail" DockPanel.Dock="Right" Click="ToggleHistoryDetailSize" Margin="5,0,0,0"
+                                    Style="{StaticResource ToolbarButton}" Padding="6,2"
+                                    Content="{StaticResource IconFocus}" ContentTemplate="{StaticResource IconOnlyContent}"
+                                    AutomationProperties.Name="{Binding ToolTip, RelativeSource={RelativeSource Self}}"
+                                    ToolTip="{local:Text '最大化提交详情'}" />
                             <Button x:Name="ReturnToCommitButton" DockPanel.Dock="Right" Padding="8,3" Margin="6,0,0,0"
                                     Content="{local:Text '返回提交'}" Click="ReturnToCommit" Visibility="Collapsed" />
                             <TextBlock x:Name="HistorySelectionStatus" DockPanel.Dock="Right" Margin="8,0,4,0"
@@ -601,21 +606,74 @@
                                     <TextBlock x:Name="CommitAuthor" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock x:Name="CommitAuthored" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,3,0,0" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="1">
+                                <StackPanel x:Name="CommitCommitterPanel" Grid.Column="1">
                                     <TextBlock Text="{local:Text '提交者'}" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,0,4" />
                                     <TextBlock x:Name="CommitCommitter" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock x:Name="CommitCommitted" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,3,0,0" />
                                 </StackPanel>
                             </Grid>
-                            <TextBox x:Name="CommitIdentity" IsReadOnly="True" Background="Transparent" BorderThickness="0"
-                                     TextWrapping="Wrap" Margin="0,8,0,6" />
+                            <StackPanel x:Name="CommitMetadataPanel" Margin="0,12,0,8">
+                                <DockPanel x:Name="CommitReferencesRow" Margin="0,0,0,4">
+                                    <TextBlock DockPanel.Dock="Left" Text="{local:Text '引用'}" Width="68" Foreground="{DynamicResource WorkbenchMuted}" />
+                                    <ItemsControl x:Name="CommitReferences">
+                                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource WorkbenchSelected}" CornerRadius="3" Padding="5,1" Margin="0,0,5,2">
+                                                    <TextBlock Text="{Binding}" />
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </DockPanel>
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock x:Name="CommitIdentityLabel" DockPanel.Dock="Left" Width="68" VerticalAlignment="Center" Foreground="{DynamicResource WorkbenchMuted}" />
+                                    <Button DockPanel.Dock="Right" Click="CopyCommitIdentity" Content="{local:Text '复制'}" Style="{StaticResource ToolbarButton}" Padding="8,2" />
+                                    <TextBox x:Name="CommitIdentity" IsReadOnly="True" Background="Transparent" BorderThickness="0"
+                                             TextWrapping="Wrap" Padding="0,3" FontFamily="Consolas" />
+                                </DockPanel>
+                                <DockPanel x:Name="CommitParentsRow">
+                                    <TextBlock DockPanel.Dock="Left" Text="{local:Text '父提交'}" Width="68" Foreground="{DynamicResource WorkbenchMuted}" VerticalAlignment="Center" />
+                                    <ItemsControl x:Name="CommitParents">
+                                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Content="{Binding Label}" ToolTip="{Binding Id}" Click="NavigateCommitParent"
+                                                        Style="{StaticResource ToolbarButton}" Foreground="{DynamicResource WorkbenchAccent}" Padding="5,2" Margin="0,0,4,0" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </DockPanel>
+                            </StackPanel>
                             <Border BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,1,0,0" />
                             <TextBox x:Name="CommitInfo" IsReadOnly="True" Background="Transparent" BorderThickness="0"
                                      FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Margin="0,8"
                                      MaxWidth="780" HorizontalAlignment="Left" AutomationProperties.Name="{local:Text '提交详情'}" />
-                            <ListBox x:Name="CommitChangedFiles" BorderThickness="0" MaxHeight="240" FontSize="12"
-                                     Background="Transparent" DisplayMemberPath="Label" SelectionChanged="SelectSummaryFile"
-                                     AutomationProperties.Name="{local:Text '该提交的文件'}" />
+                            <Button x:Name="ExpandCommitFiles" HorizontalAlignment="Right" Style="{StaticResource ToolbarButton}"
+                                    Click="SetCommitFilesExpanded" Visibility="Collapsed" />
+                            <ListBox x:Name="CommitChangedFiles" BorderThickness="0" MaxHeight="560" FontSize="12"
+                                     VirtualizingPanel.VirtualizationMode="Recycling" HorizontalContentAlignment="Stretch"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" Background="Transparent"
+                                     AutomationProperties.Name="{local:Text '该提交的文件'}">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Expander IsExpanded="{Binding IsExpanded, Mode=TwoWay}" Expanded="ExpandCommitFile" Loaded="LoadExpandedCommitFile">
+                                            <Expander.Header>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding File.Status}" Foreground="{DynamicResource WorkbenchAccent}" FontWeight="SemiBold" Margin="2,0,8,0" />
+                                                    <TextBlock Text="{Binding File.Label}" ToolTip="{Binding File.Label}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Expander.Header>
+                                            <DockPanel Margin="20,5,5,6">
+                                                <Button DockPanel.Dock="Top" HorizontalAlignment="Right" Style="{StaticResource ToolbarButton}"
+                                                        Content="{local:Text '查看差异'}" Click="OpenCommitFile" Margin="0,0,0,3" />
+                                                <TextBox IsReadOnly="True" Text="{Binding Preview, Mode=OneWay}" FontFamily="Consolas" MaxHeight="300"
+                                                         SpellCheck.IsEnabled="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
+                                            </DockPanel>
+                                        </Expander>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
                         </StackPanel>
                     </ScrollViewer>
                     <Grid x:Name="ChangeBrowser" Grid.Row="1">

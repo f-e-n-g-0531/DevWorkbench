@@ -25,6 +25,7 @@ public partial class VcsView : UserControl
     private VcsChange? _previewFile;
     private string? _rememberedCommit;
     private string? _referenceName;
+    private string? _selectedBranchName;
     private int _historyCount = HistoryPageSize;
     private GridLength _historyHeight = new(1, GridUnitType.Star);
     private VcsWorkingState? _working;
@@ -62,6 +63,21 @@ public partial class VcsView : UserControl
 
     internal string? CurrentDiffLayout => (DiffLayout.SelectedItem as ComboBoxItem)?.Tag as string;
     internal string? SelectedRepositoryPath => (RepositoryTabs.SelectedItem as VcsRepository)?.Path;
+
+    internal void ChooseRepository()
+    {
+        if (!RepositoryMenuState.Ready || !RepositoryTabs.HasItems)
+            return;
+        var dialog = new QuickRepositoryDialog(RepositoryTabs.Items.OfType<VcsRepository>(), RepositoryTabs.SelectedItem as VcsRepository)
+        {
+            Owner = Window.GetWindow(this)
+        };
+        if (dialog.ShowDialog() == true && dialog.SelectedRepository is { } repository && RepositoryTabs.Items.Contains(repository))
+        {
+            RepositoryTabs.SelectedItem = repository;
+            RepositoryTabs.ScrollIntoView(repository);
+        }
+    }
     internal DiffEncoding CurrentDiffEncoding => (DiffEncoding)EncodingChoice.SelectedIndex;
 
     internal void SetDiffEncoding(DiffEncoding encoding) => EncodingChoice.SelectedIndex = (int)encoding;
@@ -149,6 +165,7 @@ public partial class VcsView : UserControl
         _ = _workingChangesRequest?.CancelAsync();
         _ = _repositoryTabStatusRequest?.CancelAsync();
         _ = _diffWidthRequest?.CancelAsync();
+        _ = CancelCommitPreviewsAsync();
         _fileFilterTimer.Stop();
         _referenceFilterTimer.Stop();
     }
@@ -292,7 +309,8 @@ public partial class VcsView : UserControl
         LoadRepository();
     }
 
-    private async void LoadRepository(string? preferredParent = null, bool refresh = false, bool revealReference = false)
+    private async void LoadRepository(string? preferredParent = null, bool refresh = false, string? branchToLocate = null,
+        bool revealReference = false)
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
@@ -307,7 +325,7 @@ public partial class VcsView : UserControl
         if (history)
         {
             RefreshWorkingChangesIndicator(repository);
-            LoadHistory(repository, preferredParent, refresh, revealReference);
+            LoadHistory(repository, preferredParent, refresh, branchToLocate, revealReference);
             return;
         }
 
@@ -384,6 +402,7 @@ public partial class VcsView : UserControl
     private void ResetHistoryScope()
     {
         _referenceName = null;
+        _selectedBranchName = null;
         _historyCount = HistoryPageSize;
         ResetHistorySearch();
         SetReferenceList([], null, []);
@@ -394,6 +413,8 @@ public partial class VcsView : UserControl
 
     private void SetHistoryLayout(bool history, bool git)
     {
+        if (!history)
+            _historyDetailMaximized = false;
         UpdateHistoryPaneVisibility(history);
         ReferencePanel.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
         GraphColumn.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
@@ -403,7 +424,8 @@ public partial class VcsView : UserControl
 
     private void UpdateHistoryPaneVisibility(bool history)
     {
-        history = history && !_diffFocused;
+        var showDetails = history && !_diffFocused;
+        history = showDetails && !_historyDetailMaximized;
         var previouslyVisible = HistoryPanel.Visibility == Visibility.Visible;
         if (previouslyVisible && !history)
             _historyHeight = HistoryRowHeight.Height;
@@ -411,29 +433,58 @@ public partial class VcsView : UserControl
             HistoryRowHeight.Height = history ? _historyHeight : GridLength.Auto;
         HistoryRowHeight.MinHeight = history ? 105 : 0;
         HistoryRowHeight.MaxHeight = double.PositiveInfinity;
-        HistoryPanel.Visibility = HistorySplitter.Visibility = HistoryActions.Visibility =
-            history ? Visibility.Visible : Visibility.Collapsed;
+        HistoryPanel.Visibility = HistorySplitter.Visibility = history ? Visibility.Visible : Visibility.Collapsed;
+        HistoryActions.Visibility = showDetails ? Visibility.Visible : Visibility.Collapsed;
+        ExpandHistoryDetail.ToolTip = UiText.Get(_historyDetailMaximized ? "恢复提交历史" : "最大化提交详情");
     }
 
     private void SelectReference(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
         if (_updating || _writing || e.NewValue is not TreeViewItem { Tag: VcsReference reference }
-            || RepositoryTabs.SelectedItem is not VcsRepository)
+            || RepositoryTabs.SelectedItem is not VcsRepository repository || repository != _referenceRepository)
             return;
 
-        ShowReferenceHistory(reference.Name);
+        if (reference.IsBranch)
+            LocateBranch(reference.Name, reference.Target);
+        else
+            ShowReferenceHistory(reference.Name);
     }
 
-    private void ShowReferenceHistory(string referenceName, bool revealReference = false)
+    private void LocateBranch(string name, string? target = null, bool revealReference = false)
+    {
+        _selectedBranchName = name;
+        if (!revealReference && HistoryView.IsChecked == true && string.IsNullOrEmpty(_referenceName)
+            && _request is null && ActiveComparison is null
+            && CommitList.ItemsSource is HistoryRow[] rows && rows.FirstOrDefault(row => row.Commit.Id == target) is { } tip)
+        {
+            CommitList.SelectedItems.Clear();
+            CommitList.SelectedItem = tip;
+            CommitList.ScrollIntoView(tip);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(_referenceName))
+            _historyCount = HistoryPageSize;
+        _referenceName = null;
+        _rememberedCommit = null;
+        _rememberedFile = null;
+        _updating = true;
+        HistoryView.IsChecked = true;
+        _updating = false;
+        LoadRepository(branchToLocate: name, revealReference: revealReference);
+    }
+
+    private void ShowReferenceHistory(string referenceName)
     {
         _referenceName = referenceName;
+        _selectedBranchName = null;
         _historyCount = HistoryPageSize;
         _rememberedCommit = null;
         _rememberedFile = null;
         _updating = true;
         HistoryView.IsChecked = true;
         _updating = false;
-        LoadRepository(revealReference: revealReference);
+        LoadRepository();
     }
 
     private void LoadMoreHistory(object sender, RoutedEventArgs e)
@@ -446,7 +497,7 @@ public partial class VcsView : UserControl
     }
 
     private async void LoadHistory(VcsRepository repository, string? preferredParent = null, bool refresh = false,
-        bool revealReference = false)
+        string? branchToLocate = null, bool revealReference = false)
     {
         var previousSelection = SelectedHistoryRows();
         var selectedIds = previousSelection.Select(row => row.Commit.Id).ToHashSet();
@@ -472,16 +523,29 @@ public partial class VcsView : UserControl
             await Task.WhenAll(historyRead, submodulesRead).ConfigureAwait(false);
             var history = await historyRead.ConfigureAwait(false);
             var submodules = await submodulesRead.ConfigureAwait(false);
+            var branch = branchToLocate is null ? null : history.References.FirstOrDefault(item => item.Name == branchToLocate);
+            var loadedCount = count;
+            if (branch?.Target is { } target && history.HasMore && loadedCount < HistoryLimit && search.Length == 0
+                && hidden?.Contains(branch.Name) != true && (filtered is not { Count: > 0 } || filtered.Contains(branch.Name))
+                && !history.Commits.Any(commit => commit.Id == target))
+            {
+                loadedCount = HistoryLimit;
+                history = await VcsReader.HistoryAsync(repository, token, scope, loadedCount, search, author, hidden, filtered)
+                    .ConfigureAwait(false);
+                branch = history.References.FirstOrDefault(item => item.Name == branchToLocate);
+            }
             var rows = previousRows is not null && previousRows.Length == history.Commits.Length
                 && previousRows.Zip(history.Commits).All(pair => SameCommitData(pair.First.Commit, pair.Second)
                     && pair.First.Commit.References == pair.Second.References)
                 ? previousRows
                 : repository.Kind == RepositoryKind.Git && search.Length == 0 ? CommitGraph.Build(history.Commits)
                     : history.Commits.Select(commit => new HistoryRow(commit)).ToArray();
-            return (History: history, Rows: rows, Submodules: submodules);
+            var branchTip = branch?.Target is { } id ? rows.FirstOrDefault(row => row.Commit.Id == id) : null;
+            return (History: history, Rows: rows, Submodules: submodules, Count: loadedCount, BranchTip: branchTip);
         }, result =>
         {
-            var (history, rows, submodules) = result;
+            var (history, rows, submodules, loadedCount, branchTip) = result;
+            _historyCount = loadedCount;
             _referenceName = history.Scope?.Name;
             var activeFilters = history.Scope is { Target: null } && filtered is { Count: > 0 }
                 ? history.References.Count(item => item.IsBranch && filtered.Contains(item.Name) && hidden?.Contains(item.Name) != true) : 0;
@@ -490,12 +554,12 @@ public partial class VcsView : UserControl
             RepositoryStatus.Text = search.Length > 0 ? UiText.Format("{0} 条匹配 · {1}", rows.Length, context)
                 : rows.Length == 0 ? UiText.Get("此范围暂无历史记录。") : UiText.Format("{0} 条近期记录 · {1}", rows.Length, context);
             if (search.Length > 0 && repository.Kind == RepositoryKind.Svn && !history.IsRevisionLookup)
-                RepositoryStatus.Text += UiText.Format(" · 最近 {0} 条范围", count);
+                RepositoryStatus.Text += UiText.Format(" · 最近 {0} 条范围", loadedCount);
             GraphColumn.Visibility = repository.Kind == RepositoryKind.Git && search.Length == 0
                 ? Visibility.Visible : Visibility.Collapsed;
-            if (history.HasMore && count == HistoryLimit)
+            if (history.HasMore && loadedCount == HistoryLimit)
                 RepositoryStatus.Text += UiText.Format(" · 已达 {0} 条显示上限", HistoryLimit);
-            MoreHistoryButton.Visibility = history.HasMore && count < HistoryLimit ? Visibility.Visible : Visibility.Collapsed;
+            MoreHistoryButton.Visibility = history.HasMore && loadedCount < HistoryLimit ? Visibility.Visible : Visibility.Collapsed;
             MoreHistoryButton.IsEnabled = true;
 
             SetReferenceList(history.References, history.Scope, submodules, revealReference);
@@ -504,7 +568,7 @@ public partial class VcsView : UserControl
                 _updating = true;
                 GraphColumn.Width = Math.Clamp((rows.FirstOrDefault()?.LaneCount ?? 1) * 12 + 12, 52, 150);
                 CommitList.ItemsSource = rows;
-                var restored = rows.Where(row => selectedIds.Contains(row.Commit.Id)).ToArray();
+                var restored = branchTip is null ? rows.Where(row => selectedIds.Contains(row.Commit.Id)).ToArray() : [branchTip];
                 if (restored.Length > 1)
                 {
                     foreach (var row in restored)
@@ -517,6 +581,8 @@ public partial class VcsView : UserControl
                 }
                 _updating = false;
             }
+            if (branchTip is not null)
+                CommitList.ScrollIntoView(branchTip);
 
             // A commit and its parents identify the open comparison even when refs and graph lanes change.
             if (refresh && _previewPatch is not null && string.Equals(scope, _referenceName, StringComparison.Ordinal))
@@ -621,7 +687,7 @@ public partial class VcsView : UserControl
             return (Files: await files, Details: await details);
         }, result =>
         {
-            ShowCommitOverview(result.Details, result.Files);
+            ShowCommitOverview(repository, commit, parent?.Id, result.Details, result.Files);
             CommitInfo.ScrollToHome();
             ShowFiles(result.Files);
         }, message =>

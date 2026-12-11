@@ -382,15 +382,14 @@ internal static partial class VcsReader
     internal static async Task<CommitOverviewData> CommitDetailsAsync(VcsRepository repository, VcsCommit commit, CancellationToken token)
     {
         if (repository.Kind == RepositoryKind.Svn)
-            return new(commit.Author, $"{commit.Date:yyyy-MM-dd HH:mm:ss zzz}", "", "", UiText.Format("修订   {0}", commit.Abbreviation), commit.Message ?? "");
+            return new(commit.Author, $"{commit.Date:yyyy-MM-dd HH:mm:ss zzz}", "", "", commit.Abbreviation, [], commit.Message ?? "");
         var output = await CheckedAsync(repository, token, "show", "-s", "--no-show-signature", "--no-notes",
             "--no-decorate", "--format=%H%x00%aN <%aE>%x00%aI%x00%cN <%cE>%x00%cI%x00%B", commit.Id, "--");
         var fields = output.Split('\0', 6);
         if (fields.Length != 6)
             throw new InvalidDataException(UiText.Get("Git 返回了无法识别的提交信息。"));
-        var parents = commit.Parents is { Length: > 0 } ids ? string.Join("\n       ", ids) : UiText.Get("（根提交）");
-        var refs = string.IsNullOrEmpty(commit.References) ? "" : UiText.Format("\n引用   {0}", commit.References);
-        return new(fields[1], fields[2], fields[3], fields[4], UiText.Format("SHA    {0}\n父提交 {1}{2}", fields[0], parents, refs), fields[5].TrimEnd());
+        var refs = commit.References.Split("  ·  ", StringSplitOptions.RemoveEmptyEntries);
+        return new(fields[1], fields[2], fields[3], fields[4], fields[0], refs, fields[5].TrimEnd());
     }
 
     internal static async Task<VcsReference[]> BrowseReferencesAsync(VcsRepository repository, CancellationToken token)

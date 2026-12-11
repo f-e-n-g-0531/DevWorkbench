@@ -267,6 +267,36 @@
         <TextBlock x:Name="ActionNotice" DockPanel.Dock="Top" Visibility="Collapsed" Padding="14,6"
                    Background="{DynamicResource WorkbenchSidebar}" Foreground="{DynamicResource WorkbenchWarning}"
                    TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+        <Border x:Name="GitToolbar" DockPanel.Dock="Top" Visibility="Collapsed" Background="{DynamicResource WorkbenchChrome}"
+                BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1" Padding="12,4">
+            <StackPanel Orientation="Horizontal">
+                <StackPanel.Resources>
+                    <Style TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+                        <Setter Property="Padding" Value="9,4" />
+                        <Setter Property="Margin" Value="0,0,4,0" />
+                        <Setter Property="ContentTemplate">
+                            <Setter.Value>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal">
+                                        <local:WorkbenchIcon Margin="0,0,6,0" Data="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Button}}"
+                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                        <TextBlock Text="{Binding}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </StackPanel.Resources>
+                <Button x:Name="ToolbarChooseRepository" Content="{local:Text '快速切换仓库'}" DataContext="{StaticResource IconSearch}"
+                        Click="QuickChooseRepository" />
+                <Button x:Name="ToolbarFetch" Content="{local:Text '获取…'}" DataContext="{StaticResource IconFetch}" Tag="Fetch" Click="RunGitAction" />
+                <Button x:Name="ToolbarPull" Content="{local:Text '拉取…'}" DataContext="{StaticResource IconPull}" Tag="Pull" Click="RunGitAction" />
+                <Button x:Name="ToolbarPush" Content="{local:Text '推送…'}" DataContext="{StaticResource IconPush}" Tag="Push" Click="RunGitAction" />
+                <Button x:Name="ToolbarStash" Content="{local:Text '保存贮藏…'}" DataContext="{StaticResource IconStash}" Tag="SaveStash" Click="RunGitAction" />
+                <Button x:Name="ToolbarBranch" Content="{local:Text '新建分支…'}" DataContext="{StaticResource IconBranch}" Tag="NewBranch" Click="RunGitAction" />
+                <Button x:Name="ToolbarTerminal" Content="{local:Text '终端'}" DataContext="{StaticResource IconTerminal}" Click="OpenInTerminal" />
+            </StackPanel>
+        </Border>
         <TabControl x:Name="Navigation" SelectedIndex="0" SelectionChanged="Navigate" Padding="0"
                     ItemContainerStyle="{StaticResource ModuleTab}" AutomationProperties.Name="{local:Text '工作台模块'}">
             <TabControl.Template>

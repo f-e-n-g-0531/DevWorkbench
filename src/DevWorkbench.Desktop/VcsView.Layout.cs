@@ -9,7 +9,7 @@ using DevWorkbench.Core;
 namespace DevWorkbench.Desktop;
 
 internal sealed record CommitOverviewData(string Author, string Authored, string Committer, string Committed,
-    string Identity, string Message);
+    string Revision, string[] References, string Message);
 
 internal sealed record CommitDraft(string Subject, string Description, string Separator = "\n\n")
 {
@@ -257,6 +257,11 @@ public partial class VcsView
 
         var filters = (RepositoryTabs.SelectedItem as VcsRepository) is { Kind: RepositoryKind.Git } repository
             ? GetBranchHistory(repository).Filtered : null;
+        if (_selectedBranchName is not null)
+        {
+            _selectedBranchName = null;
+            SetReferenceList(_references, null, _sidebarSubmodules);
+        }
         if (_referenceName is { Length: > 0 } || filters is { Count: > 0 })
         {
             var hadFilters = filters is { Count: > 0 };
@@ -269,7 +274,7 @@ public partial class VcsView
         }
     }
 
-    private void SetReferenceList(VcsReference[] refs, VcsReference? selected, SidebarSubmodule[] submodules, bool revealSelection = false)
+    private void SetReferenceList(VcsReference[] refs, VcsReference? scope, SidebarSubmodule[] submodules, bool revealSelection = false)
     {
         var repository = RepositoryTabs.SelectedItem as VcsRepository;
         var changed = repository != _referenceRepository || !_references.SequenceEqual(refs)
@@ -280,17 +285,18 @@ public partial class VcsView
         if (changed)
             RebuildReferenceTree();
 
+        var name = HistoryView.IsChecked == true ? _selectedBranchName ?? scope?.Name : null;
         _updating = true;
         if (ReferenceList.SelectedItem is TreeViewItem current && current.Tag is VcsReference reference
-            && reference.Name != selected?.Name)
+            && reference.Name != name)
             current.IsSelected = false;
-        if (selected is not null && _referenceLeaves.TryGetValue(selected.Name, out var leaf))
+        if (name is not null && _referenceLeaves.TryGetValue(name, out var leaf))
         {
             leaf.IsSelected = true;
             if (revealSelection)
                 leaf.BringIntoView();
         }
-        HistoryView.Tag = selected is { Name.Length: > 0 } ? selected : null;
+        HistoryView.Tag = scope is { Name.Length: > 0 } ? scope : null;
         _updating = false;
     }
 
@@ -352,7 +358,7 @@ public partial class VcsView
                 }
             }
             AddSidebarSubmodules(repository, filter);
-            if (HistoryView.IsChecked == true && _referenceName is { } name
+            if (HistoryView.IsChecked == true && (_selectedBranchName ?? _referenceName) is { } name
                 && _referenceLeaves.TryGetValue(name, out var selected))
                 selected.IsSelected = true;
         }
@@ -418,21 +424,38 @@ public partial class VcsView
 
     private void ClearCommitOverview(string text = "")
     {
+        _ = CancelCommitPreviewsAsync();
         CommitPeople.Visibility = Visibility.Collapsed;
+        CommitMetadataPanel.Visibility = Visibility.Collapsed;
         CommitIdentity.Clear();
+        CommitReferences.ItemsSource = null;
+        CommitParents.ItemsSource = null;
         CommitInfo.Text = text;
         CommitChangedFiles.ItemsSource = null;
+        ExpandCommitFiles.Visibility = Visibility.Collapsed;
     }
 
-    private void ShowCommitOverview(CommitOverviewData details, VcsChange[] files)
+    private void ShowCommitOverview(VcsRepository repository, VcsCommit commit, string? parent, CommitOverviewData details, VcsChange[] files)
     {
         CommitPeople.Visibility = Visibility.Visible;
+        CommitMetadataPanel.Visibility = Visibility.Visible;
         CommitAuthor.Text = details.Author;
         CommitAuthored.Text = details.Authored;
         CommitCommitter.Text = details.Committer;
         CommitCommitted.Text = details.Committed;
-        CommitIdentity.Text = details.Identity;
+        CommitCommitterPanel.Visibility = details.Committer.Length == 0
+            || (details.Author == details.Committer && details.Authored == details.Committed) ? Visibility.Collapsed : Visibility.Visible;
+        CommitIdentityLabel.Text = repository.Kind == RepositoryKind.Git ? "SHA" : UiText.Get("提交 / 修订");
+        CommitIdentity.Text = details.Revision;
+        CommitReferencesRow.Visibility = details.References.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CommitReferences.ItemsSource = details.References;
+        var parents = commit.Parents?.Select((id, i) => new ParentChoice(id, UiText.Format("父提交 {0} · {1}", i + 1, id[..10]))).ToArray() ?? [];
+        CommitParentsRow.Visibility = parents.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CommitParents.ItemsSource = parents;
         CommitInfo.Text = details.Message;
-        CommitChangedFiles.ItemsSource = files;
+        _commitPreviewRequest = new CancellationTokenSource();
+        CommitChangedFiles.ItemsSource = files.Select(file => new CommitFilePreview(repository, commit, file, parent)).ToArray();
+        ExpandCommitFiles.Content = UiText.Get("全部展开");
+        ExpandCommitFiles.Visibility = files.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 }
