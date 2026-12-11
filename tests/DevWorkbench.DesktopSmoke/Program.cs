@@ -620,7 +620,7 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
         == "修订 Git 提交\n\n保留工作区内容。", "Amend must preserve the draft description.");
     await GitDialog("GitStashMenu", "GitSaveStash", "保存贮藏", "UI test stash");
     await WaitText(window, "RepositoryStatus", "smoke · 工作目录干净", token);
-    await GitDialog("GitBranchMenu", "GitNewBranch", "新建分支", "ui-branch", option: true);
+    await GitDialog("GitBranchMenu", "GitNewBranch", "新建分支", "ui-branch");
     await WaitText(window, "RepositoryStatus", "ui-branch · 工作目录干净", token);
     var remote = Path.Combine(root, "git-remote.git");
     await RunTool("git", root, token, "init", "--bare", remote);

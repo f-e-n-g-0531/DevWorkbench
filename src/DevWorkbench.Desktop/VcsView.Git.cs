@@ -112,6 +112,85 @@ public partial class VcsView
                 await RunGitOperationAsync(action, title, repository, state, localBranch, remoteBranch);
                 return;
             }
+            if (action == GitAction.TrackBranch)
+            {
+                var branches = target is null
+                    ? state.References.Where(reference => reference.Group == "远端分支")
+                        .OrderBy(reference => reference.Label, StringComparer.OrdinalIgnoreCase).ToArray()
+                    : [target];
+                if (branches.Length == 0)
+                    throw new InvalidDataException(UiText.Get("当前仓库没有可用于此操作的目标。"));
+                var track = new GitTrackBranchDialog(branches, state.Remotes, remoteBranch) { Owner = Window.GetWindow(this) };
+                if (track.ShowDialog() == true && IsCurrent() && track.Source is { } source)
+                {
+                    var name = track.BranchName;
+                    var trackingRef = new GitChoice(source.Name, source.Label, source.Target);
+                    await RunWriteAsync(repository, title, async token =>
+                    {
+                        await VcsReader.GitActionAsync(repository, action, state, trackingRef, name, null, false, token);
+                        return UiText.Format("{0}已完成。", title);
+                    }, checkedOutBranch: $"refs/heads/{name}");
+                }
+                return;
+            }
+            if (action == GitAction.DeleteBranch)
+            {
+                var choices = VcsReader.GitBranchDeletionChoices(state, target);
+                if (choices.Length == 0)
+                    throw new InvalidDataException(UiText.Get("当前仓库没有可删除的本地分支。"));
+                var delete = new GitDeleteBranchDialog(choices, fixedBranch: target is not null) { Owner = Window.GetWindow(this) };
+                if (delete.ShowDialog() == true && IsCurrent() && delete.Choice is { } selection)
+                {
+                    var deleteUpstream = delete.DeleteUpstream;
+                    await RunWriteAsync(repository, title, token => VcsReader.DeleteLocalGitBranchAsync(repository, selection, deleteUpstream, token));
+                }
+                return;
+            }
+            if (action is GitAction.NewBranch or GitAction.NewTag)
+            {
+                var startPoint = target?.Target ?? commit?.Id ?? state.Head;
+                if (startPoint.Length == 0)
+                    throw new InvalidDataException(UiText.Get("请先创建一个提交。"));
+                var sourceLabel = target?.Label ?? commit?.Abbreviation
+                    ?? (state.Branch.Length > 0 ? state.Branch : $"HEAD · {startPoint[..Math.Min(10, startPoint.Length)]}");
+                var sourceIcon = target?.Group == "远端分支" ? "IconRemote" : commit is not null ? "IconCommit" : "IconBranch";
+                if (action == GitAction.NewTag)
+                {
+                    var preferredRemote = target switch
+                    {
+                        { Group: "远端分支" } reference => state.Remotes
+                            .Where(remote => reference.Name.StartsWith($"refs/remotes/{remote}/", StringComparison.Ordinal))
+                            .MaxBy(remote => remote.Length),
+                        { UpstreamRemote.Length: > 0 } reference => reference.UpstreamRemote,
+                        _ => state.UpstreamRemote
+                    };
+                    var tag = new GitCreateTagDialog(sourceLabel, sourceIcon, state.Remotes, preferredRemote)
+                    {
+                        Owner = Window.GetWindow(this)
+                    };
+                    if (tag.ShowDialog() == true && IsCurrent())
+                    {
+                        var request = new GitTagCreation(tag.TagName, tag.Message, startPoint, target, tag.Remote);
+                        await RunWriteAsync(repository, title, token => VcsReader.CreateGitTagAsync(repository, state, request, token));
+                    }
+                    return;
+                }
+
+                var create = new GitCreateBranchDialog(sourceLabel, sourceIcon) { Owner = Window.GetWindow(this) };
+                if (create.ShowDialog() == true && IsCurrent())
+                {
+                    var name = create.BranchName;
+                    var checkout = create.Checkout;
+                    var source = target is null ? null : new GitChoice(target.Name, target.Label, target.Target);
+                    var destination = checkout && HistoryView.IsChecked == true ? $"refs/heads/{name}" : null;
+                    await RunWriteAsync(repository, title, async token =>
+                    {
+                        await VcsReader.GitActionAsync(repository, action, state, source, name, startPoint, checkout, token);
+                        return UiText.Format("{0}已完成。", title);
+                    }, checkedOutBranch: destination);
+                }
+                return;
+            }
             var dialog = CreateGitDialog(action, title, repository, state, commit, submodules, target, remoteBranch);
             dialog.Owner = Window.GetWindow(this);
             if (dialog.ShowDialog() != true || !IsCurrent())
@@ -129,13 +208,7 @@ public partial class VcsView
                 : action is GitAction.AddRemote or GitAction.AddSubmodule ? new GitChoice(dialog.Extra, dialog.Extra) : dialog.Choice;
             var input = action == GitAction.SetBranchUpstream ? dialog.Choice?.Value ?? "" : dialog.Input;
             var option = dialog.Option;
-            var checkedOutBranch = action switch
-            {
-                GitAction.SwitchBranch => choice?.Value,
-                GitAction.TrackBranch => $"refs/heads/{input}",
-                GitAction.NewBranch when option && HistoryView.IsChecked == true => $"refs/heads/{input}",
-                _ => null
-            };
+            var checkedOutBranch = action == GitAction.SwitchBranch ? choice?.Value : null;
             await RunWriteAsync(repository, title, async token =>
             {
                 var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, option, token);
@@ -196,7 +269,6 @@ public partial class VcsView
         string? input = null;
         string? extra = null;
         string? option = null;
-        string? initialInput = null;
         var required = false;
         var parentNumber = commit?.Parents is { Length: > 1 } ? UiText.Get("主线父提交序号") : null;
 
@@ -204,7 +276,6 @@ public partial class VcsView
         {
             case GitAction.SwitchBranch:
             case GitAction.RenameBranch:
-            case GitAction.DeleteBranch:
                 if (target is null)
                     choices = References("refs/heads/");
                 if (action == GitAction.RenameBranch)
@@ -224,13 +295,6 @@ public partial class VcsView
             case GitAction.SetBranchUpstream:
                 choices = References("refs/remotes/");
                 preferred = target?.Upstream;
-                break;
-            case GitAction.TrackBranch:
-                if (target is null)
-                    choices = References("refs/remotes/");
-                initialInput = remoteBranch?.Name;
-                input = UiText.Get("本地分支名");
-                required = true;
                 break;
             case GitAction.TrackRemoteUpstream:
                 context += UiText.Format("\n将 {0} 设为 {1} 的上游", target?.Label, state.Branch);
@@ -259,16 +323,6 @@ public partial class VcsView
                 choices = state.Stashes;
                 if (action is GitAction.ApplyStash or GitAction.PopStash)
                     option = UiText.Get("恢复原暂存区状态");
-                break;
-            case GitAction.NewBranch:
-            case GitAction.NewTag:
-                if (!state.HasCommit && commit is null && target?.Target is null)
-                    throw new InvalidDataException(UiText.Get("请先创建一个提交。"));
-                context += UiText.Format("\n起点：{0}", commit?.Abbreviation ?? (target?.Target ?? state.Head)[..10]);
-                required = true;
-                input = action == GitAction.NewTag ? UiText.Get("标签名称") : UiText.Get("分支名称");
-                if (action == GitAction.NewBranch)
-                    option = UiText.Get("创建后切换到该分支");
                 break;
             case GitAction.DeleteTag:
                 choices = References("refs/tags/");
@@ -342,7 +396,7 @@ public partial class VcsView
 
         if (choices is { Length: 0 })
             throw new InvalidDataException(UiText.Get("当前仓库没有可用于此操作的目标。"));
-        return new GitActionDialog(title.TrimEnd('…'), context, choices, preferred, input, extra, option, required, initialInput);
+        return new GitActionDialog(title.TrimEnd('…'), context, choices, preferred, input, extra, option, required);
 
         GitChoice[] References(string prefix) => state.References
             .Where(reference => reference.Name.StartsWith(prefix, StringComparison.Ordinal))

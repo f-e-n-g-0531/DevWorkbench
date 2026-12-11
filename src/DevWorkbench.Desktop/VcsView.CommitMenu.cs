@@ -53,10 +53,30 @@ public partial class VcsView
             AddAction("CommitContextNewBranch", GitAction.NewBranch, "新建分支…", "Ctrl+Shift+B");
             AddAction("CommitContextNewTag", GitAction.NewTag, "新建标签…", "Ctrl+Shift+G");
             menu.Items.Add(new Separator());
-            var rebase = new MenuItem { Header = UiText.Get("交互式变基"), IsEnabled = ready };
-            AddMenuItem(rebase, "CommitContextRebase", UiText.Get("从此处交互式变基…"),
-                async () => await RebaseFromCommitAsync(repository, commit));
+            var currentBranch = _references.FirstOrDefault(reference => reference.Current && reference.Group == "本地分支");
+            var rebase = new MenuItem { Header = UiText.Get("交互式变基"), IsEnabled = ready && currentBranch is not null };
+            AddMenuItem(rebase, "CommitContextRebase", currentBranch is null ? UiText.Get("从此处交互式变基…")
+                    : UiText.Format("将「{0}」交互式变基到此处…", currentBranch.Label),
+                async () => await RebaseFromCommitAsync(repository, commit, expectedBranch: currentBranch),
+                currentBranch?.Target != commit.Id);
+            rebase.Items.Add(new Separator());
+            rebase.Items.Add(new MenuItem { Header = UiText.Get("快速操作"), IsEnabled = false });
+            var singleParent = commit.Parents is not { Length: > 1 };
+            AddQuickRebase("CommitContextReword", "修改提交说明…", "reword", singleParent);
+            AddQuickRebase("CommitContextEdit", "编辑提交…", "edit", singleParent);
+            AddQuickRebase("CommitContextSquash", "合并到父提交…", "squash", singleParent && commit.FirstParent is not null);
+            AddQuickRebase("CommitContextFixup", "修补父提交…", "fixup", singleParent && commit.FirstParent is not null);
+            AddQuickRebase("CommitContextDrop", "丢弃提交…", "drop",
+                singleParent && (commit.FirstParent is not null || currentBranch?.Target != commit.Id));
             menu.Items.Add(rebase);
+            menu.Items.Add(new Separator());
+            AddMenuItem(menu, "CommitContextReset", currentBranch is null ? UiText.Get("重置分支…")
+                    : UiText.Format("将「{0}」重置到此处…", currentBranch.Label),
+                async () =>
+                {
+                    if (currentBranch is not null)
+                        await ResetBranchToCommitAsync(repository, commit, currentBranch);
+                }, ready && currentBranch is not null);
             menu.Items.Add(new Separator());
             AddAction("CommitContextCheckout", GitAction.CheckoutCommit, "检出提交…");
             AddAction("CommitContextCherryPick", GitAction.CherryPick, "拣选提交…");
@@ -77,6 +97,10 @@ public partial class VcsView
                 AddMenuItem(menu, id, caption, async () => await RunGitActionAsync(action, caption.TrimEnd('…'),
                     targetRepository: repository, targetCommit: commit), ready, shortcut);
             }
+
+            void AddQuickRebase(string id, string title, string action, bool enabled) =>
+                AddMenuItem(rebase, id, UiText.Get(title),
+                    async () => await RebaseFromCommitAsync(repository, commit, action, currentBranch), enabled);
         }
 
         var commits = rows.Select(row => row.Commit).ToArray();

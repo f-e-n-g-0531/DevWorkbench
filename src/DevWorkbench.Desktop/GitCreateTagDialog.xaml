@@ -1,0 +1,65 @@
+<local:WorkbenchDialog x:Class="DevWorkbench.Desktop.GitCreateTagDialog" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DevWorkbench.Desktop"
+    Title="{local:Text '创建标签'}" Width="570" SizeToContent="Height" ResizeMode="NoResize"
+    ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Loaded="FocusTagName">
+    <Grid Margin="22,18">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="64" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Border Width="48" Height="48" CornerRadius="24" HorizontalAlignment="Left" VerticalAlignment="Top"
+                Background="{DynamicResource WorkbenchSelected}">
+            <local:WorkbenchIcon Data="{StaticResource IconTag}" Width="24" Height="24" HorizontalAlignment="Center"
+                                 Foreground="{DynamicResource WorkbenchAccent}" />
+        </Border>
+        <StackPanel Grid.Column="1">
+            <TextBlock Text="{local:Text '在所选位置创建附注标签。'}" Foreground="{DynamicResource WorkbenchMuted}"
+                       TextWrapping="Wrap" Margin="0,0,0,12" />
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="{local:Text '标签起点'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0" />
+                <DockPanel Grid.Column="1" Margin="0,0,0,6">
+                    <local:WorkbenchIcon x:Name="SourceIcon" DockPanel.Dock="Left" Data="{StaticResource IconBranch}"
+                                         Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,6,0" />
+                    <TextBlock x:Name="SourceLabel" TextWrapping="Wrap" VerticalAlignment="Center" />
+                </DockPanel>
+                <Label Grid.Row="1" Content="{local:Text '标签名称'}" Target="{Binding ElementName=TagInput}"
+                       HorizontalAlignment="Right" VerticalAlignment="Center" Padding="0" Margin="0,0,9,0" />
+                <TextBox x:Name="TagInput" Grid.Row="1" Grid.Column="1" Style="{StaticResource HintTextBox}"
+                         Tag="{local:Text '输入标签名称'}" AutomationProperties.AutomationId="GitActionInput"
+                         Padding="7,4" MinHeight="28" TextChanged="UpdateConfirmation" />
+                <Label Grid.Row="2" Content="{local:Text '说明'}" Target="{Binding ElementName=MessageInput}"
+                       HorizontalAlignment="Right" VerticalAlignment="Top" Padding="0" Margin="0,10,9,0" />
+                <TextBox x:Name="MessageInput" Grid.Row="2" Grid.Column="1" Style="{StaticResource HintTextBox}"
+                         Tag="{local:Text '输入标签说明（可选）'}" AutomationProperties.AutomationId="GitTagMessage"
+                         Margin="0,7,0,0" Padding="7,4" Height="94" AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" />
+                <DockPanel x:Name="PushOptions" Grid.Row="3" Grid.Column="1" Margin="0,8,0,0">
+                    <CheckBox x:Name="PushAfterCreate" DockPanel.Dock="Left" Content="{local:Text '推送'}"
+                              AutomationProperties.AutomationId="GitActionOption" VerticalAlignment="Center" Margin="0,0,10,0"
+                              Checked="UpdateConfirmation" Unchecked="UpdateConfirmation" />
+                    <ComboBox x:Name="PushRemote" Style="{StaticResource CompactComboBox}" MinHeight="28"
+                              AutomationProperties.Name="{local:Text '推送到'}" AutomationProperties.AutomationId="GitTagRemote"
+                              IsEnabled="{Binding IsChecked, ElementName=PushAfterCreate}" SelectionChanged="UpdateConfirmation" />
+                </DockPanel>
+            </Grid>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                <Button x:Name="Confirm" Style="{StaticResource PrimaryButton}" IsDefault="True" IsEnabled="False"
+                        Content="{local:Text '创建'}" AutomationProperties.AutomationId="GitActionConfirm"
+                        Click="CreateTag" Padding="12,4" />
+                <Button Content="{local:Text '取消'}" IsCancel="True" Margin="8,0,0,0" />
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</local:WorkbenchDialog>

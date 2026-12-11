@@ -18,7 +18,7 @@ internal sealed class GitActionDialog : WorkbenchDialog
     internal bool Option => _option.IsChecked == true;
 
     internal GitActionDialog(string title, string context, GitChoice[]? choices, string? preferred,
-        string? inputLabel, string? extraLabel, string? optionLabel, bool inputRequired, string? initialInput = null)
+        string? inputLabel, string? extraLabel, string? optionLabel, bool inputRequired)
     {
         Title = title;
         _confirm.SetResourceReference(StyleProperty, "PrimaryButton");
@@ -43,10 +43,7 @@ internal sealed class GitActionDialog : WorkbenchDialog
             AddField(UiText.Get("目标"), _choices, "GitActionChoice");
         }
         if (inputLabel is not null)
-        {
-            _input.Text = initialInput ?? "";
             AddField(inputLabel, _input, "GitActionInput");
-        }
         if (extraLabel is not null)
             AddField(extraLabel, _extra, "GitActionExtra");
         if (optionLabel is not null)

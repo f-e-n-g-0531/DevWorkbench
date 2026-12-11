@@ -94,6 +94,15 @@
                             <Trigger Property="IsExpanded" Value="False">
                                 <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed" />
                             </Trigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding Tag.Current, RelativeSource={RelativeSource TemplatedParent}}" Value="True" />
+                                    <Condition Binding="{Binding Tag.Group, RelativeSource={RelativeSource TemplatedParent}}" Value="本地分支" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Foreground" Value="{DynamicResource WorkbenchSuccess}" />
+                                <Setter TargetName="CurrentBranchMark" Property="Fill" Value="{DynamicResource WorkbenchSuccess}" />
+                                <Setter TargetName="ReferenceSurface" Property="Background" Value="{DynamicResource WorkbenchPanel}" />
+                            </MultiDataTrigger>
                             <Trigger SourceName="ReferenceSurface" Property="IsMouseOver" Value="True">
                                 <Setter TargetName="ReferenceSurface" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                             </Trigger>

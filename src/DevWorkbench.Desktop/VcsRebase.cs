@@ -11,22 +11,27 @@ using DevWorkbench.Core;
 namespace DevWorkbench.Desktop;
 
 internal sealed record RebaseCommit(string Id, string Subject);
-internal sealed record RebasePlan(string Head, string Branch, string Base, RebaseCommit[] Commits);
+internal sealed record RebasePlan(string Head, string Branch, string? Base, RebaseCommit[] Commits);
 internal sealed record RebaseStep(string CommitId, string Action, string? Message = null);
 
 internal static partial class VcsReader
 {
-    internal static async Task<RebasePlan> PlanRebaseAsync(VcsRepository repository, string @base, CancellationToken token)
+    internal static async Task<RebasePlan> PlanRebaseAsync(VcsRepository repository, string? @base, CancellationToken token)
     {
         var state = await GitRepositoryAsync(repository, token);
         if (state.Operation is not null || !state.HasCommit)
             throw new InvalidDataException(UiText.Get("请先完成当前操作，再整理提交。"));
-        var ancestor = await RunAsync(repository, token, "merge-base", "--is-ancestor", @base, state.Head);
-        if (ancestor.ExitCode == 1)
-            throw new InvalidDataException(UiText.Get("起点必须是当前 HEAD 的祖先。"));
-        if (ancestor.ExitCode != 0)
-            throw new IOException(ancestor.Error);
-        var range = $"{@base}..{state.Head}";
+        if (state.Branch.Length == 0)
+            throw new InvalidDataException(UiText.Get("请先检出要整理的本地分支。"));
+        if (@base is not null)
+        {
+            var ancestor = await RunAsync(repository, token, "merge-base", "--is-ancestor", @base, state.Head);
+            if (ancestor.ExitCode == 1)
+                throw new InvalidDataException(UiText.Get("起点必须是当前 HEAD 的祖先。"));
+            if (ancestor.ExitCode != 0)
+                throw new IOException(ancestor.Error);
+        }
+        var range = @base is null ? state.Head : $"{@base}..{state.Head}";
         var merges = await CheckedAsync(repository, token, "rev-list", "--max-count=1", "--merges", range);
         if (merges.Length > 0)
             throw new InvalidDataException(UiText.Get("该区间含有合并提交。请从合并之后的线性区间开始整理。"));
@@ -38,18 +43,39 @@ internal static partial class VcsReader
         return new(state.Head, state.Branch, @base, commits);
     }
 
+    internal static async Task<RebasePlan> PlanQuickRebaseAsync(VcsRepository repository, VcsCommit commit,
+        string action, CancellationToken token)
+    {
+        var @base = commit.FirstParent;
+        if (action is "squash" or "fixup")
+        {
+            if (@base is null)
+                throw new InvalidDataException(UiText.Get("此提交没有可合并的父提交。"));
+            var parent = await CheckedAsync(repository, token, "rev-list", "--parents", "-n", "1", @base, "--");
+            @base = parent.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).FirstOrDefault();
+        }
+        var plan = await PlanRebaseAsync(repository, @base, token);
+        if (!plan.Commits.Any(row => row.Id == commit.Id))
+            throw new InvalidDataException(UiText.Get("所选提交不在当前分支的变基范围内。"));
+        return plan;
+    }
+
     internal static async Task ExecuteRebaseAsync(VcsRepository repository, RebasePlan plan, RebaseStep[] steps,
         CancellationToken token)
     {
+        var state = await GitRepositoryAsync(repository, token);
+        if (state.Operation is not null)
+            throw new InvalidDataException(UiText.Get("请先完成当前操作，再整理提交。"));
         var work = await WorkingAsync(repository, token);
         if (work.Index?.Head != plan.Head || work.Index.Branch != plan.Branch
             || work.Changes.Any(file => file.Area != ChangeArea.Untracked))
             throw new InvalidDataException(UiText.Get("分支或工作目录已变化。请处理当前改动后重新发起变基。"));
+        var firstAction = steps.FirstOrDefault(step => step.Action != "drop")?.Action;
         if (!steps.Select(step => step.CommitId).Order().SequenceEqual(plan.Commits.Select(commit => commit.Id).Order())
-            || steps.Any(step => step.Action is not ("pick" or "drop" or "squash" or "fixup" or "reword")
+            || steps.Any(step => step.Action is not ("pick" or "drop" or "squash" or "fixup" or "reword" or "edit")
                 || step.Action == "reword" && string.IsNullOrWhiteSpace(step.Message))
-            || steps.FirstOrDefault(step => step.Action != "drop")?.Action is not ("pick" or "reword"))
-            throw new InvalidDataException(UiText.Get("重排计划无效。第一条保留的提交需使用 pick 或 reword。"));
+            || firstAction is "squash" or "fixup" || (firstAction is null && plan.Base is null))
+            throw new InvalidDataException(UiText.Get("重排计划无效。合并操作需要前一条保留的提交，根提交变基需保留至少一条提交。"));
 
         var path = Path.Combine(Path.GetTempPath(), $"DevWorkbench-rebase-{Guid.NewGuid():N}.todo");
         try
@@ -60,8 +86,9 @@ internal static partial class VcsReader
                 ["DEVWORKBENCH_REBASE_TODO"] = path.Replace('\\', '/'),
                 ["GIT_SEQUENCE_EDITOR"] = "sh -c 'cat \"$DEVWORKBENCH_REBASE_TODO\" > \"$1\"' --"
             };
+            string[] start = plan.Base is { } baseCommit ? ["--", baseCommit] : ["--root"];
             await CheckedAsync(repository, token, ["rebase", "--interactive", "--no-autostash", "--no-update-refs",
-                "--no-rebase-merges", "--reapply-cherry-picks", "--empty=stop", "--", plan.Base], environment);
+                "--no-rebase-merges", "--reapply-cherry-picks", "--empty=stop", .. start], environment);
         }
         finally
         {
@@ -107,7 +134,7 @@ internal sealed class RebaseWindow : WorkbenchDialog
         };
         grid.Columns.Add(new DataGridComboBoxColumn
         {
-            Header = UiText.Get("动作"), Width = 115, ItemsSource = new[] { "pick", "reword", "squash", "fixup", "drop" },
+            Header = UiText.Get("动作"), Width = 115, ItemsSource = new[] { "pick", "reword", "edit", "squash", "fixup", "drop" },
             SelectedItemBinding = new Binding(nameof(RebasePlanRow.Action)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }
         });
         grid.Columns.Add(new DataGridTextColumn { Header = UiText.Get("提交"), Width = 100, IsReadOnly = true, Binding = new Binding("Abbreviation") });
@@ -117,7 +144,8 @@ internal sealed class RebaseWindow : WorkbenchDialog
             Binding = new Binding(nameof(RebasePlanRow.Message)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged } });
 
         var panel = new DockPanel { Margin = new(15) };
-        var label = new TextBlock { Text = UiText.Format("{0} · 基于 {1} 重排 {2} 条提交", plan.Branch, plan.Base[..10], plan.Commits.Length) };
+        var start = plan.Base is { } baseCommit ? baseCommit[..10] : UiText.Get("（根提交）");
+        var label = new TextBlock { Text = UiText.Format("{0} · 基于 {1} 重排 {2} 条提交", plan.Branch, start, plan.Commits.Length) };
         panel.Children.Add(label);
         DockPanel.SetDock(label, Dock.Top);
         var buttons = new DockPanel();
@@ -171,6 +199,40 @@ internal sealed class RebaseWindow : WorkbenchDialog
     }
 }
 
+internal sealed class RewordCommitDialog : WorkbenchDialog
+{
+    private readonly TextBox _message;
+    internal string Message => _message.Text;
+
+    internal RewordCommitDialog(string summary, string message)
+    {
+        Title = UiText.Get("修改提交说明");
+        Width = 560;
+        SizeToContent = SizeToContent.Height;
+        ShowInTaskbar = false;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        var panel = new StackPanel { Margin = new(20) };
+        Content = panel;
+        panel.Children.Add(new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 9) });
+        _message = new TextBox
+        {
+            Text = message, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 110, MaxHeight = 280,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new(7)
+        };
+        AutomationProperties.SetName(_message, UiText.Get("说明"));
+        panel.Children.Add(_message);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 12, 0, 0) };
+        var apply = new Button { Content = UiText.Get("开始变基"), IsDefault = true, IsEnabled = !string.IsNullOrWhiteSpace(message) };
+        apply.SetResourceReference(StyleProperty, "PrimaryButton");
+        _message.TextChanged += (_, _) => apply.IsEnabled = !string.IsNullOrWhiteSpace(Message);
+        apply.Click += (_, _) => DialogResult = true;
+        buttons.Children.Add(apply);
+        buttons.Children.Add(new Button { Content = UiText.Get("取消"), IsCancel = true, Margin = new(8, 0, 0, 0) });
+        panel.Children.Add(buttons);
+        Loaded += (_, _) => _message.Focus();
+    }
+}
+
 public partial class VcsView
 {
     internal async void RebaseInteractively(object sender, RoutedEventArgs e)
@@ -180,27 +242,78 @@ public partial class VcsView
             await RebaseFromCommitAsync(repository, row.Commit);
     }
 
-    private async Task RebaseFromCommitAsync(VcsRepository repository, VcsCommit commit)
+    private async Task RebaseFromCommitAsync(VcsRepository repository, VcsCommit commit, string? quickAction = null,
+        VcsReference? expectedBranch = null)
     {
         if (_closed || !RepositoryMenuState.Ready || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
         _openingGitAction = true;
         NotifyRepositoryMenuChanged();
+        var workspace = _workspace?.Id;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var plan = await VcsReader.PlanRebaseAsync(repository, commit.Id, timeout.Token);
-            if (_closed || !Equals(RepositoryTabs.SelectedItem, repository))
+            var plan = quickAction is null
+                ? await VcsReader.PlanRebaseAsync(repository, commit.Id, timeout.Token)
+                : await VcsReader.PlanQuickRebaseAsync(repository, commit, quickAction, timeout.Token);
+            if (!IsCurrent())
                 return;
-            var window = new RebaseWindow(plan) { Owner = Window.GetWindow(this) };
-            if (window.ShowDialog() != true)
+            if (expectedBranch is not null && (plan.Branch != expectedBranch.Label || plan.Head != expectedBranch.Target))
+                throw new InvalidDataException(UiText.Get("当前分支或操作状态已变化，请重新发起操作。"));
+
+            RebaseStep[] steps;
+            var owner = Window.GetWindow(this);
+            if (quickAction is null)
+            {
+                var window = new RebaseWindow(plan) { Owner = owner };
+                if (window.ShowDialog() != true)
+                    return;
+                steps = window.Steps;
+            }
+            else
+            {
+                string? message = null;
+                var summary = $"{plan.Branch} · {commit.Abbreviation}  {commit.Subject}";
+                if (quickAction == "reword")
+                {
+                    var details = await VcsReader.CommitDetailsAsync(repository, commit, timeout.Token);
+                    if (!IsCurrent())
+                        return;
+                    var window = new RewordCommitDialog(summary, details.Message) { Owner = owner };
+                    if (window.ShowDialog() != true)
+                        return;
+                    message = window.Message;
+                }
+                else
+                {
+                    var description = quickAction switch
+                    {
+                        "edit" => UiText.Get("变基会在此提交处暂停。修改并修订该提交后，可从「操作」菜单继续变基。"),
+                        "squash" => UiText.Get("将此提交及其说明合并到父提交。"),
+                        "fixup" => UiText.Get("将此提交的改动合并到父提交，保留父提交的说明。"),
+                        _ => UiText.Get("从当前分支的历史中移除此提交。")
+                    };
+                    if (MessageBox.Show(owner, $"{summary}\n\n{description}", UiText.Get("交互式变基"),
+                            MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK)
+                        return;
+                }
+                steps = plan.Commits.Select(row => row.Id == commit.Id
+                    ? new RebaseStep(row.Id, quickAction, message) : new RebaseStep(row.Id, "pick")).ToArray();
+            }
+            if (!IsCurrent())
                 return;
-            var steps = window.Steps;
+
+            var paused = false;
             await RunWriteAsync(repository, UiText.Get("交互式变基"), async token =>
             {
                 await VcsReader.ExecuteRebaseAsync(repository, plan, steps, token);
-                return UiText.Get("交互式变基已完成。");
+                if (!steps.Any(step => step.Action == "edit"))
+                    return UiText.Get("交互式变基已完成。");
+                paused = true;
+                return UiText.Get("变基已暂停，正在等待编辑提交。");
             });
+            if (paused && IsCurrent())
+                WorkingView.IsChecked = true;
         }
         catch (OperationCanceledException)
         {
@@ -215,5 +328,7 @@ public partial class VcsView
             _openingGitAction = false;
             NotifyRepositoryMenuChanged();
         }
+
+        bool IsCurrent() => !_closed && workspace == _workspace?.Id && Equals(RepositoryTabs.SelectedItem, repository);
     }
 }

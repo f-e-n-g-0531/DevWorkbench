@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using DevWorkbench.Core;
 
@@ -51,6 +52,11 @@ internal sealed record GitFetchRequest(string? Remote) : GitRemoteRequest;
 internal sealed record GitPullRequest(GitRemoteBranch Source, bool Rebase, bool Autostash) : GitRemoteRequest;
 internal sealed record GitPushRequest(GitLocalBranch Source, GitRemoteBranch Target, bool Tags, bool Force) : GitRemoteRequest;
 internal sealed record GitDeleteRemoteBranchRequest(VcsReference Reference, GitRemoteBranch Target) : GitRemoteRequest;
+internal sealed record GitTagCreation(string Name, string Message, string StartPoint, VcsReference? Source, string? Remote);
+internal sealed record GitBranchDeletion(VcsReference Branch, GitDeleteRemoteBranchRequest? Upstream)
+{
+    public string Label => Branch.Label;
+}
 
 internal static partial class VcsReader
 {
@@ -128,17 +134,117 @@ internal static partial class VcsReader
                     "--", target.Remote, $"refs/heads/{push.Source.Name}:{target.Ref}"];
                 break;
             case GitDeleteRemoteBranchRequest delete:
-                var deleteTarget = delete.Target;
-                if (!current.References.Any(reference => reference.Name == delete.Reference.Name && reference.Target == deleteTarget.Head)
-                    || await ResolveRemoteBranchAsync(repository, current, delete.Reference, token) != deleteTarget)
-                    throw new InvalidDataException(UiText.Get("所选远端分支已变化，请重新发起删除。"));
-                arguments = ["-c", $"remote.{deleteTarget.Remote}.mirror=false", "push", "--no-follow-tags", "--recurse-submodules=no",
-                    $"--force-with-lease={deleteTarget.Ref}:{deleteTarget.Head}", "--", deleteTarget.Remote, $":{deleteTarget.Ref}"];
+                arguments = await PrepareRemoteBranchDeletionAsync(repository, current, delete, token);
                 break;
             default:
                 throw new InvalidDataException(UiText.Get("当前仓库状态不支持此操作。"));
         }
         await CheckedAsync(repository, token, arguments);
+    }
+
+    private static async Task<string[]> PrepareRemoteBranchDeletionAsync(VcsRepository repository, GitRepositoryState current,
+        GitDeleteRemoteBranchRequest request, CancellationToken token)
+    {
+        var target = request.Target;
+        if (!current.References.Any(reference => reference.Name == request.Reference.Name && reference.Target == target.Head)
+            || await ResolveRemoteBranchAsync(repository, current, request.Reference, token) != target)
+            throw new InvalidDataException(UiText.Get("所选远端分支已变化，请重新发起删除。"));
+
+        return ["-c", $"remote.{target.Remote}.mirror=false", "push", "--no-follow-tags", "--recurse-submodules=no",
+            $"--force-with-lease={target.Ref}:{target.Head}", "--", target.Remote, $":{target.Ref}"];
+    }
+
+    internal static GitBranchDeletion[] GitBranchDeletionChoices(GitRepositoryState state, VcsReference? target)
+    {
+        var trackingRefs = state.References.Where(reference => reference.Group == "远端分支")
+            .ToDictionary(reference => reference.Name, StringComparer.Ordinal);
+        var localBranches = state.LocalBranches.ToDictionary(branch => branch.Name, StringComparer.Ordinal);
+        return state.References.Where(branch => branch.Group == "本地分支" && !branch.Current && branch.WorktreePath.Length == 0
+                && (target is null || branch.Name == target.Name))
+            .Select(branch =>
+            {
+                GitDeleteRemoteBranchRequest? upstream = null;
+                if (localBranches.TryGetValue(branch.Label, out var local)
+                    && local.UpstreamRef.StartsWith("refs/heads/", StringComparison.Ordinal)
+                    && state.Remotes.Contains(local.UpstreamRemote, StringComparer.Ordinal)
+                    && trackingRefs.TryGetValue(branch.Upstream, out var tracking) && tracking.Target is not null)
+                    upstream = new(tracking, new(local.UpstreamRemote, local.UpstreamRef, tracking.Target));
+                return new GitBranchDeletion(branch, upstream);
+            }).OrderBy(deletion => deletion.Label, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static async Task<string> DeleteLocalGitBranchAsync(VcsRepository repository, GitBranchDeletion deletion,
+        bool deleteUpstream, CancellationToken token)
+    {
+        var current = await GitRepositoryAsync(repository, token);
+        var branch = current.References.FirstOrDefault(reference => reference.Name == deletion.Branch.Name
+            && reference.Group == "本地分支" && reference.Target == deletion.Branch.Target);
+        if (branch is null || branch.Current || branch.WorktreePath.Length > 0)
+            throw new InvalidDataException(UiText.Get("所选分支已变化或已在工作树中检出，请重新发起删除。"));
+
+        string[]? remoteArguments = null;
+        var upstream = deleteUpstream ? deletion.Upstream : null;
+        if (deleteUpstream)
+        {
+            var local = current.LocalBranches.FirstOrDefault(item => item.Name == branch.Label);
+            if (upstream is null || local is null || branch.Upstream != upstream.Reference.Name
+                || local.UpstreamRemote != upstream.Target.Remote || local.UpstreamRef != upstream.Target.Ref)
+                throw new InvalidDataException(UiText.Get("所选分支的上游已变化，请重新发起删除。"));
+            remoteArguments = await PrepareRemoteBranchDeletionAsync(repository, current, upstream, token);
+        }
+
+        await CheckedAsync(repository, token, "branch", "-d", "--", branch.Label);
+        if (upstream is null || remoteArguments is null)
+            return UiText.Format("已删除本地分支 · {0}", branch.Label);
+
+        try
+        {
+            await CheckedAsync(repository, token, remoteArguments);
+            return UiText.Format("已删除本地分支 {0} 和远端分支 {1}。", branch.Label, upstream.Target.Label);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or OperationCanceledException)
+        {
+            var reason = error is OperationCanceledException ? UiText.Get("远端操作超时。") : error.Message;
+            throw new IOException(UiText.Format("本地分支 {0} 已删除。远端分支 {1} 的删除未确认。{2}",
+                branch.Label, upstream.Target.Label, reason), error);
+        }
+    }
+
+    internal static async Task<string> CreateGitTagAsync(VcsRepository repository, GitRepositoryState expected,
+        GitTagCreation request, CancellationToken token)
+    {
+        var current = await GitRepositoryAsync(repository, token);
+        ValidateGitActionState(expected, current);
+        if (request.Source is { } source
+            && !current.References.Any(reference => reference.Name == source.Name && reference.Target == source.Target))
+            throw new InvalidDataException(UiText.Get("所选分支、标签或贮藏已变化，请重新选择。"));
+        if (request.Remote is { } remote && !current.Remotes.Contains(remote, StringComparer.Ordinal))
+            throw new InvalidDataException(UiText.Get("所选远端已不存在。"));
+
+        await CheckedAsync(repository, token, "tag", "--annotate", "--cleanup=verbatim", $"--message={request.Message}",
+            "--", request.Name, request.StartPoint);
+        if (request.Remote is not { } destination)
+            return UiText.Format("已创建标签 · {0}", request.Name);
+
+        var tagRef = $"refs/tags/{request.Name}";
+        try
+        {
+            await CheckedAsync(repository, token, "-c", $"remote.{destination}.mirror=false",
+                "push", "--no-follow-tags", "--recurse-submodules=no", "--", destination, $"{tagRef}:{tagRef}");
+            return UiText.Format("已创建标签 {0} 并推送到 {1}。", request.Name, destination);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or OperationCanceledException)
+        {
+            var reason = error is OperationCanceledException ? UiText.Get("远端操作超时。") : error.Message;
+            throw new IOException(UiText.Format("本地标签 {0} 已创建。推送到 {1} 的结果未确认。{2}",
+                request.Name, destination, reason), error);
+        }
+    }
+
+    private static void ValidateGitActionState(GitRepositoryState expected, GitRepositoryState current)
+    {
+        if (expected.Branch != current.Branch || expected.Head != current.Head || expected.Operation != current.Operation)
+            throw new InvalidDataException(UiText.Get("当前分支或操作状态已变化，请重新发起操作。"));
     }
 
     internal static async Task<string> GitActionAsync(VcsRepository repository, GitAction action, GitRepositoryState expected,
@@ -147,8 +253,7 @@ internal static partial class VcsReader
         if (repository.Kind != RepositoryKind.Git)
             throw new InvalidDataException(UiText.Get("当前操作需要 Git 仓库。"));
         var current = await GitRepositoryAsync(repository, token);
-        if (expected.Branch != current.Branch || expected.Head != current.Head || expected.Operation != current.Operation)
-            throw new InvalidDataException(UiText.Get("当前分支或操作状态已变化，请重新发起操作。"));
+        ValidateGitActionState(expected, current);
 
         var selected = choice?.Value ?? "";
         var startPoint = commit ?? current.Head;
@@ -187,7 +292,6 @@ internal static partial class VcsReader
             GitAction.NewBranch => ["branch", "--", input, startPoint],
             GitAction.TrackBranch => ["switch", "--no-overwrite-ignore", "--track", "-c", input, "--", selected],
             GitAction.RenameBranch => ["branch", "-m", "--", BranchName(selected), input],
-            GitAction.DeleteBranch => ["branch", "-d", "--", BranchName(selected)],
             GitAction.CheckoutWorktree when branch is not null =>
                 ["worktree", "add", .. option ? new[] { "--detach" } : [], "--", input,
                     option ? startPoint : BranchName(branch.Name)],
@@ -211,7 +315,6 @@ internal static partial class VcsReader
             GitAction.PopStash => ["stash", "pop", .. option ? new[] { "--index" } : [], "--", selected],
             GitAction.DropStash => ["stash", "drop", "--", selected],
             GitAction.CheckoutCommit => ["switch", "--detach", "--no-overwrite-ignore", "--", startPoint],
-            GitAction.NewTag => ["tag", "--", input, startPoint],
             GitAction.DeleteTag => ["tag", "-d", "--", selected["refs/tags/".Length..]],
             GitAction.RecoverBranch when option => ["switch", "--no-overwrite-ignore", "-c", input, "--", choice!.ObjectId!],
             GitAction.RecoverBranch => ["branch", "--", input, choice!.ObjectId!],
