@@ -331,10 +331,28 @@ internal sealed class DesktopSession(HostProfile profile)
     internal void RememberReferenceExpansion(string repositoryKey, Dictionary<string, bool> expansion) =>
         WritePreference(ReferenceExpansionPath(repositoryKey), JsonSerializer.Serialize(expansion));
 
-    private string ReferenceExpansionPath(string repositoryKey)
+    internal BranchHistoryPreferences ReadBranchHistory(string repositoryKey)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<BranchHistoryPreferences>(File.ReadAllText(RepositoryPreferencePath(repositoryKey, "branch-history")))
+                is { Pinned: not null, Hidden: not null } preferences ? preferences : new();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new();
+        }
+    }
+
+    internal void RememberBranchHistory(string repositoryKey, BranchHistoryPreferences preferences) =>
+        WritePreference(RepositoryPreferencePath(repositoryKey, "branch-history"), JsonSerializer.Serialize(preferences));
+
+    private string ReferenceExpansionPath(string repositoryKey) => RepositoryPreferencePath(repositoryKey, "reference-expansion");
+
+    private string RepositoryPreferencePath(string repositoryKey, string setting)
     {
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(repositoryKey.ToUpperInvariant())));
-        return Path.Combine(profile.DataRoot, $"desktop-reference-expansion-{key}.json");
+        return Path.Combine(profile.DataRoot, $"desktop-{setting}-{key}.json");
     }
 
     private void WritePreference(string path, string value)

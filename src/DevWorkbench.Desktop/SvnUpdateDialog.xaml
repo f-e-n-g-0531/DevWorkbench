@@ -1,0 +1,41 @@
+<local:WorkbenchDialog x:Class="DevWorkbench.Desktop.SvnUpdateDialog" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DevWorkbench.Desktop"
+    Title="{local:Text 'SVN 更新'}" Width="490" SizeToContent="Height" ResizeMode="NoResize"
+    ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+    FocusManager.FocusedElement="{Binding ElementName=CancelButton}">
+    <Grid x:Name="DialogContent" Background="{DynamicResource WorkbenchEditor}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel Margin="22,22,22,20">
+            <DockPanel Margin="0,0,0,16">
+                <Border DockPanel.Dock="Left" Width="38" Height="38" CornerRadius="9" Margin="0,0,12,0"
+                        Background="{DynamicResource WorkbenchSelected}">
+                    <local:WorkbenchIcon Data="{StaticResource IconPull}" Width="21" Height="21" HorizontalAlignment="Center" />
+                </Border>
+                <TextBlock Text="{local:Text '将工作副本更新到最新修订？'}" FontSize="17" FontWeight="SemiBold"
+                           VerticalAlignment="Center" TextWrapping="Wrap" />
+            </DockPanel>
+            <Border Style="{StaticResource WorkbenchPane}" Padding="12,9">
+                <StackPanel>
+                    <TextBlock Text="{local:Text '工作副本路径'}" Foreground="{DynamicResource WorkbenchMuted}" FontSize="12" Margin="0,0,0,4" />
+                    <TextBox x:Name="WorkingCopyPath" IsReadOnly="True" TextWrapping="Wrap"
+                             AutomationProperties.Name="{local:Text '工作副本路径'}" FontFamily="Consolas"
+                             Background="Transparent" BorderThickness="0" Padding="0" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+        <Border Grid.Row="1" Background="{DynamicResource WorkbenchChrome}" BorderBrush="{DynamicResource WorkbenchLine}"
+                BorderThickness="0,1,0,0" Padding="22,12">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="CancelButton" Content="{local:Text '取消'}" IsCancel="True" IsDefault="True"
+                        MinWidth="80" MinHeight="32" Margin="0,0,8,0" />
+                <Button Content="{local:Text '更新工作副本'}" Style="{StaticResource PrimaryButton}"
+                        MinWidth="96" MinHeight="32" Click="ConfirmUpdate" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</local:WorkbenchDialog>

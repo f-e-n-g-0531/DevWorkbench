@@ -50,6 +50,7 @@ internal sealed record VcsReference(string Name, string Label, string Group, str
     string Upstream = "", string UpstreamRemote = "", string WorktreePath = "")
 {
     public string Display => Current ? $"✓ {Label}" : Label;
+    public bool IsBranch => Group is "本地分支" or "远端分支";
 }
 
 internal sealed record VcsHistory(VcsCommit[] Commits, VcsReference[] References, VcsReference? Scope, bool HasMore,
@@ -216,7 +217,8 @@ internal static partial class VcsReader
     }
 
     internal static async Task<VcsHistory> HistoryAsync(VcsRepository repository, CancellationToken token,
-        string? referenceName = null, int limit = 100, string search = "", bool author = false)
+        string? referenceName = null, int limit = 100, string search = "", bool author = false,
+        IReadOnlySet<string>? hiddenBranches = null, IReadOnlySet<string>? filteredBranches = null)
     {
         var count = (limit + 1).ToString(CultureInfo.InvariantCulture);
         if (repository.Kind == RepositoryKind.Svn)
@@ -249,7 +251,9 @@ internal static partial class VcsReader
             .Where(fields => fields.Length == 6).ToArray();
         var references = branches.Concat(stashes.Select(fields => new VcsReference(fields[0], fields[0], "贮藏", fields[1]))).ToArray();
         var scope = references.FirstOrDefault(item => item.Name == referenceName) ?? references[0];
-        var labels = branches.Where(item => item.Target is not null).ToLookup(item => item.Target, item => item.Display);
+        bool Hidden(VcsReference item) => item.IsBranch && hiddenBranches?.Contains(item.Name) == true;
+        var labels = branches.Where(item => item.Target is not null && (!Hidden(item) || item == scope))
+            .ToLookup(item => item.Target, item => item.Display);
         if (!author && search.Length > 0)
         {
             var id = await ResolveGitHistorySearchAsync(repository, branches, search, token).ConfigureAwait(false);
@@ -260,27 +264,40 @@ internal static partial class VcsReader
                 return new(ParseGitLog(match).ToArray(), references, scope, false, IsRevisionLookup: true);
             }
         }
-        var head = branches.FirstOrDefault(item => item.Current)?.Target;
         if (references.Length == 1)
             return new([], references, scope, false);
 
-        var stored = stashes.Where(fields => scope.Target is null || fields[0] == scope.Name)
+        var filteredTips = scope.Target is null && filteredBranches is { Count: > 0 }
+            ? branches.Where(item => item.IsBranch && !Hidden(item) && filteredBranches.Contains(item.Name))
+                .Select(item => item.Target!).Distinct(StringComparer.Ordinal).ToArray()
+            : [];
+        var stored = stashes.Where(fields => (scope.Target is null && filteredTips.Length == 0) || fields[0] == scope.Name)
             .Select(fields => ParseCommit(fields[1..], fields[0], firstParentOnly: true)).ToArray();
         // Full object IDs keep a selected reference's history tied to the tip shown in the sidebar.
         string[] tips = scope.Group == "贮藏" ? [stored[0].FirstParent ?? stored[0].Id]
             : scope.Target is { } target ? [target]
-            : head is null ? ["--branches", "--remotes", "--tags"] : ["--branches", "--remotes", "--tags", head];
+            : filteredTips.Length > 0 ? filteredTips : AllVisibleTips();
         var filter = search.Length == 0 ? [] : new[]
         {
             "--fixed-strings", "--regexp-ignore-case", author ? $"--author={search}" : $"--grep={search}"
         };
-        var output = branches.Length > 1 || scope.Target is not null
+        var output = tips.Length > 0 && (branches.Length > 1 || scope.Target is not null)
             ? await CheckedAsync(repository, token, ["log", "--topo-order", "--no-decorate", "--no-notes",
                 "-n", count, "-z", $"--format={historyFormat}", .. filter, .. tips, "--"]).ConfigureAwait(false) : "";
         var combined = stored.Where(commit => search.Length == 0 ||
                 (author ? commit.Author : commit.Subject).Contains(search, StringComparison.OrdinalIgnoreCase))
             .Concat(ParseGitLog(output)).DistinctBy(commit => commit.Id).Take(limit + 1).ToArray();
         return new(combined.Take(limit).ToArray(), references, scope, combined.Length > limit);
+
+        string[] AllVisibleTips()
+        {
+            if (!branches.Any(item => item.Target is not null && !Hidden(item)))
+                return [];
+            var detached = branches.FirstOrDefault(item => item.Name == "HEAD")?.Target;
+            var hiddenLocal = branches.Where(item => item.Group == "本地分支" && Hidden(item)).Select(item => $"--exclude={item.Label}");
+            var hiddenRemote = branches.Where(item => item.Group == "远端分支" && Hidden(item)).Select(item => $"--exclude={item.Label}");
+            return [.. hiddenLocal, "--branches", .. hiddenRemote, "--remotes", "--tags", .. detached is null ? [] : new[] { detached }];
+        }
 
         IEnumerable<VcsCommit> ParseGitLog(string log) => log.TrimEnd('\0').Split('\0').Chunk(5)
             .Where(fields => fields.Length == 5)

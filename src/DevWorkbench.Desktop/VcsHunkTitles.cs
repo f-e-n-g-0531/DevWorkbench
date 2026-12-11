@@ -66,15 +66,18 @@ internal static partial class VcsReader
             }
         }
 
-        string? previous = null;
-        for (var i = 0; i < lines.Length; i++)
+        var headers = Enumerable.Range(0, lines.Length).Where(index => lines[index].Header).ToArray();
+        string? previousTitle = null;
+        for (var i = 0; i < headers.Length; i++)
         {
-            var hunk = lines[i];
-            if (!hunk.Header)
-                continue;
-            if (hunk.HunkContext is not null && hunk.HunkContext == previous)
-                lines[i] = hunk with { HunkContext = null };
-            previous = hunk.HunkContext;
+            token.ThrowIfCancellationRequested();
+            var header = headers[i];
+            var hunk = lines[header];
+            var start = i == 0 ? 0 : headers[i - 1] + 1;
+            var end = i + 1 < headers.Length ? headers[i + 1] : lines.Length;
+            if (hunk.HunkContext is { } title && (title == previousTitle || ShowsDeclaration(lines.AsSpan(start, end - start), title)))
+                lines[header] = hunk with { HunkContext = null };
+            previousTitle = hunk.HunkContext;
         }
 
         async Task<string?> ReadBaseAsync()
@@ -98,5 +101,16 @@ internal static partial class VcsReader
                 return null;
             }
         }
+    }
+
+    private static bool ShowsDeclaration(ReadOnlySpan<DiffLine> lines, string title)
+    {
+        foreach (var line in lines)
+        {
+            if ((line.LeftNumber.HasValue && line.Left.AsSpan().Trim().SequenceEqual(title))
+                || (line.RightNumber.HasValue && line.Right.AsSpan().Trim().SequenceEqual(title)))
+                return true;
+        }
+        return false;
     }
 }

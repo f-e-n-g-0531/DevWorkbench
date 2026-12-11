@@ -461,9 +461,12 @@ public partial class VcsView : UserControl
         var count = _historyCount;
         var search = _historySearch;
         var author = _searchAuthor;
+        var branchHistory = repository.Kind == RepositoryKind.Git ? GetBranchHistory(repository) : null;
+        var hidden = branchHistory?.Preferences.Hidden.ToHashSet(StringComparer.Ordinal);
+        var filtered = branchHistory?.Filtered.ToHashSet(StringComparer.Ordinal);
         await RunAsync(async token =>
         {
-            var historyRead = VcsReader.HistoryAsync(repository, token, scope, count, search, author);
+            var historyRead = VcsReader.HistoryAsync(repository, token, scope, count, search, author, hidden, filtered);
             var submodulesRead = repository.Kind == RepositoryKind.Git
                 ? ReadSidebarSubmodulesAsync(repository, token) : Task.FromResult(Array.Empty<SidebarSubmodule>());
             await Task.WhenAll(historyRead, submodulesRead).ConfigureAwait(false);
@@ -480,7 +483,10 @@ public partial class VcsView : UserControl
         {
             var (history, rows, submodules) = result;
             _referenceName = history.Scope?.Name;
-            var context = history.IsRevisionLookup ? UiText.Get("版本查询") : history.Scope?.Label ?? "SVN";
+            var activeFilters = history.Scope is { Target: null } && filtered is { Count: > 0 }
+                ? history.References.Count(item => item.IsBranch && filtered.Contains(item.Name) && hidden?.Contains(item.Name) != true) : 0;
+            var context = history.IsRevisionLookup ? UiText.Get("版本查询") : activeFilters > 0
+                ? UiText.Format("已筛选 {0} 个分支", activeFilters) : history.Scope?.Label ?? "SVN";
             RepositoryStatus.Text = search.Length > 0 ? UiText.Format("{0} 条匹配 · {1}", rows.Length, context)
                 : rows.Length == 0 ? UiText.Get("此范围暂无历史记录。") : UiText.Format("{0} 条近期记录 · {1}", rows.Length, context);
             if (search.Length > 0 && repository.Kind == RepositoryKind.Svn && !history.IsRevisionLookup)

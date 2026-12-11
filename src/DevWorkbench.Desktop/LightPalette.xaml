@@ -10,6 +10,8 @@
     <SolidColorBrush x:Key="WorkbenchMuted" Color="#53657D" />
     <SolidColorBrush x:Key="WorkbenchHover" Color="#E5EDF9" />
     <SolidColorBrush x:Key="WorkbenchSelected" Color="#D8E8FC" />
+    <SolidColorBrush x:Key="WorkbenchReferenceSelected" Color="#CDDEF8" />
+    <SolidColorBrush x:Key="WorkbenchReferenceSelectedText" Color="#172F50" />
     <SolidColorBrush x:Key="WorkbenchAccent" Color="#245CA6" />
     <SolidColorBrush x:Key="WorkbenchAccentInk" Color="#FFFFFF" />
     <SolidColorBrush x:Key="WorkbenchAccentHover" Color="#1B4B8A" />

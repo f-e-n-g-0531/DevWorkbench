@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
@@ -26,6 +27,7 @@ internal sealed record CommitDraft(string Subject, string Description, string Se
 
 public partial class VcsView
 {
+    private sealed record ReferenceFolderRow(bool IsSection, bool IsRemoteRoot);
     private const double MaximumRepositorySidebarWidth = 520;
     private VcsReference[] _references = [];
     private SidebarSubmodule[] _sidebarSubmodules = [];
@@ -250,10 +252,19 @@ public partial class VcsView
 
     private void ShowAllCommits(object sender, RoutedEventArgs e)
     {
-        if (!_writing && _referenceName is { Length: > 0 } && HistoryView.IsChecked == true)
+        if (_writing || HistoryView.IsChecked != true)
+            return;
+
+        var filters = (RepositoryTabs.SelectedItem as VcsRepository) is { Kind: RepositoryKind.Git } repository
+            ? GetBranchHistory(repository).Filtered : null;
+        if (_referenceName is { Length: > 0 } || filters is { Count: > 0 })
         {
+            var hadFilters = filters is { Count: > 0 };
+            filters?.Clear();
             _referenceName = null;
             _historyCount = HistoryPageSize;
+            if (hadFilters)
+                RebuildReferenceTree();
             LoadRepository();
         }
     }
@@ -293,23 +304,23 @@ public partial class VcsView
         _referenceLeaves.Clear();
         if (_referenceRepository is { } repository)
         {
+            var state = GetBranchHistory(repository);
             var filter = ReferenceFilter.Text.Trim();
             var groups = _references.Where(reference => reference.Name.Length > 0
                 && reference.Label.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                .GroupBy(reference => reference.Group);
+                .GroupBy(reference => reference.IsBranch && state.Preferences.Pinned.Contains(reference.Name) ? "已固定分支" : reference.Group)
+                .OrderBy(group => group.Key switch { "已固定分支" => 0, "本地分支" => 1, "远端分支" => 2, "标签" => 3, _ => 4 });
             foreach (var group in groups)
             {
-                var isBranchGroup = group.Key is "本地分支" or "远端分支";
                 var items = group.Key.Length == 0 ? ReferenceList.Items
                     : AddFolder(ReferenceList.Items, repository, group.Key, "", UiText.Get(group.Key), filter.Length > 0).Items;
                 var folders = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
-                IEnumerable<VcsReference> entries = isBranchGroup
-                    ? group.OrderBy(reference => reference.Label, StringComparer.OrdinalIgnoreCase)
-                    : group;
+                IEnumerable<VcsReference> entries = group.Key == "贮藏" ? group
+                    : group.OrderBy(reference => reference.Label, StringComparer.OrdinalIgnoreCase).ThenBy(reference => reference.Label, StringComparer.Ordinal);
                 foreach (var reference in entries)
                 {
                     var parent = items;
-                    var parts = isBranchGroup || group.Key == "标签"
+                    var parts = group.Key is "本地分支" or "远端分支" or "标签"
                         ? reference.Label.Split('/') : [reference.Label];
                     var path = "";
                     foreach (var part in parts[..^1])
@@ -318,7 +329,7 @@ public partial class VcsView
                         if (!folders.TryGetValue(path, out var folder))
                         {
                             folder = AddFolder(parent, repository, group.Key, path, part, filter.Length > 0,
-                                sortByName: isBranchGroup);
+                                sortByName: true);
                             folders.Add(path, folder);
                         }
                         parent = folder.Items;
@@ -331,8 +342,11 @@ public partial class VcsView
                     };
                     leaf.SetResourceReference(StyleProperty, "ReferenceRow");
                     System.Windows.Automation.AutomationProperties.SetName(leaf, reference.Label);
-                    if (isBranchGroup)
+                    if (reference.IsBranch)
+                    {
                         AttachBranchMenu(leaf, repository, reference);
+                        UpdateBranchRow(leaf, reference, state);
+                    }
                     parent.Add(leaf);
                     _referenceLeaves.Add(reference.Name, leaf);
                 }
@@ -352,11 +366,13 @@ public partial class VcsView
         if (!_referenceExpansion.TryGetValue(repositoryKey, out var expansion))
             _referenceExpansion.Add(repositoryKey, expansion = _session?.ReadReferenceExpansion(repositoryKey) ?? new());
         var key = group + "\n" + path;
-        var expanded = expansion.GetValueOrDefault(key, group == "贮藏");
+        var expanded = expansion.GetValueOrDefault(key, group is "贮藏" or "已固定分支");
         var folder = new TreeViewItem
         {
             Header = title, IsExpanded = filtering || expanded,
-            FontWeight = path.Length == 0 ? FontWeights.SemiBold : FontWeights.Normal
+            FontWeight = path.Length == 0 ? FontWeights.SemiBold : FontWeights.Normal,
+            DataContext = new ReferenceFolderRow(path.Length == 0,
+                group == "远端分支" && path.Length > 0 && path.IndexOf('/') == path.Length - 1)
         };
         folder.SetResourceReference(StyleProperty, "ReferenceRow");
         folder.Expanded += SaveExpansion;

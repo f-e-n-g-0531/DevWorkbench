@@ -20,24 +20,31 @@
                 <ColumnDefinition Width="3*" MinWidth="235" />
             </Grid.ColumnDefinitions>
             <DockPanel Margin="0,0,12,0">
-                <Label DockPanel.Dock="Top" Target="{Binding ElementName=ScopeSearch}"
-                       Content="{local:Text '搜索分支或路径'}" Padding="0,0,0,5" />
+                <Label x:Name="ScopeSearchLabel" DockPanel.Dock="Top" Target="{Binding ElementName=ScopeSearch}"
+                       Content="{local:Text '搜索分支、标签或路径'}" Padding="0,0,0,5" />
                 <TextBox x:Name="ScopeSearch" DockPanel.Dock="Top" TextChanged="FilterScopes" Margin="0,0,0,8" />
                 <TextBlock x:Name="ScopeNotice" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,6,0,0"
                            MaxHeight="86" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource WorkbenchMuted}"
                            AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
-                <ListBox x:Name="ScopePicker" AutomationProperties.Name="{local:Text '分支 / 标签'}"
-                         IsSynchronizedWithCurrentItem="False" SelectionChanged="SelectScope"
-                         VirtualizingPanel.VirtualizationMode="Recycling"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate>
+                <TreeView x:Name="ScopePicker" AutomationProperties.Name="{local:Text '分支 / 标签'}"
+                          SelectedItemChanged="SelectScope" ScrollViewer.CanContentScroll="True"
+                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                          ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                    <TreeView.ItemContainerStyle>
+                        <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
+                            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+                        </Style>
+                    </TreeView.ItemContainerStyle>
+                    <TreeView.ItemTemplate>
+                        <HierarchicalDataTemplate ItemsSource="{Binding Children}">
                             <TextBlock Text="{Binding Display}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis" />
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
+                        </HierarchicalDataTemplate>
+                    </TreeView.ItemTemplate>
+                </TreeView>
             </DockPanel>
             <DockPanel Grid.Column="1">
+                <TextBlock x:Name="ActiveScopeText" DockPanel.Dock="Top" Margin="0,0,0,6" FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                 <TextBlock x:Name="PickerStatus" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"
                            Foreground="{DynamicResource WorkbenchMuted}" AutomationProperties.LiveSetting="Polite" />
                 <ListBox x:Name="VersionList" AutomationProperties.Name="{local:Text '可选版本'}"

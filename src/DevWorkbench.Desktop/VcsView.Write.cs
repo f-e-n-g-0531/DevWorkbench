@@ -164,8 +164,8 @@ public partial class VcsView
     {
         if (_writing || _comparingVersions || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Svn } repository)
             return;
-        if (MessageBox.Show(Window.GetWindow(this), UiText.Format("将工作副本更新到最新修订？\n\n{0}", repository.Path),
-                UiText.Get("SVN 更新"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        var confirmation = new SvnUpdateDialog(repository.Path) { Owner = Window.GetWindow(this) };
+        if (confirmation.ShowDialog() != true)
             return;
 
         await RunWriteAsync(repository, UiText.Get("更新工作副本"), async token =>

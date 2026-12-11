@@ -1,0 +1,98 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using DevWorkbench.Core;
+
+namespace DevWorkbench.Desktop;
+
+internal sealed record BranchHistoryPreferences
+{
+    public HashSet<string> Pinned { get; init; } = new(StringComparer.Ordinal);
+    public HashSet<string> Hidden { get; init; } = new(StringComparer.Ordinal);
+}
+
+public partial class VcsView
+{
+    private sealed record BranchHistoryState(BranchHistoryPreferences Preferences)
+    {
+        internal HashSet<string> Filtered { get; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed record BranchRowState(bool Pinned, bool Filtered, bool Hidden, string Label)
+    {
+        public string PinHint => UiText.Format(Pinned ? "取消固定「{0}」" : "固定「{0}」", Label);
+        public string FilterHint => UiText.Format(Filtered ? "移除分支筛选「{0}」" : "按分支「{0}」筛选提交", Label);
+        public string VisibilityHint => UiText.Format(Hidden ? "在提交列表中显示「{0}」" : "在提交列表中隐藏「{0}」", Label);
+    }
+
+    private readonly Dictionary<string, BranchHistoryState> _branchHistory = new(StringComparer.OrdinalIgnoreCase);
+
+    private BranchHistoryState GetBranchHistory(VcsRepository repository)
+    {
+        var key = RepositoryKey(repository);
+        if (!_branchHistory.TryGetValue(key, out var state))
+        {
+            state = new(_session?.ReadBranchHistory(key) ?? new());
+            _branchHistory.Add(key, state);
+        }
+        return state;
+    }
+
+    private static void UpdateBranchRow(TreeViewItem leaf, VcsReference reference, BranchHistoryState state) =>
+        leaf.DataContext = new BranchRowState(state.Preferences.Pinned.Contains(reference.Name),
+            state.Filtered.Contains(reference.Name), state.Preferences.Hidden.Contains(reference.Name), reference.Label);
+
+    private void ToggleBranchHistory(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not Button { TemplatedParent: TreeViewItem { Tag: VcsReference { IsBranch: true } reference } leaf } button
+            || !RepositoryMenuState.Ready || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Git } repository
+            || repository != _referenceRepository)
+            return;
+
+        var state = GetBranchHistory(repository);
+        if (button.Name == "FilterBranch")
+        {
+            if (!state.Filtered.Remove(reference.Name))
+            {
+                state.Filtered.Add(reference.Name);
+                if (state.Preferences.Hidden.Remove(reference.Name))
+                    SaveBranchHistory();
+            }
+            UpdateBranchRow(leaf, reference, state);
+            ShowReferenceHistory("");
+            return;
+        }
+
+        if (button.Name == "PinBranch")
+        {
+            if (!state.Preferences.Pinned.Remove(reference.Name))
+                state.Preferences.Pinned.Add(reference.Name);
+            SaveBranchHistory();
+            RebuildReferenceTree();
+            return;
+        }
+
+        if (!state.Preferences.Hidden.Remove(reference.Name))
+        {
+            state.Preferences.Hidden.Add(reference.Name);
+            state.Filtered.Remove(reference.Name);
+        }
+        SaveBranchHistory();
+        UpdateBranchRow(leaf, reference, state);
+        if (HistoryView.IsChecked == true)
+            LoadHistory(repository, (ComparisonParent.SelectedItem as ParentChoice)?.Id, refresh: true);
+
+        void SaveBranchHistory()
+        {
+            try
+            {
+                _session?.RememberBranchHistory(RepositoryKey(repository), state.Preferences);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                ToolTip = UiText.Format("无法保存分支显示设置。{0}", error.Message);
+            }
+        }
+    }
+}

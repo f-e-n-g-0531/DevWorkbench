@@ -157,7 +157,7 @@ internal static partial class VcsReader
         return path.StartsWith(prefix + "/", StringComparison.Ordinal) ? path[(prefix.Length + 1)..] : null;
     }
 
-    private static string SvnChild(string url, string file) => file is "" or "." ? url
+    internal static string SvnChild(string url, string file) => file is "" or "." ? url
         : $"{url.TrimEnd('/')}/{string.Join('/', file.Split('/', '\\').Select(Uri.EscapeDataString))}";
 }
 

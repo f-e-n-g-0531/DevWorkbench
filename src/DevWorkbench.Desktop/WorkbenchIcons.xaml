@@ -20,6 +20,13 @@
     <PathGeometry x:Key="IconChanges" Figures="M3.5,2.5 H9.7 L12.5,5.3 V12.5 A1,1 0 0 1 11.5,13.5 H4.5 A1,1 0 0 1 3.5,12.5 Z M9.5,2.5 V5.5 H12.5 M6,8 H10 M6,10.5 H8.5" />
     <PathGeometry x:Key="IconCompare" Figures="M5.5,3 H3 A.5,.5 0 0 0 2.5,3.5 V12.5 A.5,.5 0 0 0 3,13 H5.5 M10.5,3 H13 A.5,.5 0 0 1 13.5,3.5 V12.5 A.5,.5 0 0 1 13,13 H10.5 M6,6 H10 M6,10 H10" />
     <PathGeometry x:Key="IconSearch" Figures="M6.8,2.5 A4.3,4.3 0 1 1 6.8,11.1 A4.3,4.3 0 1 1 6.8,2.5 M10,10 13.5,13.5" />
+    <PathGeometry x:Key="IconCheck" Figures="M3,8.1 L6.5,11.6 13,4.3" />
+    <PathGeometry x:Key="IconPin" Figures="M9.8,2.3 L13.7,6.2 11.7,6.8 9.4,9.1 9.1,11.3 4.7,6.9 6.9,6.6 9.2,4.3 Z M6.8,9.2 L2.7,13.3" />
+    <PathGeometry x:Key="IconPinActive" Figures="M9.8,2.3 L13.7,6.2 11.7,6.8 9.4,9.1 9.1,11.3 4.7,6.9 6.9,6.6 9.2,4.3 Z M6.8,9.2 L2.7,13.3 M7.4,7 L9,8.6 M9,5.4 L10.6,7" />
+    <PathGeometry x:Key="IconFunnel" Figures="M2.4,3.1 H13.6 L9.5,7.9 V11.8 L6.5,13.2 V7.9 Z" />
+    <PathGeometry x:Key="IconFunnelActive" Figures="M2.4,3.1 H13.6 L9.5,7.9 V11.8 L6.5,13.2 V7.9 Z M4.5,5.2 H11.5 M6,6.8 H10" />
+    <PathGeometry x:Key="IconEye" Figures="M1.6,8 C4.8,2.5 11.2,2.5 14.4,8 C11.2,13.5 4.8,13.5 1.6,8 Z M8,5.9 A2.1,2.1 0 1 1 8,10.1 A2.1,2.1 0 1 1 8,5.9" />
+    <PathGeometry x:Key="IconEyeOff" Figures="M3,5.8 C2.4,6.5 1.9,7.2 1.6,8 C3.8,11.7 7.1,12.9 10,11.7 M6.3,4.2 C9.2,3.3 12.4,4.8 14.4,8 C14,8.7 13.5,9.3 13,9.8 M2.8,2.8 L13.2,13.2" />
     <PathGeometry x:Key="IconImage" Figures="M3.25,2.75 H12.75 A.75,.75 0 0 1 13.5,3.5 V12.5 A.75,.75 0 0 1 12.75,13.25 H3.25 A.75,.75 0 0 1 2.5,12.5 V3.5 A.75,.75 0 0 1 3.25,2.75 Z M2.5,11 6.25,7.25 8.8,9.8 10.2,8.4 13.5,11.7 M10.25,5.7 H10.4" />
     <PathGeometry x:Key="IconCommit" Figures="M2,8 H5 M11,8 H14 M8,5 A3,3 0 1 1 8,11 A3,3 0 1 1 8,5" />
     <PathGeometry x:Key="IconKey" Figures="M9.75,2.5 A3.75,3.75 0 1 1 8.15,9.64 L4.15,13.5 H2.5 V11.6 L6.55,7.5 A3.75,3.75 0 0 1 9.75,2.5 Z M10.8,5.2 H10.95" />

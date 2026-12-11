@@ -9,11 +9,21 @@ namespace DevWorkbench.Desktop;
 
 internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
 {
+    private sealed record ScopeNode(string Display, string Label, VcsReference? Scope, ObservableCollection<ScopeNode> Children,
+        string? SvnDirectory = null, bool Placeholder = false)
+    {
+        public bool IsExpanded { get; set; }
+        internal bool IsLoading { get; set; }
+    }
+
     private readonly VcsRepository _repository;
     private readonly CodeReportRevision? _previous;
     private ObservableCollection<CodeReportRevision> _versions = [];
     private CodeReportVersionCatalog? _catalog;
+    private ScopeNode[] _scopeTree = [];
+    private VcsReference? _scope;
     private CancellationTokenSource? _request;
+    private readonly CancellationTokenSource _directoryLifetime = new();
 
     internal CodeReportRevision? SelectedVersion => VersionList.SelectedItem as CodeReportRevision;
 
@@ -24,6 +34,7 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
         InitializeComponent();
         Title = $"{side} · {project}";
         VersionList.ItemsSource = _versions;
+        ScopePicker.AddHandler(TreeViewItem.ExpandedEvent, new RoutedEventHandler(ExpandScope), handledEventsToo: true);
     }
 
     private async void LoadCatalog(object sender, RoutedEventArgs e)
@@ -34,16 +45,113 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
             return;
 
         _catalog = catalog;
-        ScopePicker.ItemsSource = catalog.Scopes;
-        FilterScopeList();
-        if (ScopePicker.Items.IsEmpty)
+        var choices = catalog.Scopes.Concat(catalog.Tags).ToArray();
+        if (catalog.Svn is { } svn)
         {
-            PickerStatus.Text = catalog.Scopes.Length == 0 ? UiText.Get("此项目没有可选版本。") : "";
+            ScopeSearchLabel.Content = UiText.Get("搜索已加载的 SVN 路径");
+            _scopeTree = BuildSvnScopeTree(svn, choices);
+        }
+        else
+            _scopeTree = BuildScopeTree(choices);
+        FilterScopeList();
+        var initial = _previous is { SvnTarget: { } target } previous
+            ? new VcsReference(previous.Scope, "^/" + previous.Scope, "SVN", target,
+                Current: choices.Any(scope => scope.Current && scope.Name == previous.Scope))
+            : choices.FirstOrDefault(scope => scope.Name == _previous?.Scope)
+            ?? choices.FirstOrDefault(scope => scope.Current) ?? choices.FirstOrDefault();
+        if (initial is null)
+        {
+            PickerStatus.Text = UiText.Get("此项目没有可选版本。");
             return;
         }
-        ScopePicker.SelectedItem = ScopePicker.Items.OfType<VcsReference>().FirstOrDefault(scope => scope.Name == _previous?.Scope)
-            ?? ScopePicker.Items[0];
-        ScopePicker.ScrollIntoView(ScopePicker.SelectedItem);
+        await ShowScopeAsync(initial);
+    }
+
+    private static ScopeNode[] BuildScopeTree(VcsReference[] choices)
+    {
+        var groups = choices.GroupBy(scope => scope.Group switch
+        {
+            "本地分支" or "远端分支" or "标签" => scope.Group,
+            _ => ""
+        }).ToDictionary(group => group.Key, group => group.OrderBy(scope => scope.Label, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(scope => scope.Label, StringComparer.Ordinal)
+            .Select(scope => new ScopeNode(scope.Display, scope.Label, scope, [])).ToArray());
+
+        var nodes = new List<ScopeNode>(groups.GetValueOrDefault("") ?? []);
+        foreach (var name in new[] { "本地分支", "远端分支", "标签" })
+        {
+            if (groups.TryGetValue(name, out var children))
+            {
+                var label = UiText.Get(name);
+                nodes.Add(new(label, label, null, new(children)));
+            }
+        }
+        return nodes.ToArray();
+    }
+
+    private static ScopeNode[] BuildSvnScopeTree(SvnCodeReportTree svn, VcsReference[] choices)
+    {
+        var nodes = choices.Select(scope => new ScopeNode(scope.Display, scope.Label, scope, [])).ToList();
+        foreach (var name in svn.Folders)
+        {
+            var path = JoinSvnPath(svn.LayoutPath, name);
+            var scope = name is "branches" or "tags" ? null : svn.Directory(path);
+            nodes.Add(SvnFolder(name, path, scope));
+        }
+        if (svn.LayoutPath.Length > 0)
+            nodes.Add(SvnFolder(UiText.Get("仓库根目录"), "", svn.Directory("")));
+        return nodes.ToArray();
+    }
+
+    private static ScopeNode SvnFolder(string name, string path, VcsReference? scope)
+    {
+        var loading = UiText.Get("正在读取 SVN 目录…");
+        return new(name, "^/" + path, scope, [new(loading, loading, null, [], Placeholder: true)], path);
+    }
+
+    private static string JoinSvnPath(string parent, string child) => parent.Length == 0 ? child : $"{parent}/{child}";
+
+    private async void ExpandScope(object sender, RoutedEventArgs e)
+    {
+        if (_directoryLifetime.IsCancellationRequested || _catalog?.Svn is not { } svn
+            || e.OriginalSource is not TreeViewItem
+            {
+                DataContext: ScopeNode { SvnDirectory: { } path, Children: [{ Placeholder: true }], IsLoading: false } node
+            })
+            return;
+
+        node.IsLoading = true;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_directoryLifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(25));
+        try
+        {
+            var names = await Task.Run(() => VcsReader.ReadSvnCodeReportDirectoriesAsync(_repository, svn.Directory(path).Target!, timeout.Token),
+                timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
+            node.Children.Clear();
+            foreach (var name in names)
+            {
+                var childPath = JoinSvnPath(path, name);
+                node.Children.Add(SvnFolder(name, childPath, svn.Directory(childPath)));
+            }
+            if (ScopeSearch.Text.Trim().Length > 0)
+                FilterScopeList();
+            else
+                ShowScopeNotice(_catalog.Notice);
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException or InvalidDataException
+            or UnauthorizedAccessException or Win32Exception or XmlException)
+        {
+            if (!_directoryLifetime.IsCancellationRequested)
+            {
+                var detail = error is OperationCanceledException ? UiText.Get("读取超时，请刷新重试。") : error.Message;
+                ShowScopeNotice(UiText.Format("无法读取 SVN 目录。{0}", detail));
+            }
+        }
+        finally
+        {
+            node.IsLoading = false;
+        }
     }
 
     private void FilterScopes(object sender, TextChangedEventArgs e) => FilterScopeList();
@@ -54,26 +162,50 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
             return;
 
         var query = ScopeSearch.Text.Trim();
-        ScopePicker.Items.Filter = query.Length == 0 ? null : item => item is VcsReference scope
-            && (scope.Label.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || scope.Name.Contains(query, StringComparison.OrdinalIgnoreCase));
-        var notice = ScopePicker.Items.IsEmpty && query.Length > 0 ? UiText.Get("没有匹配的分支或路径。") : catalog.Notice;
+        var visible = query.Length == 0 ? _scopeTree : FilterScopeTree(query);
+        ScopePicker.ItemsSource = visible;
+        var notice = visible.Length == 0 && query.Length > 0 ? UiText.Get("没有匹配的分支、标签或路径。") : catalog.Notice;
+        ShowScopeNotice(notice);
+    }
+
+    private void ShowScopeNotice(string? notice)
+    {
         ScopeNotice.Text = notice ?? "";
         ScopeNotice.ToolTip = notice;
         ScopeNotice.Visibility = notice is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private async void SelectScope(object sender, SelectionChangedEventArgs e)
+    private ScopeNode[] FilterScopeTree(string query)
     {
+        return _scopeTree.Select(Filter).OfType<ScopeNode>().ToArray();
+
+        ScopeNode? Filter(ScopeNode node)
+        {
+            if (node.Placeholder)
+                return null;
+            var children = node.Children.Select(Filter).OfType<ScopeNode>().ToArray();
+            if (children.Length > 0)
+                return node with { Children = new(children), IsExpanded = true };
+            var matches = node.Label.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || node.Scope?.Name.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+            return matches && (node.Scope is not null || node.SvnDirectory is not null) ? node : null;
+        }
+    }
+
+    private async void SelectScope(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (e.NewValue is ScopeNode { Scope: { } scope } && scope != _scope)
+            await ShowScopeAsync(scope);
+    }
+
+    private async Task ShowScopeAsync(VcsReference scope)
+    {
+        _scope = scope;
+        ActiveScopeText.Text = scope.Display;
+        ActiveScopeText.ToolTip = scope.Label;
+        ActiveScopeText.Visibility = Visibility.Visible;
         _versions.Clear();
         MoreButton.Visibility = Visibility.Collapsed;
-        if (ScopePicker.SelectedItem is null)
-        {
-            _ = _request?.CancelAsync();
-            _request = null;
-            PickerStatus.Text = "";
-            return;
-        }
         await LoadVersionsAsync();
     }
 
@@ -81,7 +213,7 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
 
     private async Task LoadVersionsAsync()
     {
-        if (_catalog is not { } catalog || ScopePicker.SelectedItem is not VcsReference scope)
+        if (_catalog is not { } catalog || _scope is not { } scope)
             return;
 
         var skip = _versions.Count;
@@ -109,6 +241,8 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
                 VersionList.ScrollIntoView(match);
             }
         }
+        if (scope.Group == "标签" && page.Versions is [var tag])
+            VersionList.SelectedItem = tag;
         MoreButton.Visibility = page.HasMore ? Visibility.Visible : Visibility.Collapsed;
         if (skip > 0 && page.Versions.FirstOrDefault() is { } first)
             VersionList.ScrollIntoView(first);
@@ -152,9 +286,11 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
             DialogResult = true;
     }
 
-    private void ClosePicker(object? sender, EventArgs e)
+    private async void ClosePicker(object? sender, EventArgs e)
     {
         _ = _request?.CancelAsync();
         _request = null;
+        await _directoryLifetime.CancelAsync();
+        _directoryLifetime.Dispose();
     }
 }
