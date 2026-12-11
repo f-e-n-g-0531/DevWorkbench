@@ -55,7 +55,6 @@ public partial class VcsView
         var files = state?.Changes ?? [];
         var stageCount = files.Count(file => file.Area == ChangeArea.Staged);
         var pendingCount = files.Length - stageCount;
-        WorkingView.Content = state is null ? UiText.Get("工作区变更") : UiText.Format("工作区变更 ({0})", files.Length);
         var conflict = git && files.Any(file => file.Area == ChangeArea.Conflict);
         var selected = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
         var svnCount = selected.Count(VcsReader.CanCommitSvnFile);
@@ -185,6 +184,7 @@ public partial class VcsView
         var workspace = _workspace?.Id;
         var didCommit = false;
         ResetRead();
+        _workingChangesRequest?.Cancel();
         _writing = true;
         UpdateWriteControls();
         var outcome = VcsOperationResult.Succeeded;

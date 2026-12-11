@@ -37,6 +37,7 @@ public partial class VcsView
     private readonly Dictionary<string, TreeViewItem> _referenceLeaves = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
+    private GridLength _gitChangedFileWidth;
     private bool _diffFocused;
 
     private void ResizeRepositorySidebarLimit(object sender, SizeChangedEventArgs e)
@@ -59,16 +60,51 @@ public partial class VcsView
         FocusDiffButton.Content = focused ? UiText.Get("退出专注") : UiText.Get("专注对比");
         var surrounding = focused ? Visibility.Collapsed : Visibility.Visible;
         RepositorySidebar.Visibility = RepositorySidebarSplitter.Visibility = surrounding;
-        ChangedFilePanel.Visibility = DiffSplitter.Visibility = surrounding;
         Grid.SetColumn(RepositoryContent, focused ? 0 : 2);
         Grid.SetColumnSpan(RepositoryContent, focused ? 3 : 1);
         RepositoryBar.Visibility = RepositoryTabs.HasItems ? surrounding : Visibility.Collapsed;
         var history = HistoryView.IsChecked == true;
         CommitPanel.Visibility = history ? Visibility.Collapsed : surrounding;
         UpdateHistoryPaneVisibility(history);
-        Grid.SetColumn(DiffPane, focused ? 0 : 2);
-        Grid.SetColumnSpan(DiffPane, focused ? 3 : 1);
+        UpdateComparisonPanes();
         UpdateDiffFocusButton();
+    }
+
+    private void SetChangedFilePanelParent(bool git)
+    {
+        Panel destination = git ? ChangeBrowser : RepositorySidebarContent;
+        if (ReferenceEquals(ChangedFilePanel.Parent, destination))
+            return;
+
+        var source = (Panel)ChangedFilePanel.Parent;
+        source.Children.Remove(ChangedFilePanel);
+        source.Children.Remove(CommitPanel);
+        if (git)
+        {
+            ChangedFileColumn.MinWidth = 190;
+            ChangedFileColumn.Width = _gitChangedFileWidth;
+            ChangeBrowser.Children.Insert(0, ChangedFilePanel);
+            ChangeBrowser.Children.Add(CommitPanel);
+        }
+        else
+        {
+            _gitChangedFileWidth = ChangedFileColumn.Width;
+            ChangedFileColumn.MinWidth = 0;
+            ChangedFileColumn.Width = new GridLength(0);
+            RepositorySidebarContent.Children.Add(CommitPanel);
+            RepositorySidebarContent.Children.Add(ChangedFilePanel);
+        }
+    }
+
+    private void UpdateComparisonPanes()
+    {
+        var filesInSidebar = ReferenceEquals(ChangedFilePanel.Parent, RepositorySidebarContent);
+        var showFiles = !_diffFocused && ChangeBrowser.Visibility == Visibility.Visible;
+        ChangedFilePanel.Visibility = showFiles ? Visibility.Visible : Visibility.Collapsed;
+        DiffSplitter.Visibility = showFiles && !filesInSidebar ? Visibility.Visible : Visibility.Collapsed;
+        var spanColumns = _diffFocused || filesInSidebar;
+        Grid.SetColumn(DiffPane, spanColumns ? 0 : 2);
+        Grid.SetColumnSpan(DiffPane, spanColumns ? 3 : 1);
     }
 
     private void UpdateDiffFocusButton()

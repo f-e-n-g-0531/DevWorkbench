@@ -16,6 +16,7 @@ public partial class VcsView : UserControl
     private DesktopSession? _session;
     private WorkspaceRecord? _workspace;
     private CancellationTokenSource? _request;
+    private CancellationTokenSource? _workingChangesRequest;
     private DispatcherOperation? _pendingHistorySelection;
     private bool _updating;
     private bool _closed;
@@ -140,6 +141,7 @@ public partial class VcsView : UserControl
     {
         _closed = true;
         _request?.Cancel();
+        _workingChangesRequest?.Cancel();
     }
 
     private async void Discover(WorkspaceRecord workspace, VcsRepository? previous)
@@ -196,7 +198,10 @@ public partial class VcsView : UserControl
     private void SetRepositories(VcsRepository[] repositories, VcsRepository? selection = null)
     {
         if (!Equals(RepositoryTabs.SelectedItem, selection))
+        {
             SetDiffFocus(false);
+            ResetWorkingChangesIndicator();
+        }
         _updating = true;
         if (RepositoryTabs.ItemsSource is not VcsRepository[] current || !current.SequenceEqual(repositories))
             RepositoryTabs.ItemsSource = repositories;
@@ -214,10 +219,13 @@ public partial class VcsView : UserControl
     {
         if (_closed || _writing || _openingGitAction || _comparingVersions || _request is not null)
             return false;
-        if (ActiveComparison is not null && _previewPatch is not null && !_refreshingPreview)
-            return false;
-        if (RepositoryTabs.SelectedItem is VcsRepository)
-            RefreshSelectedRepository();
+        if (RepositoryTabs.SelectedItem is VcsRepository repository)
+        {
+            if (ActiveComparison is not null && _previewPatch is not null && !_refreshingPreview)
+                RefreshWorkingChangesIndicator(repository);
+            else
+                RefreshSelectedRepository();
+        }
         else if (_workspace is { Availability: WorkspaceAvailability.Available } workspace)
             Discover(workspace, null);
         else
@@ -227,8 +235,11 @@ public partial class VcsView : UserControl
 
     private void RefreshSelectedRepository()
     {
-        if (ActiveComparison is not null)
+        if (ActiveComparison is not null && RepositoryTabs.SelectedItem is VcsRepository repository)
+        {
+            RefreshWorkingChangesIndicator(repository);
             LoadFile(keepPreview: true);
+        }
         else
             LoadRepository((ComparisonParent.SelectedItem as ParentChoice)?.Id, refresh: true);
     }
@@ -237,6 +248,7 @@ public partial class VcsView : UserControl
     {
         if (_updating || _workspace is not { } workspace || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
+        ResetWorkingChangesIndicator();
         try
         {
             _session?.RememberRepository(workspace.Id, RepositoryKey(repository));
@@ -276,10 +288,12 @@ public partial class VcsView : UserControl
         }
         if (history)
         {
+            RefreshWorkingChangesIndicator(repository);
             LoadHistory(repository, preferredParent, refresh, revealReference);
             return;
         }
 
+        _workingChangesRequest?.Cancel();
         if (!refresh)
             RepositoryStatus.Text = UiText.Get("正在读取工作区变更…");
         await RunAsync(async token =>
@@ -295,6 +309,7 @@ public partial class VcsView : UserControl
             var result = data.Status;
             SetReferenceList(data.References, null, data.Submodules);
             _working = result;
+            SetWorkingChangesIndicator(result.Changes.Length);
             RepositoryStatus.Text = result.Changes.Length == 0 ? UiText.Format("{0} · 工作目录干净", result.Context)
                 : UiText.Format("{0} · {1} 项变更", result.Context, result.Changes.Length);
             if (refresh && _visibleScopeFiles.SequenceEqual(result.Changes))
@@ -303,6 +318,44 @@ public partial class VcsView : UserControl
                 ShowFiles(result.Changes, preserveSelection: refresh, refreshPreview: refresh);
             UpdateWriteControls();
         }, message => RepositoryStatus.Text = message);
+    }
+
+    private void ResetWorkingChangesIndicator()
+    {
+        _workingChangesRequest?.Cancel();
+        SetWorkingChangesIndicator(null);
+    }
+
+    private void SetWorkingChangesIndicator(int? count)
+    {
+        WorkingView.Content = count is { } changes ? UiText.Format("工作区变更 ({0})", changes) : UiText.Get("工作区变更");
+        if (count > 0)
+            WorkingView.SetResourceReference(ForegroundProperty, "WorkbenchWarning");
+        else
+            WorkingView.ClearValue(ForegroundProperty);
+    }
+
+    private async void RefreshWorkingChangesIndicator(VcsRepository repository)
+    {
+        _workingChangesRequest?.Cancel();
+        using var request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        _workingChangesRequest = request;
+        try
+        {
+            var status = await VcsReader.WorkingAsync(repository, request.Token);
+            if (!_closed && !request.IsCancellationRequested && Equals(RepositoryTabs.SelectedItem, repository))
+                SetWorkingChangesIndicator(status.Changes.Length);
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException or InvalidDataException
+            or UnauthorizedAccessException or Win32Exception or XmlException)
+        {
+            // Keep the last known count if a background status read fails.
+        }
+        finally
+        {
+            if (ReferenceEquals(_workingChangesRequest, request))
+                _workingChangesRequest = null;
+        }
     }
 
     private void ResetHistoryScope()
@@ -321,6 +374,7 @@ public partial class VcsView : UserControl
         UpdateHistoryPaneVisibility(history);
         ReferencePanel.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
         GraphColumn.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
+        SetChangedFilePanelParent(git);
         ShowHistoryDetail();
     }
 
@@ -566,6 +620,7 @@ public partial class VcsView : UserControl
         CommitOverview.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
         InlineTree.Visibility = tree ? Visibility.Visible : Visibility.Collapsed;
         ChangeBrowser.Visibility = details || tree ? Visibility.Collapsed : Visibility.Visible;
+        UpdateComparisonPanes();
         if (tree && RepositoryTabs.SelectedItem is VcsRepository repository && CommitList.SelectedItem is HistoryRow row
             && _inlineCommit != (repository, row.Commit.Id))
         {

@@ -367,7 +367,7 @@
             </Grid.ColumnDefinitions>
             <Border x:Name="RepositorySidebar" Background="{DynamicResource WorkbenchSidebar}"
                     BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,1,0">
-                <DockPanel>
+                <DockPanel x:Name="RepositorySidebarContent">
                     <Border DockPanel.Dock="Top" Padding="12,9" BorderBrush="{DynamicResource WorkbenchLine}"
                             BorderThickness="0,0,0,1">
                         <TextBlock x:Name="RepositoryStatus" Foreground="{DynamicResource WorkbenchMuted}" FontSize="12"
@@ -561,8 +561,8 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="248" MinWidth="190" />
-                            <ColumnDefinition Width="6" />
+                            <ColumnDefinition x:Name="ChangedFileColumn" Width="248" MinWidth="190" />
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" MinWidth="280" />
                         </Grid.ColumnDefinitions>
                             <Border x:Name="ChangedFilePanel" Background="{DynamicResource WorkbenchSidebar}">
@@ -657,7 +657,7 @@
                                 </Grid>
                                 </DockPanel>
                             </Border>
-                        <GridSplitter x:Name="DiffSplitter" Grid.Column="1" Grid.RowSpan="2" Width="8" HorizontalAlignment="Stretch"
+                        <GridSplitter x:Name="DiffSplitter" Grid.Column="1" Grid.RowSpan="2" Width="6" HorizontalAlignment="Stretch"
                                       ResizeDirection="Columns" Style="{StaticResource PaneSplitter}" />
                         <Border x:Name="DiffPane" Grid.Column="2" Grid.RowSpan="2" Background="{DynamicResource WorkbenchEditor}">
                             <DockPanel>
@@ -786,7 +786,7 @@
                                 </Grid>
                             </DockPanel>
                         </Border>
-                        <Border x:Name="CommitPanel" Grid.Row="1" Padding="10" Visibility="Collapsed"
+                        <Border x:Name="CommitPanel" Grid.Row="1" DockPanel.Dock="Bottom" Padding="10" Visibility="Collapsed"
                                 Background="{DynamicResource WorkbenchSidebar}" BorderBrush="{DynamicResource WorkbenchLine}"
                                 BorderThickness="0,1,0,0">
                             <StackPanel>
