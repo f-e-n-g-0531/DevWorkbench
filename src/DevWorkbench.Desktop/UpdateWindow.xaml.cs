@@ -10,7 +10,7 @@ namespace DevWorkbench.Desktop;
 internal sealed partial class UpdateWindow : WorkbenchDialog
 {
     private readonly DesktopSession _session;
-    private readonly UpdateChannel _channel;
+    private UpdateChannel _channel;
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _check;
     private DesktopRelease? _release;
@@ -24,7 +24,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         var version = DesktopUpdates.CurrentVersion;
         CurrentVersionText.Text = $"{version} · {ChannelLabel(version.Channel)}";
         _channel = session.ReadUpdateChannel();
-        ChannelText.Text = ChannelLabel(_channel);
+        ChannelChoice.SelectedItem = _channel == UpdateChannel.Preview ? PreviewChannelOption : ReleaseChannelOption;
     }
 
     private static string ChannelLabel(UpdateChannel channel) =>
@@ -47,9 +47,34 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
 
     private async void RetryCheck(object sender, RoutedEventArgs e) => await CheckAsync();
 
+    private async void ChangeChannel(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _closed || ChannelChoice.SelectedItem is null)
+            return;
+
+        var channel = ReferenceEquals(ChannelChoice.SelectedItem, PreviewChannelOption) ? UpdateChannel.Preview : UpdateChannel.Release;
+        if (channel == _channel)
+            return;
+
+        try
+        {
+            _session.RememberUpdateChannel(channel);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ChannelChoice.SelectedItem = _channel == UpdateChannel.Preview ? PreviewChannelOption : ReleaseChannelOption;
+            UpdateStatus.Text = UiText.Format("无法保存设置。{0}", error.Message);
+            return;
+        }
+
+        _channel = channel;
+        await CheckAsync();
+    }
+
     private async Task CheckAsync()
     {
         var channel = _channel;
+        var channelLabel = ChannelLabel(channel);
         _check?.Cancel();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _check = timeout;
@@ -62,7 +87,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         DownloadButton.Visibility = Visibility.Collapsed;
         LatestVersionText.Text = "—";
         SetBusy(true);
-        UpdateStatus.Text = UiText.Format("正在检查 {0} 渠道…", ChannelText.Text);
+        UpdateStatus.Text = UiText.Format("正在检查 {0} 渠道…", channelLabel);
         try
         {
             var release = await DesktopUpdates.CheckAsync(channel, timeout.Token);
@@ -80,8 +105,8 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
             UpdateStatus.Text = comparison switch
             {
                 > 0 => UiText.Get("发现新版本。下载完成后可重启并更新。"),
-                0 => UiText.Format("当前已是 {0} 渠道的最新版本。", ChannelText.Text),
-                _ => UiText.Format("当前版本高于 {0} 渠道的最新版本。", ChannelText.Text)
+                0 => UiText.Format("当前已是 {0} 渠道的最新版本。", channelLabel),
+                _ => UiText.Format("当前版本高于 {0} 渠道的最新版本。", channelLabel)
             };
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
@@ -115,6 +140,7 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         if (_release is not { } release)
             return;
 
+        ChannelChoice.IsEnabled = false;
         SetBusy(true);
         UpdateStatus.Text = UiText.Get("正在下载并校验更新包…");
         try
@@ -140,7 +166,10 @@ internal sealed partial class UpdateWindow : WorkbenchDialog
         finally
         {
             if (!_closed)
+            {
+                ChannelChoice.IsEnabled = true;
                 SetBusy(false);
+            }
         }
     }
 

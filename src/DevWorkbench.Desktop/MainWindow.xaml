@@ -134,85 +134,33 @@
                             <MenuItem x:Name="InitRepository" Header="{local:Text '初始化 Git 仓库…'}" Click="CreateRepository" />
                         </MenuItem>
                     </MenuItem>
-                    <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">
-                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconHistory}" /></MenuItem.Icon>
+                    <MenuItem x:Name="GitOperationsMenu" Header="Git" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem x:Name="GitBranchMenu" Header="{local:Text '分支'}">
+                            <MenuItem x:Name="GitSwitchBranch" Header="{local:Text '切换分支…'}" Tag="SwitchBranch" Click="RunGitAction" />
+                            <MenuItem x:Name="GitNewBranch" Header="{local:Text '新建分支…'}" Tag="NewBranch" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '跟踪远端分支…'}" Tag="TrackBranch" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '重命名分支…'}" Tag="RenameBranch" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '删除分支…'}" Tag="DeleteBranch" Click="RunGitAction" />
+                            <Separator />
+                            <MenuItem Header="{local:Text '合并分支…'}" Tag="Merge" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '变基到分支…'}" Tag="Rebase" Click="RunGitAction" />
                         </MenuItem>
-                        <MenuItem x:Name="ReconnectButton" Header="{local:Text '连接任务宿主'}" Click="Reconnect" />
-                    </MenuItem>
-                    <MenuItem Header="{local:Text '设置'}" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem Header="{local:Text '外观'}">
-                            <MenuItem x:Name="DarkThemeOption" Header="{local:Text '深色'}" Tag="Dark" IsCheckable="True" Click="ChangeTheme" />
-                            <MenuItem x:Name="LightThemeOption" Header="{local:Text '浅色'}" Tag="Light" IsCheckable="True" Click="ChangeTheme" />
-                        </MenuItem>
-                        <MenuItem Header="{local:Text '语言'}">
-                            <MenuItem x:Name="ChineseLanguageOption" Header="简体中文" Tag="zh-CN" IsCheckable="True" Click="ChangeLanguage" />
-                            <MenuItem x:Name="EnglishLanguageOption" Header="English" Tag="en-US" IsCheckable="True" Click="ChangeLanguage" />
-                        </MenuItem>
-                        <MenuItem x:Name="RepositoryScanDepthMenu" Click="ChangeRepositoryScanDepth" />
-                        <MenuItem Header="{local:Text '差异视图'}" SubmenuOpened="SyncDiffLayoutSettings">
-                            <MenuItem x:Name="UnifiedDiffOption" Header="{local:Text '单栏差异'}" Tag="Unified" IsCheckable="True" Click="ChangeDiffLayout" />
-                            <MenuItem x:Name="SplitDiffOption" Header="{local:Text '左右对照'}" Tag="Split" IsCheckable="True" Click="ChangeDiffLayout" />
-                            <MenuItem x:Name="RawDiffOption" Header="{local:Text '原始补丁'}" Tag="Raw" IsCheckable="True" Click="ChangeDiffLayout" />
-                        </MenuItem>
-                        <MenuItem Header="{local:Text '差异文本编码'}" SubmenuOpened="SyncDiffEncodingSettings">
-                            <MenuItem x:Name="AutoEncodingOption" Header="{local:Text '自动识别'}" Tag="Auto" IsCheckable="True" Click="ChangeDiffEncoding" />
-                            <MenuItem x:Name="Utf8EncodingOption" Header="UTF-8 / BOM" Tag="Utf8" IsCheckable="True" Click="ChangeDiffEncoding" />
-                            <MenuItem x:Name="GbkEncodingOption" Header="GBK" Tag="Gbk" IsCheckable="True" Click="ChangeDiffEncoding" />
-                        </MenuItem>
-                        <Separator />
-                        <MenuItem Header="{local:Text '默认认证'}">
-                            <MenuItem Header="{local:Text 'Git SSH 设置…'}" Tag="{x:Static core:RepositoryKind.Git}" Click="ConfigureDefaultAuthentication" />
-                            <MenuItem Header="{local:Text 'SVN 账号设置…'}" Tag="{x:Static core:RepositoryKind.Svn}" Click="ConfigureDefaultAuthentication" />
-                        </MenuItem>
-                        <MenuItem x:Name="ProjectAuthenticationMenu" Header="{local:Text '当前项目认证…'}" IsEnabled="False"
-                                  Click="ConfigureRepositoryAuthentication" />
-                        <Separator />
-                        <MenuItem Header="{local:Text '更新渠道'}">
-                            <MenuItem x:Name="ReleaseChannelOption" Header="{local:Text '正式版'}" Tag="Release"
-                                      IsCheckable="True" Click="ChangeUpdateChannel" />
-                            <MenuItem x:Name="PreviewChannelOption" Header="{local:Text '预览版'}" Tag="Preview"
-                                      IsCheckable="True" Click="ChangeUpdateChannel" />
-                        </MenuItem>
-                        <MenuItem x:Name="CheckForUpdatesMenu" Header="{local:Text '检查更新…'}" Click="ShowUpdateWindow" />
-                    </MenuItem>
-                    <MenuItem x:Name="GitBranchMenu" Header="{local:Text '分支'}" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem x:Name="GitSwitchBranch" Header="{local:Text '切换分支…'}" Tag="SwitchBranch" Click="RunGitAction" />
-                        <MenuItem x:Name="GitNewBranch" Header="{local:Text '新建分支…'}" Tag="NewBranch" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '跟踪远端分支…'}" Tag="TrackBranch" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '重命名分支…'}" Tag="RenameBranch" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '删除分支…'}" Tag="DeleteBranch" Click="RunGitAction" />
-                        <Separator />
-                        <MenuItem Header="{local:Text '合并分支…'}" Tag="Merge" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '变基到分支…'}" Tag="Rebase" Click="RunGitAction" />
-                    </MenuItem>
-                    <MenuItem x:Name="GitRemoteMenu" Header="{local:Text '远端'}" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction">
-                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFetch}" /></MenuItem.Icon>
-                        </MenuItem>
-                        <MenuItem x:Name="GitPull" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction">
-                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPull}" /></MenuItem.Icon>
-                        </MenuItem>
-                        <MenuItem x:Name="GitPush" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction">
-                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPush}" /></MenuItem.Icon>
+                        <MenuItem x:Name="GitRemoteMenu" Header="{local:Text '远端'}">
+                            <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction">
+                                <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFetch}" /></MenuItem.Icon>
+                            </MenuItem>
+                            <MenuItem x:Name="GitPull" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction">
+                                <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPull}" /></MenuItem.Icon>
+                            </MenuItem>
+                            <MenuItem x:Name="GitPush" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction">
+                                <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPush}" /></MenuItem.Icon>
+                            </MenuItem>
+                            <Separator />
+                            <MenuItem x:Name="GitAddRemote" Header="{local:Text '添加远端…'}" Tag="AddRemote" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '重命名远端…'}" Tag="RenameRemote" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '移除远端…'}" Tag="RemoveRemote" Click="RunGitAction" />
                         </MenuItem>
                         <Separator />
-                        <MenuItem x:Name="GitAddRemote" Header="{local:Text '添加远端…'}" Tag="AddRemote" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '重命名远端…'}" Tag="RenameRemote" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '移除远端…'}" Tag="RemoveRemote" Click="RunGitAction" />
-                        <Separator />
-                    </MenuItem>
-                    <MenuItem x:Name="GitStashMenu" Header="{local:Text '贮藏'}" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem x:Name="GitSaveStash" Header="{local:Text '保存贮藏…'}" Tag="SaveStash" Click="RunGitAction">
-                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconStash}" /></MenuItem.Icon>
-                        </MenuItem>
-                        <MenuItem x:Name="GitApplyStash" Header="{local:Text '应用贮藏…'}" Tag="ApplyStash" Click="RunGitAction">
-                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconApplyStash}" /></MenuItem.Icon>
-                        </MenuItem>
-                        <MenuItem Header="{local:Text '弹出贮藏…'}" Tag="PopStash" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '删除贮藏…'}" Tag="DropStash" Click="RunGitAction" />
-                    </MenuItem>
-                    <MenuItem x:Name="GitOperationsMenu" Header="{local:Text '操作'}" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem x:Name="GitCommitMenu" Header="{local:Text '所选提交'}">
                             <MenuItem Header="{local:Text '浏览文件树…'}" Click="ShowGitTree" />
                             <MenuItem Header="{local:Text '检出提交…'}" Tag="CheckoutCommit" Click="RunGitAction" />
@@ -221,9 +169,21 @@
                             <MenuItem Header="{local:Text '从此处交互式变基…'}" Click="RebaseInteractively" />
                             <MenuItem Header="{local:Text '验证提交签名…'}" Tag="VerifySignature" Click="RunGitAction" />
                         </MenuItem>
-                        <MenuItem Header="{local:Text '创建标签…'}" Tag="NewTag" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '删除标签…'}" Tag="DeleteTag" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '从引用日志恢复…'}" Tag="RecoverBranch" Click="RunGitAction" />
+                        <MenuItem Header="{local:Text '标签'}">
+                            <MenuItem Header="{local:Text '创建标签…'}" Tag="NewTag" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '删除标签…'}" Tag="DeleteTag" Click="RunGitAction" />
+                        </MenuItem>
+                        <MenuItem x:Name="GitStashMenu" Header="{local:Text '贮藏'}">
+                            <MenuItem x:Name="GitSaveStash" Header="{local:Text '保存贮藏…'}" Tag="SaveStash" Click="RunGitAction">
+                                <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconStash}" /></MenuItem.Icon>
+                            </MenuItem>
+                            <MenuItem x:Name="GitApplyStash" Header="{local:Text '应用贮藏…'}" Tag="ApplyStash" Click="RunGitAction">
+                                <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconApplyStash}" /></MenuItem.Icon>
+                            </MenuItem>
+                            <MenuItem Header="{local:Text '弹出贮藏…'}" Tag="PopStash" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '删除贮藏…'}" Tag="DropStash" Click="RunGitAction" />
+                        </MenuItem>
+                        <Separator />
                         <MenuItem Header="{local:Text '子模块'}">
                             <MenuItem Header="{local:Text '查看子模块…'}" Click="ShowGitSubmodules" />
                             <Separator />
@@ -248,11 +208,11 @@
                         </MenuItem>
                         <MenuItem Header="{local:Text 'GitHub 通知…'}" Click="ShowGitHubNotifications" />
                         <Separator />
+                        <MenuItem Header="{local:Text '从引用日志恢复…'}" Tag="RecoverBranch" Click="RunGitAction" />
                         <MenuItem Header="{local:Text '继续当前操作…'}" Tag="Continue" Click="RunGitAction" />
                         <MenuItem Header="{local:Text '中止当前操作…'}" Tag="Abort" Click="RunGitAction" />
                     </MenuItem>
                     <MenuItem x:Name="SvnMenu" Header="SVN" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <Separator />
                         <MenuItem x:Name="SvnUpdate" Header="{local:Text '拉取（更新工作副本）…'}" Click="UpdateSvn">
                             <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPull}" /></MenuItem.Icon>
                         </MenuItem>
@@ -263,6 +223,43 @@
                         <Separator />
                         <MenuItem Header="{local:Text '查看修订历史'}" Click="ShowSvnHistory" />
                         <MenuItem x:Name="SvnCompare" Header="{local:Text '比较修订…'}" Click="CompareSvnRevisions" />
+                    </MenuItem>
+                    <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconHistory}" /></MenuItem.Icon>
+                        </MenuItem>
+                        <MenuItem x:Name="ReconnectButton" Header="{local:Text '连接任务宿主'}" Click="Reconnect" />
+                    </MenuItem>
+                    <MenuItem Header="{local:Text '设置'}" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem Header="{local:Text '外观'}">
+                            <MenuItem x:Name="DarkThemeOption" Header="{local:Text '深色'}" Tag="Dark" IsCheckable="True" Click="ChangeTheme" />
+                            <MenuItem x:Name="LightThemeOption" Header="{local:Text '浅色'}" Tag="Light" IsCheckable="True" Click="ChangeTheme" />
+                        </MenuItem>
+                        <MenuItem Header="{local:Text '语言'}">
+                            <MenuItem x:Name="ChineseLanguageOption" Header="简体中文" Tag="zh-CN" IsCheckable="True" Click="ChangeLanguage" />
+                            <MenuItem x:Name="EnglishLanguageOption" Header="English" Tag="en-US" IsCheckable="True" Click="ChangeLanguage" />
+                        </MenuItem>
+                        <Separator />
+                        <MenuItem x:Name="RepositoryScanDepthMenu" Click="ChangeRepositoryScanDepth" />
+                        <MenuItem Header="{local:Text '默认认证'}">
+                            <MenuItem Header="{local:Text 'Git SSH 设置…'}" Tag="{x:Static core:RepositoryKind.Git}" Click="ConfigureDefaultAuthentication" />
+                            <MenuItem Header="{local:Text 'SVN 账号设置…'}" Tag="{x:Static core:RepositoryKind.Svn}" Click="ConfigureDefaultAuthentication" />
+                        </MenuItem>
+                        <MenuItem x:Name="ProjectAuthenticationMenu" Header="{local:Text '当前项目认证…'}" IsEnabled="False"
+                                  Click="ConfigureRepositoryAuthentication" />
+                        <Separator />
+                        <MenuItem Header="{local:Text '差异视图'}" SubmenuOpened="SyncDiffLayoutSettings">
+                            <MenuItem x:Name="UnifiedDiffOption" Header="{local:Text '单栏差异'}" Tag="Unified" IsCheckable="True" Click="ChangeDiffLayout" />
+                            <MenuItem x:Name="SplitDiffOption" Header="{local:Text '左右对照'}" Tag="Split" IsCheckable="True" Click="ChangeDiffLayout" />
+                            <MenuItem x:Name="RawDiffOption" Header="{local:Text '原始补丁'}" Tag="Raw" IsCheckable="True" Click="ChangeDiffLayout" />
+                        </MenuItem>
+                        <MenuItem Header="{local:Text '差异文本编码'}" SubmenuOpened="SyncDiffEncodingSettings">
+                            <MenuItem x:Name="AutoEncodingOption" Header="{local:Text '自动识别'}" Tag="Auto" IsCheckable="True" Click="ChangeDiffEncoding" />
+                            <MenuItem x:Name="Utf8EncodingOption" Header="UTF-8 / BOM" Tag="Utf8" IsCheckable="True" Click="ChangeDiffEncoding" />
+                            <MenuItem x:Name="GbkEncodingOption" Header="GBK" Tag="Gbk" IsCheckable="True" Click="ChangeDiffEncoding" />
+                        </MenuItem>
+                        <Separator />
+                        <MenuItem x:Name="CheckForUpdatesMenu" Header="{local:Text '检查更新…'}" Click="ShowUpdateWindow" />
                     </MenuItem>
                 </Menu>
             </DockPanel>

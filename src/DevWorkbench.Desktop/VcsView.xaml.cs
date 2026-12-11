@@ -716,7 +716,7 @@ public partial class VcsView : UserControl
             var patch = pair is null
                 ? await VcsReader.PatchAsync(repository, file, commit, token, parent?.Id, options).ConfigureAwait(false)
                 : await VcsReader.ComparePatchAsync(repository, pair, file, token, options).ConfigureAwait(false);
-            return (Patch: patch, Preview: patch == existingPatch ? null : DecodeDiff(patch, encoding, repository.Kind, token));
+            return (Patch: patch, Preview: patch == existingPatch ? null : await DecodeDiffAsync(repository, patch, encoding, token));
         }, result =>
         {
             _refreshingPreview = false;
@@ -770,7 +770,7 @@ public partial class VcsView : UserControl
         }
         _refreshingPreview = true;
         UpdateHunkButton();
-        await RunAsync(token => Task.FromResult(DecodeDiff(patch, encoding, repository.Kind, token)), preview =>
+        await RunAsync(token => DecodeDiffAsync(repository, patch, encoding, token), preview =>
         {
             _refreshingPreview = false;
             RenderPatch(preview, encoding);
@@ -783,10 +783,12 @@ public partial class VcsView : UserControl
 
     private sealed record DecodedDiff(string Text, DiffLine[] Paired, DiffLine[] Inline, bool HasDecodingErrors);
 
-    private static DecodedDiff DecodeDiff(VcsPatch patch, DiffEncoding encoding, RepositoryKind kind, CancellationToken token)
+    private static async Task<DecodedDiff> DecodeDiffAsync(VcsRepository repository, VcsPatch patch, DiffEncoding encoding,
+        CancellationToken token)
     {
-        var text = VcsReader.DisplayPatch(patch, encoding, kind, out var errors);
+        var text = VcsReader.DisplayPatch(patch, encoding, repository.Kind, out var errors);
         var paired = DiffLine.Parse(text, token);
+        await VcsReader.CompleteHunkTitlesAsync(repository, patch, paired, encoding, token).ConfigureAwait(false);
         return new(text, paired, DiffLine.ToInline(paired, token), errors);
     }
 

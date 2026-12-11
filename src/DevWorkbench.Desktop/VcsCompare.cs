@@ -126,23 +126,24 @@ internal static partial class VcsReader
         }).ToArray();
     }
 
-    internal static Task<VcsPatch> ComparePatchAsync(VcsRepository repository, RevisionPair pair, VcsChange file,
+    internal static async Task<VcsPatch> ComparePatchAsync(VcsRepository repository, RevisionPair pair, VcsChange file,
         CancellationToken token, DiffOptions? options = null)
     {
         if (repository.Kind == RepositoryKind.Git)
         {
             if (pair.ToWorkingTree)
-                return file.Area == ChangeArea.Untracked ? NewFileAsync(repository.Path, file.Path, token)
-                    : GitFilePatchAsync(repository, file, [pair.From], rootCommit: false, options ?? DiffOptions.Default, token);
-            return PatchAsync(repository, file, AsCommit(pair.To), token, pair.From, options);
+                return file.Area == ChangeArea.Untracked ? await NewFileAsync(repository.Path, file.Path, token)
+                    : await GitFilePatchAsync(repository, file, [pair.From], rootCommit: false, options ?? DiffOptions.Default, token);
+            return await PatchAsync(repository, file, AsCommit(pair.To), token, pair.From, options);
         }
 
         var target = SvnChild(pair.SvnToUrl!, file.Path);
         // An empty old tree uses the repository root for the summary. Use the target's real path
         // at revision zero for file diffs so SVN can find the path on one side of the comparison.
         var baseline = pair.EmptyBase ? target : SvnChild(pair.SvnFromUrl!, file.Path);
-        return ReadPatchAsync(repository, token, "diff", "--internal-diff", (options ?? DiffOptions.Default).SvnExtensions, "--depth", "empty",
+        var patch = await ReadPatchAsync(repository, token, "diff", "--internal-diff", (options ?? DiffOptions.Default).SvnExtensions, "--depth", "empty",
             $"--old={baseline}@{pair.From}", $"--new={target}@{pair.To}");
+        return patch with { SvnBase = ($"{baseline}@{pair.From}", null) };
     }
 
     internal static VcsCommit AsCommit(string id) => new(id, id[..10], "", "", null);

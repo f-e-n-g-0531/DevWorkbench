@@ -470,17 +470,23 @@ internal static partial class VcsReader
         CancellationToken token, DiffOptions options)
     {
         if (commit is null)
-            return await ReadPatchAsync(repository, token, "diff", "--internal-diff", options.SvnExtensions, "--depth", "empty",
+        {
+            var baseline = $"{file.OldPath ?? file.Path}@BASE";
+            var patch = await ReadPatchAsync(repository, token, "diff", "--internal-diff", options.SvnExtensions, "--depth", "empty",
                 $"--old={file.Path}@BASE", $"--new={file.Path}@");
+            return patch with { SvnBase = (baseline, null) };
+        }
 
         var revision = long.Parse(commit.Id, System.Globalization.CultureInfo.InvariantCulture);
-        var peg = (file.Status == "D" ? revision - 1 : revision).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var before = (revision - 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var peg = file.Status == "D" ? before : commit.Id;
         var info = await CheckedAsync(repository, token, "info", "--xml", "-r", peg, "--", ".");
         var url = XDocument.Parse(info).Descendants("url").FirstOrDefault()?.Value
             ?? throw new InvalidDataException(UiText.Get("无法确定 SVN 工作副本对应的仓库地址。"));
         var target = SvnChild(url, file.Path);
-        return await ReadPatchAsync(repository, token, "diff", "--internal-diff", options.SvnExtensions, "--depth", "empty",
+        var historyPatch = await ReadPatchAsync(repository, token, "diff", "--internal-diff", options.SvnExtensions, "--depth", "empty",
             "-c", commit.Id, "--", $"{target}@{peg}");
+        return historyPatch with { SvnBase = ($"{target}@{peg}", before) };
     }
 
     private static async Task<VcsPatch> NewFileAsync(string root, string name, CancellationToken token)

@@ -5,11 +5,12 @@ using System.Text.RegularExpressions;
 namespace DevWorkbench.Desktop;
 
 internal sealed record DiffLine(int? LeftNumber, string Left, int? RightNumber, string Right,
-    bool Removed = false, bool Added = false, bool Header = false, int HunkIndex = -1, string? HunkContext = null)
+    bool Removed = false, bool Added = false, bool Header = false, int HunkIndex = -1, string? HunkContext = null,
+    int HunkStart = 0)
 {
     private string HunkTitle => HunkContext ?? Left;
     public string DisplayLeft => Header ? HunkTitle : Left;
-    public string DisplayRight => Header ? HunkTitle : Right;
+    public string DisplayRight => Right;
     public string InlineText => Header ? HunkTitle : Removed ? "- " + Left : Added ? "+ " + Right : "  " + Left;
 
     internal static DiffLine[] ToInline(DiffLine[] paired, CancellationToken token)
@@ -67,8 +68,8 @@ internal sealed record DiffLine(int? LeftNumber, string Left, int? RightNumber, 
                 right = Number(header.Groups[3]);
                 rightRemaining = Number(header.Groups[4]);
                 var context = line.AsSpan(header.Length).Trim();
-                rows.Add(new(null, line, null, "", Header: true, HunkIndex: hunkIndex,
-                    HunkContext: context.IsEmpty ? null : context.ToString()));
+                rows.Add(new(null, header.Value, null, "", Header: true, HunkIndex: hunkIndex,
+                    HunkContext: context.IsEmpty ? null : context.ToString(), HunkStart: left));
                 continue;
             }
             if (leftRemaining == 0 && rightRemaining == 0 || line.Length == 0)

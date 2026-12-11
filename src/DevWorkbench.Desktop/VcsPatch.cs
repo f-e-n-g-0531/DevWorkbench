@@ -4,7 +4,7 @@ namespace DevWorkbench.Desktop;
 
 internal enum DiffEncoding { Auto, Utf8, Gbk }
 
-internal sealed record VcsPatch(string Content, bool IsRaw = true)
+internal sealed record VcsPatch(string Content, bool IsRaw = true, (string Target, string? Revision)? SvnBase = null)
 {
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly Encoding Gbk = LegacyEncoding(936);
@@ -12,6 +12,12 @@ internal sealed record VcsPatch(string Content, bool IsRaw = true)
 
     // Latin-1 maps command stdout one to one. The original bytes are used for Git apply and patch export.
     public byte[] GetBytes() => Encoding.Latin1.GetBytes(Content);
+
+    internal static string DecodeSourceLine(string line, DiffEncoding encoding)
+    {
+        var bytes = Encoding.Latin1.GetBytes(line);
+        return Decode(bytes, encoding, metadataEncoding: null) ?? Encoding.UTF8.GetString(bytes);
+    }
 
     public string Display(DiffEncoding encoding, Encoding? metadataEncoding, out bool hasDecodingErrors)
     {

@@ -212,9 +212,6 @@ public partial class MainWindow : Window
         ProjectAuthenticationMenu.IsEnabled = active && kind is not null && ready && !_creatingRepository;
         var showGit = active && kind == RepositoryKind.Git;
         var showSvn = active && kind == RepositoryKind.Svn;
-        SetRepositoryMenu(GitBranchMenu, showGit, ready);
-        SetRepositoryMenu(GitRemoteMenu, showGit, ready);
-        SetRepositoryMenu(GitStashMenu, showGit, ready);
         SetRepositoryMenu(GitOperationsMenu, showGit, ready);
         SetRepositoryMenu(SvnMenu, showSvn, ready);
         GitCommitMenu.IsEnabled = gitCommit;
@@ -254,9 +251,6 @@ public partial class MainWindow : Window
         ChineseLanguageOption.IsChecked = UiText.Language == UiText.Chinese;
         EnglishLanguageOption.IsChecked = UiText.Language == UiText.English;
         RepositoryScanDepthMenu.Header = UiText.Format("仓库扫描深度（{0}）…", _session.ReadRepositoryScanDepth());
-        var channel = _session.ReadUpdateChannel();
-        ReleaseChannelOption.IsChecked = channel == UpdateChannel.Release;
-        PreviewChannelOption.IsChecked = channel == UpdateChannel.Preview;
     }
 
     private void ChangeTheme(object sender, RoutedEventArgs e)
@@ -287,12 +281,6 @@ public partial class MainWindow : Window
 
         _nextLanguage = language;
         Close();
-    }
-
-    private void ChangeUpdateChannel(object sender, RoutedEventArgs e)
-    {
-        if (sender is MenuItem { Tag: string value } && Enum.TryParse<UpdateChannel>(value, out var channel))
-            SaveSetting(() => _session.RememberUpdateChannel(channel));
     }
 
     private void ChangeRepositoryScanDepth(object sender, RoutedEventArgs e)

@@ -727,7 +727,8 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     async Task GitDialog(string menuId, string commandId, string title, string? input = null, string? extra = null,
         bool option = false)
     {
-        var menu = await Control(window, menuId, token);
+        var git = await Control(window, "GitOperationsMenu", token);
+        var menu = await OpenMenuChild(git, entry => entry.Current.AutomationId == menuId, menuId, token);
         var item = await OpenMenuChild(menu, entry => entry.Current.AutomationId == commandId, commandId, token);
         ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
         var dialog = await FindDialog(app, window, title, token);

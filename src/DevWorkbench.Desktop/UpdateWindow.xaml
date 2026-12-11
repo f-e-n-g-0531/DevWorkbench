@@ -17,8 +17,14 @@
             </Grid.ColumnDefinitions>
             <TextBlock Text="{local:Text '当前版本'}" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,10,8" />
             <TextBlock x:Name="CurrentVersionText" Grid.Column="1" FontWeight="SemiBold" />
-            <TextBlock Text="{local:Text '更新渠道'}" Grid.Row="1" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,10,8" />
-            <TextBlock x:Name="ChannelText" Grid.Row="1" Grid.Column="1" />
+            <TextBlock Text="{local:Text '更新渠道'}" Grid.Row="1" Foreground="{DynamicResource WorkbenchMuted}"
+                       VerticalAlignment="Center" Margin="0,0,10,8" />
+            <ComboBox x:Name="ChannelChoice" Grid.Row="1" Grid.Column="1" Style="{StaticResource CompactComboBox}"
+                      HorizontalAlignment="Left" MinWidth="144" Margin="0,0,0,8"
+                      AutomationProperties.Name="{local:Text '更新渠道'}" SelectionChanged="ChangeChannel">
+                <ComboBoxItem x:Name="ReleaseChannelOption" Content="{local:Text '正式版'}" />
+                <ComboBoxItem x:Name="PreviewChannelOption" Content="{local:Text '预览版'}" />
+            </ComboBox>
             <TextBlock Text="{local:Text '最新版本'}" Grid.Row="2" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,10,0" />
             <TextBlock x:Name="LatestVersionText" Grid.Row="2" Grid.Column="1" Text="—" FontWeight="SemiBold" />
         </Grid>
