@@ -100,11 +100,13 @@
                             <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconRefresh}" /></MenuItem.Icon>
                         </MenuItem>
                         <Separator />
-                        <MenuItem x:Name="RepositoryMenu" Header="{local:Text 'Git 仓库'}">
-                            <MenuItem x:Name="InitRepository" Header="{local:Text '初始化 Git 仓库…'}" Click="CreateRepository" />
+                        <MenuItem x:Name="RepositoryMenu" Header="{local:Text '创建或检出仓库'}">
+                            <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconRepository}" /></MenuItem.Icon>
                             <MenuItem x:Name="CloneRepository" Header="{local:Text '克隆 Git 仓库…'}" Click="CreateRepository" />
+                            <MenuItem x:Name="CheckoutSvnRepository" Header="{local:Text '拉取 SVN 仓库…'}" Click="CreateRepository" />
+                            <Separator />
+                            <MenuItem x:Name="InitRepository" Header="{local:Text '初始化 Git 仓库…'}" Click="CreateRepository" />
                         </MenuItem>
-                        <MenuItem x:Name="CheckoutSvnRepository" Header="{local:Text '拉取 SVN 仓库…'}" Click="CreateRepository" />
                     </MenuItem>
                     <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">

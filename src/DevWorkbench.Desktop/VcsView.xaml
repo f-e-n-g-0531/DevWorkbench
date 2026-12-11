@@ -359,12 +359,13 @@
                         Click="BrowseWorkspace" Padding="14,6" />
             </StackPanel>
         </Border>
-        <Grid x:Name="Browser" Grid.Row="1" Visibility="Collapsed">
+        <Grid x:Name="Browser" Grid.Row="1" Visibility="Collapsed" SizeChanged="ResizeRepositorySidebarLimit">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="RepositorySidebarColumn" Width="196" MinWidth="156" />
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
+                <ColumnDefinition x:Name="RepositoryContentColumn" Width="*" MinWidth="534" />
             </Grid.ColumnDefinitions>
-            <Border x:Name="RepositorySidebar" Width="196" Background="{DynamicResource WorkbenchSidebar}"
+            <Border x:Name="RepositorySidebar" Background="{DynamicResource WorkbenchSidebar}"
                     BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,1,0">
                 <DockPanel>
                     <Border DockPanel.Dock="Top" Padding="12,9" BorderBrush="{DynamicResource WorkbenchLine}"
@@ -410,7 +411,10 @@
                     </DockPanel>
                 </DockPanel>
             </Border>
-            <Grid Grid.Column="1">
+            <GridSplitter x:Name="RepositorySidebarSplitter" Grid.Column="1" Width="8" HorizontalAlignment="Center"
+                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Style="{StaticResource PaneSplitter}"
+                          ToolTip="{local:Text '调整侧栏宽度'}" AutomationProperties.Name="{local:Text '调整侧栏宽度'}" />
+            <Grid x:Name="RepositoryContent" Grid.Column="2">
                 <Grid.RowDefinitions>
                     <RowDefinition x:Name="HistoryRowHeight" Height="Auto" />
                     <RowDefinition Height="Auto" />

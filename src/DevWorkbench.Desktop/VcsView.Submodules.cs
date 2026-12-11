@@ -50,7 +50,7 @@ public partial class VcsView
                 path += part + "/";
                 if (!folders.TryGetValue(path, out var folder))
                 {
-                    folder = AddFolder(parent.Items, repository, SidebarSubmodule.GroupName, path, part, filtering);
+                    folder = AddFolder(parent.Items, repository, SidebarSubmodule.GroupName, path, part, filtering, sortByName: true);
                     folders.Add(path, folder);
                 }
                 parent = folder;

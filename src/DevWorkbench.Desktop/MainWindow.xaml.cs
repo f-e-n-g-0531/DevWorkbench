@@ -657,12 +657,26 @@ public partial class MainWindow : Window
         if (!IsCurrent(version))
             return;
         RecentMenu.Items.Clear();
-        foreach (var item in recent)
+        var entries = recent.Select(item => (Workspace: item, Name: WorkspaceDisplayName(item.Path))).ToArray();
+        var repeatedNames = entries.GroupBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (item, name) in entries)
         {
-            var label = item.Availability == WorkspaceAvailability.Available
-                ? item.Path
-                : $"{item.Path}（{AvailabilityLabel(item.Availability)}）";
-            var entry = new MenuItem { Header = label, Tag = item.Id };
+            var status = item.Availability == WorkspaceAvailability.Available ? "" : $"（{AvailabilityLabel(item.Availability)}）";
+            var fullLabel = item.Path + status;
+            var entry = new MenuItem
+            {
+                Header = new TextBlock
+                {
+                    Text = (repeatedNames.Contains(name) ? item.Path : name) + status,
+                    MaxWidth = 360,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                },
+                ToolTip = fullLabel,
+                Tag = item.Id,
+                FontWeight = item.Id == _workspace?.Id ? FontWeights.SemiBold : FontWeights.Normal
+            };
+            System.Windows.Automation.AutomationProperties.SetName(entry, fullLabel);
             entry.Click += Reopen;
             RecentMenu.Items.Add(entry);
         }
@@ -739,17 +753,17 @@ public partial class MainWindow : Window
     private void ShowWorkspace()
     {
         WorkspaceMenu.ToolTip = _workspace?.Path;
-        if (_workspace is { } workspace)
-        {
-            var folder = Path.GetFileName(Path.TrimEndingDirectorySeparator(workspace.Path));
-            WorkspaceMenuLabel.Text = UiText.Format("工作区 · {0}", folder.Length == 0 ? workspace.Path : folder);
-        }
-        else
-        {
-            WorkspaceMenuLabel.Text = UiText.Get("工作区");
-        }
+        WorkspaceMenuLabel.Text = _workspace is { } workspace
+            ? UiText.Format("工作区 · {0}", WorkspaceDisplayName(workspace.Path))
+            : UiText.Get("工作区");
         if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
             Vcs.ShowWorkspace(_workspace);
+    }
+
+    private static string WorkspaceDisplayName(string path)
+    {
+        var folder = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+        return folder.Length == 0 ? path : folder;
     }
 
     private void ShowNotice(string message = "")
@@ -766,7 +780,6 @@ public partial class MainWindow : Window
         ReconnectButton.IsEnabled = !_connecting && _host is null;
         BrowseButton.IsEnabled = connected && !_creatingRepository;
         RepositoryMenu.IsEnabled = connected && !_switching && !_creatingRepository;
-        CheckoutSvnRepository.IsEnabled = RepositoryMenu.IsEnabled;
         RefreshButton.IsEnabled = connected && !_switching && !_creatingRepository;
         RecentMenu.IsEnabled = connected && !_creatingRepository && RecentMenu.HasItems;
     }

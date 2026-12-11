@@ -29,6 +29,8 @@
   "工程台": "Workbench",
   "工作区": "Workspace",
   "工作区 · {0}": "Workspace · {0}",
+  "调整侧栏宽度": "Resize the sidebar",
+  "创建或检出仓库": "Create or Check Out a Repository",
   "打开工作区…": "Open Workspace…",
   "Git 仓库": "Git Repository",
   "初始化 Git 仓库…": "Initialize Git Repository…",

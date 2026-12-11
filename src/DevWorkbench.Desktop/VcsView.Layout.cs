@@ -30,6 +30,7 @@ internal sealed record CommitDraft(string Subject, string Description, string Se
 
 public partial class VcsView
 {
+    private const double MaximumRepositorySidebarWidth = 520;
     private VcsReference[] _references = [];
     private SidebarSubmodule[] _sidebarSubmodules = [];
     private VcsRepository? _referenceRepository;
@@ -37,6 +38,14 @@ public partial class VcsView
     private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
     private bool _diffFocused;
+
+    private void ResizeRepositorySidebarLimit(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged || e.NewSize.Width == 0)
+            return;
+        var available = e.NewSize.Width - RepositoryContentColumn.MinWidth - RepositorySidebarSplitter.Width;
+        RepositorySidebarColumn.MaxWidth = Math.Clamp(available, RepositorySidebarColumn.MinWidth, MaximumRepositorySidebarWidth);
+    }
 
     private void ChangeDiffFocus(object sender, RoutedEventArgs e) => SetDiffFocus(FocusDiffButton.IsChecked == true);
 
@@ -49,7 +58,10 @@ public partial class VcsView
         FocusDiffButton.IsChecked = focused;
         FocusDiffButton.Content = focused ? UiText.Get("退出专注") : UiText.Get("专注对比");
         var surrounding = focused ? Visibility.Collapsed : Visibility.Visible;
-        RepositorySidebar.Visibility = ChangedFilePanel.Visibility = DiffSplitter.Visibility = surrounding;
+        RepositorySidebar.Visibility = RepositorySidebarSplitter.Visibility = surrounding;
+        ChangedFilePanel.Visibility = DiffSplitter.Visibility = surrounding;
+        Grid.SetColumn(RepositoryContent, focused ? 0 : 2);
+        Grid.SetColumnSpan(RepositoryContent, focused ? 3 : 1);
         RepositoryBar.Visibility = RepositoryTabs.HasItems ? surrounding : Visibility.Collapsed;
         var history = HistoryView.IsChecked == true;
         CommitPanel.Visibility = history ? Visibility.Collapsed : surrounding;
@@ -239,13 +251,17 @@ public partial class VcsView
                 .GroupBy(reference => reference.Group);
             foreach (var group in groups)
             {
+                var isBranchGroup = group.Key is "本地分支" or "远端分支";
                 var items = group.Key.Length == 0 ? ReferenceList.Items
                     : AddFolder(ReferenceList.Items, repository, group.Key, "", UiText.Get(group.Key), filter.Length > 0).Items;
                 var folders = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
-                foreach (var reference in group)
+                IEnumerable<VcsReference> entries = isBranchGroup
+                    ? group.OrderBy(reference => reference.Label, StringComparer.OrdinalIgnoreCase)
+                    : group;
+                foreach (var reference in entries)
                 {
                     var parent = items;
-                    var parts = reference.Group is "本地分支" or "远端分支" or "标签"
+                    var parts = isBranchGroup || group.Key == "标签"
                         ? reference.Label.Split('/') : [reference.Label];
                     var path = "";
                     foreach (var part in parts[..^1])
@@ -253,7 +269,8 @@ public partial class VcsView
                         path += part + "/";
                         if (!folders.TryGetValue(path, out var folder))
                         {
-                            folder = AddFolder(parent, repository, group.Key, path, part, filter.Length > 0);
+                            folder = AddFolder(parent, repository, group.Key, path, part, filter.Length > 0,
+                                sortByName: isBranchGroup);
                             folders.Add(path, folder);
                         }
                         parent = folder.Items;
@@ -266,7 +283,7 @@ public partial class VcsView
                     };
                     leaf.SetResourceReference(StyleProperty, "ReferenceRow");
                     System.Windows.Automation.AutomationProperties.SetName(leaf, reference.Label);
-                    if (reference.Group is "本地分支" or "远端分支")
+                    if (isBranchGroup)
                         AttachBranchMenu(leaf, repository, reference);
                     parent.Add(leaf);
                     _referenceLeaves.Add(reference.Name, leaf);
@@ -281,7 +298,7 @@ public partial class VcsView
     }
 
     private TreeViewItem AddFolder(ItemCollection items, VcsRepository repository, string group, string path,
-        string title, bool filtering)
+        string title, bool filtering, bool sortByName = false)
     {
         var repositoryKey = RepositoryKey(repository);
         if (!_referenceExpansion.TryGetValue(repositoryKey, out var expansion))
@@ -296,7 +313,19 @@ public partial class VcsView
         folder.SetResourceReference(StyleProperty, "ReferenceRow");
         folder.Expanded += SaveExpansion;
         folder.Collapsed += SaveExpansion;
-        items.Add(folder);
+        if (path.Length == 0)
+        {
+            items.Add(folder);
+        }
+        else
+        {
+            // Reference and submodule leaves carry their model in Tag.
+            var index = 0;
+            while (index < items.Count && items[index] is TreeViewItem { Tag: null, Header: string name }
+                && (!sortByName || StringComparer.OrdinalIgnoreCase.Compare(name, title) <= 0))
+                index++;
+            items.Insert(index, folder);
+        }
         return folder;
 
         void SaveExpansion(object sender, RoutedEventArgs e)
