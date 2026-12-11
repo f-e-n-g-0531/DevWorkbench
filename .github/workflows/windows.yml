@@ -87,9 +87,11 @@ jobs:
           $runtime = Join-Path $env:RUNNER_TEMP 'dotnet-x86'
           Invoke-WebRequest 'https://dot.net/v1/dotnet-install.ps1' -OutFile $install
           & $install -Channel 10.0 -Runtime windowsdesktop -Architecture x86 -InstallDir $runtime -NoPath
+          & $install -Channel 10.0 -Runtime dotnet -Architecture x86 -InstallDir $runtime -NoPath
           $runtimes = & (Join-Path $runtime 'dotnet.exe') --list-runtimes
-          if (-not ($runtimes -match '^Microsoft\.WindowsDesktop\.App 10\.0\.')) {
-            throw 'The .NET 10 Desktop Runtime x86 is missing.'
+          if (-not ($runtimes -match '^Microsoft\.WindowsDesktop\.App 10\.0\.') -or
+              -not ($runtimes -match '^Microsoft\.NETCore\.App 10\.0\.')) {
+            throw 'The .NET 10 Desktop or Core Runtime x86 is missing.'
           }
           "DOTNET_ROOT_X86=$runtime" >> $env:GITHUB_ENV
       - name: Install Subversion tools
