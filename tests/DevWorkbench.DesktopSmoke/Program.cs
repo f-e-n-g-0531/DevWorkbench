@@ -476,10 +476,13 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     SetCommitMessage(referenceFilter, "2026/nested");
     await TreeItem(refs, "origin/release/2026/nested", token);
     SetCommitMessage(referenceFilter, "");
-    remotes = await TreeItem(refs, "远端分支", token);
-    remoteExpansion = (ExpandCollapsePattern)remotes.GetCurrentPattern(ExpandCollapsePattern.Pattern);
-    Require(remoteExpansion.Current.ExpandCollapseState == ExpandCollapseState.Collapsed,
-        "Filtering should restore the remote tree's previous expansion.");
+    remoteExpansion = await Until(() =>
+    {
+        var group = refs.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, "远端分支"));
+        return group?.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var pattern) == true
+            && pattern is ExpandCollapsePattern expansion && expansion.Current.ExpandCollapseState == ExpandCollapseState.Collapsed
+            ? expansion : null;
+    }, "remote branches to restore their collapsed state after clearing the filter", token);
     remoteExpansion.Expand();
     foreach (var group in new[] { "origin", "release", "2026" })
     {
