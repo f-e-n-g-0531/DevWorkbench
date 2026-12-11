@@ -42,6 +42,7 @@ public partial class VcsView : UserControl
     public VcsView()
     {
         InitializeComponent();
+        SetUpSplitDiffDivider();
         SetUpContextMenus();
         SetUpDiffTextSelection();
     }

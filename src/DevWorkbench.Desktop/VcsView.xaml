@@ -163,13 +163,19 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
                         <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
-                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" />
+                            <local:DiffTextViewport ClipToBounds="True" Offset="{Binding Tag.HorizontalScroll.Value,
+                                                    RelativeSource={RelativeSource AncestorType=DataGrid}, FallbackValue=0}">
+                                <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                                              HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" />
+                            </local:DiffTextViewport>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="TextWrapping" Value="Wrap">
                                 <Setter TargetName="PART_ContentHost" Property="HorizontalScrollBarVisibility" Value="Disabled" />
                             </Trigger>
+                            <DataTrigger Binding="{Binding Tag.Split, RelativeSource={RelativeSource AncestorType=DataGrid}}" Value="True">
+                                <Setter TargetName="PART_ContentHost" Property="HorizontalScrollBarVisibility" Value="Disabled" />
+                            </DataTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -728,19 +734,23 @@
                                     </DockPanel>
                                 </Border>
                                 <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
                                     <DataGrid x:Name="SideBySide" AutoGenerateColumns="False" IsReadOnly="True"
                                               EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                               SelectionMode="Extended" RowHeight="23" SelectionChanged="SelectDiffLine"
                                               ClipboardCopyMode="None" MinRowHeight="23"
-                                              CanUserAddRows="False" CanUserReorderColumns="False" CanUserSortColumns="False"
+                                              CanUserAddRows="False" CanUserReorderColumns="False" CanUserSortColumns="False" CanUserResizeColumns="False"
                                               HeadersVisibility="None" GridLinesVisibility="Vertical" VerticalGridLinesBrush="{DynamicResource WorkbenchLine}"
                                               Background="{DynamicResource WorkbenchEditor}" BorderThickness="0" Visibility="Collapsed"
                                               AutomationProperties.Name="{local:Text '左右差异'}">
                                         <DataGrid.Columns>
-                                            <DataGridTextColumn Header="" Binding="{Binding LeftNumber}" Width="44"
+                                            <DataGridTextColumn x:Name="OldDiffLineNumberColumn" Header="" Binding="{Binding LeftNumber}" Width="44"
                                                                 ElementStyle="{StaticResource LineNumber}" />
-                                            <DataGridTemplateColumn x:Name="OldDiffColumn" Header="{local:Text '之前'}" Width="*">
+                                            <DataGridTemplateColumn x:Name="OldDiffColumn" Header="{local:Text '之前'}" Width="*" MinWidth="80">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
                                                         <local:DiffCodeTextBox SourceText="{Binding DisplayLeft}" Tag="Before"
@@ -754,7 +764,7 @@
                                             </DataGridTemplateColumn>
                                             <DataGridTextColumn Header="" Binding="{Binding RightNumber}" Width="44"
                                                                 ElementStyle="{StaticResource LineNumber}" />
-                                            <DataGridTemplateColumn x:Name="NewDiffColumn" Header="{local:Text '之后'}" Width="*">
+                                            <DataGridTemplateColumn x:Name="NewDiffColumn" Header="{local:Text '之后'}" Width="*" MinWidth="80">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
                                                         <local:DiffCodeTextBox SourceText="{Binding DisplayRight}" Tag="After"
@@ -780,6 +790,35 @@
                                             </DataGridTemplateColumn>
                                         </DataGrid.Columns>
                                     </DataGrid>
+                                    <Thumb x:Name="SplitDiffDivider" Width="8" Margin="40,0,0,0" HorizontalAlignment="Left"
+                                           Cursor="SizeWE" Focusable="True" Visibility="Collapsed" DragStarted="BeginSplitDiffResize"
+                                           DragDelta="DragSplitDiffDivider" KeyDown="ResizeSplitDiffWithKeyboard"
+                                           ToolTip="{local:Text '调整左右对照宽度'}" AutomationProperties.Name="{local:Text '调整左右对照宽度'}">
+                                        <Thumb.RenderTransform>
+                                            <TranslateTransform x:Name="SplitDiffDividerPosition" />
+                                        </Thumb.RenderTransform>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Grid Background="Transparent">
+                                                    <Border x:Name="Divider" Width="1" HorizontalAlignment="Center"
+                                                            Background="{DynamicResource WorkbenchStrongLine}" />
+                                                </Grid>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="Divider" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsDragging" Value="True">
+                                                        <Setter TargetName="Divider" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                                        <Setter TargetName="Divider" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                    <ScrollBar x:Name="SplitDiffHorizontalScroll" Grid.Row="1" Orientation="Horizontal"
+                                               SmallChange="24" Visibility="Collapsed" />
                                     <TextBox x:Name="RawDiff" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Padding="8"
                                              BorderThickness="0" Visibility="Collapsed" AutomationProperties.Name="{local:Text '统一差异正文'}"
                                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />

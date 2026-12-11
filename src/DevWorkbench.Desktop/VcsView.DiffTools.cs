@@ -11,7 +11,8 @@ internal readonly record struct DiffOptions(int Context, bool IgnoreWhitespace)
 
 public partial class VcsView
 {
-    private sealed record TextDisplay(TextWrapping Wrapping, bool ShowWhitespace);
+    private sealed record TextDisplay(TextWrapping Wrapping, bool ShowWhitespace, bool Split,
+        System.Windows.Controls.Primitives.ScrollBar? HorizontalScroll);
     private const int FullDiffContext = 1_000_000;
     private int _diffContext = DiffOptions.Default.Context;
     private DiffOptions _loadedDiffOptions = DiffOptions.Default;
@@ -42,9 +43,11 @@ public partial class VcsView
     private void UpdateDiffTextDisplay()
     {
         RawDiff.TextWrapping = IsDiffWrapped ? TextWrapping.Wrap : TextWrapping.NoWrap;
-        SideBySide.Tag = new TextDisplay(RawDiff.TextWrapping, WhitespaceCharactersButton?.IsChecked == true);
+        var split = OldDiffColumn.Visibility == Visibility.Visible;
+        SideBySide.Tag = new TextDisplay(RawDiff.TextWrapping, WhitespaceCharactersButton?.IsChecked == true, split,
+            split ? SplitDiffHorizontalScroll : null);
         SideBySide.RowHeight = IsDiffWrapped ? double.NaN : 23;
-        ScrollViewer.SetHorizontalScrollBarVisibility(SideBySide, IsDiffWrapped ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+        ScrollViewer.SetHorizontalScrollBarVisibility(SideBySide, IsDiffWrapped || split ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
     }
 
     private void UpdateDiffTools()

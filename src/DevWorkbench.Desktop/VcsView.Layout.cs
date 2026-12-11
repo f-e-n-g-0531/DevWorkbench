@@ -131,7 +131,7 @@ public partial class VcsView
 
     private void UpdateDiffLayout(bool keepPosition = false)
     {
-        if (InlineDiffColumn is null || DiffLayout is null || RawDiff is null)
+        if (InlineDiffColumn is null || DiffLayout is null || RawDiff is null || SplitDiffHorizontalScroll is null)
             return;
         var canFormat = _hasDiff && _pairedDiff.Length > 0;
         var formatted = canFormat && !ReferenceEquals(DiffLayout.SelectedItem, RawDiffLayout);
@@ -141,12 +141,15 @@ public partial class VcsView
         RawDiff.Visibility = _hasDiff && !formatted ? Visibility.Visible : Visibility.Collapsed;
         OldDiffColumn.Visibility = NewDiffColumn.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         InlineDiffColumn.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
+        SplitDiffDivider.Visibility = formatted && split ? Visibility.Visible : Visibility.Collapsed;
         SideBySide.HeadersVisibility = split ? DataGridHeadersVisibility.Column : DataGridHeadersVisibility.None;
         var lines = formatted ? split ? _pairedDiff : DiffLine.ToInline(_pairedDiff) : [];
         ResetDiffTextSelection();
         SideBySide.ItemsSource = lines;
         UpdateDiffTextDisplay();
         UpdateDiffColumnWidths();
+        if (!keepPosition)
+            SplitDiffHorizontalScroll.Value = 0;
         PrepareHunkNavigation(lines);
         if (!keepPosition && lines.Length > 0)
         {
@@ -164,10 +167,10 @@ public partial class VcsView
     {
         var lines = SideBySide.Items.OfType<DiffLine>();
         var measure = !IsDiffWrapped && SideBySide.Visibility == Visibility.Visible;
-        OldDiffColumn.MinWidth = measure && OldDiffColumn.Visibility == Visibility.Visible
-            ? MeasureDiffColumn(lines.Select(line => line.DisplayLeft)) : 20;
-        NewDiffColumn.MinWidth = measure && NewDiffColumn.Visibility == Visibility.Visible
-            ? MeasureDiffColumn(lines.Select(line => line.DisplayRight)) : 20;
+        var measureSplit = measure && SplitDiffDivider.Visibility == Visibility.Visible;
+        _oldDiffContentWidth = measureSplit ? MeasureDiffColumn(lines.Select(line => line.DisplayLeft)) : 0;
+        _newDiffContentWidth = measureSplit ? MeasureDiffColumn(lines.Select(line => line.DisplayRight)) : 0;
+        UpdateSplitDiffHorizontalRange();
         InlineDiffColumn.MinWidth = measure && InlineDiffColumn.Visibility == Visibility.Visible
             ? MeasureDiffColumn(lines.Select(line => line.InlineText)) : 20;
     }

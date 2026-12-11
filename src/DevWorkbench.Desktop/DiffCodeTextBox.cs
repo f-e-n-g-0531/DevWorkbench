@@ -32,3 +32,31 @@ public sealed class DiffCodeTextBox : TextBox
         box.Text = box.ShowWhitespace ? MarkWhitespace(box.SourceText) : box.SourceText;
     }
 }
+
+public sealed class DiffTextViewport : Decorator
+{
+    public static readonly DependencyProperty OffsetProperty = DependencyProperty.Register(
+        nameof(Offset), typeof(double), typeof(DiffTextViewport), new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public double Offset
+    {
+        get => (double)GetValue(OffsetProperty);
+        set => SetValue(OffsetProperty, value);
+    }
+
+    protected override Size MeasureOverride(Size constraint)
+    {
+        if (Child is null)
+            return new Size();
+
+        // Measure the skipped text as well so every row scrolls by the same amount.
+        Child.Measure(new Size(constraint.Width + Offset, constraint.Height));
+        return new Size(Math.Max(0, Child.DesiredSize.Width - Offset), Child.DesiredSize.Height);
+    }
+
+    protected override Size ArrangeOverride(Size size)
+    {
+        Child?.Arrange(new Rect(-Offset, 0, size.Width + Offset, size.Height));
+        return size;
+    }
+}

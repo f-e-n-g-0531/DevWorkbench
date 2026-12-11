@@ -199,6 +199,7 @@
   "左右差异": "Side-by-side diff",
   "之前": "Before",
   "之后": "After",
+  "调整左右对照宽度": "Resize the side-by-side diff",
   "统一差异正文": "Unified diff text",
   "提交标题": "Commit summary",
   "提交正文（可选）": "Commit description (optional)",
