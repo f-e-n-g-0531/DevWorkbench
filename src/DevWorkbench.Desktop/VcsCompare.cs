@@ -239,6 +239,7 @@ public partial class VcsView
         if (dialog.ShowDialog() != true)
             return;
 
+        var (fromRevision, toRevision) = (dialog.From, dialog.To);
         _comparingVersions = true;
         CompareHistoryButton.IsEnabled = false;
         NotifyRepositoryMenuChanged();
@@ -247,7 +248,7 @@ public partial class VcsView
             var completed = false;
             await RunAsync(async token =>
             {
-                var endpoints = await VcsReader.ResolveComparisonAsync(repository, dialog.From, dialog.To, token);
+                var endpoints = await VcsReader.ResolveComparisonAsync(repository, fromRevision, toRevision, token);
                 var files = await VcsReader.CompareFilesAsync(repository, endpoints, token);
                 return (Endpoints: endpoints, Files: files);
             }, result =>

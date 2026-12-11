@@ -15,7 +15,6 @@ public partial class VcsView
         StageButton.Visibility = history ? Visibility.Collapsed : Visibility.Visible;
         CommitPanel.Visibility = history || _diffFocused ? Visibility.Collapsed : Visibility.Visible;
         StagedPanel.Visibility = !history && git ? Visibility.Visible : Visibility.Collapsed;
-        StagedRow.Height = !history && git ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
         StageButton.Content = git ? UiText.Get("暂存所选") : UiText.Get("加入版本控制");
         CommitButton.Content = git ? UiText.Get("提交") : UiText.Get("提交到 SVN");
 
@@ -52,10 +51,11 @@ public partial class VcsView
         var git = RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git };
         var working = HistoryView.IsChecked != true;
         var state = _working;
-        var files = state?.Changes ?? [];
-        var stageCount = files.Count(file => file.Area == ChangeArea.Staged);
-        var pendingCount = files.Length - stageCount;
-        var conflict = git && files.Any(file => file.Area == ChangeArea.Conflict);
+        var stageCount = state?.StagedCount ?? 0;
+        var pendingCount = (state?.Changes.Length ?? 0) - stageCount;
+        StagedRow.Height = working && git && stageCount > 0 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        StagedFiles.Visibility = stageCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var conflict = git && state?.HasConflicts == true;
         var selected = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
         var svnCount = selected.Count(VcsReader.CanCommitSvnFile);
         var ready = !_writing && working && state is not null;
@@ -184,7 +184,7 @@ public partial class VcsView
         var workspace = _workspace?.Id;
         var didCommit = false;
         ResetRead();
-        _workingChangesRequest?.Cancel();
+        _ = _workingChangesRequest?.CancelAsync();
         _writing = true;
         UpdateWriteControls();
         var outcome = VcsOperationResult.Succeeded;

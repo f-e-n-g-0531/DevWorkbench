@@ -39,6 +39,7 @@ public partial class VcsView
     private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
     private GridLength _gitChangedFileWidth;
     private bool _diffFocused;
+    private CancellationTokenSource? _diffWidthRequest;
 
     private void ResizeRepositorySidebarLimit(object sender, SizeChangedEventArgs e)
     {
@@ -139,6 +140,8 @@ public partial class VcsView
         DiffLayout.Visibility = canFormat ? Visibility.Visible : Visibility.Collapsed;
         SideBySide.Visibility = formatted ? Visibility.Visible : Visibility.Collapsed;
         RawDiff.Visibility = _hasDiff && !formatted ? Visibility.Visible : Visibility.Collapsed;
+        if (RawDiff.Visibility == Visibility.Visible && !string.Equals(RawDiff.Text, _decodedDiffText, StringComparison.Ordinal))
+            RawDiff.Text = _decodedDiffText;
         OldDiffColumn.Visibility = NewDiffColumn.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         InlineDiffColumn.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
         SplitDiffDivider.Visibility = formatted && split ? Visibility.Visible : Visibility.Collapsed;
@@ -163,37 +166,73 @@ public partial class VcsView
         UpdateDiffTools();
     }
 
-    private void UpdateDiffColumnWidths()
+    private async void UpdateDiffColumnWidths()
     {
-        var lines = SideBySide.Items.OfType<DiffLine>();
-        var measure = !IsDiffWrapped && SideBySide.Visibility == Visibility.Visible;
-        var measureSplit = measure && SplitDiffDivider.Visibility == Visibility.Visible;
-        _oldDiffContentWidth = measureSplit ? MeasureDiffColumn(lines.Select(line => line.DisplayLeft)) : 0;
-        _newDiffContentWidth = measureSplit ? MeasureDiffColumn(lines.Select(line => line.DisplayRight)) : 0;
-        UpdateSplitDiffHorizontalRange();
-        InlineDiffColumn.MinWidth = measure && InlineDiffColumn.Visibility == Visibility.Visible
-            ? MeasureDiffColumn(lines.Select(line => line.InlineText)) : 20;
-    }
+        _ = _diffWidthRequest?.CancelAsync();
+        if (IsDiffWrapped || SideBySide.Visibility != Visibility.Visible || SideBySide.ItemsSource is not DiffLine[] { Length: > 0 } lines)
+        {
+            _oldDiffContentWidth = _newDiffContentWidth = 0;
+            InlineDiffColumn.MinWidth = 20;
+            UpdateSplitDiffHorizontalRange();
+            return;
+        }
 
-    private double MeasureDiffColumn(IEnumerable<string> lines)
-    {
-        var font = (FontFamily)FindResource("DiffCodeFont");
+        using var request = new CancellationTokenSource();
+        _diffWidthRequest = request;
+        var split = SplitDiffDivider.Visibility == Visibility.Visible;
+        var font = ((FontFamily)FindResource("DiffCodeFont")).Source;
         var fontSize = (double)FindResource("DiffCodeFontSize");
         var padding = (Thickness)FindResource("DiffCodePadding");
-        var typeface = new Typeface(font, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
         var culture = CultureInfo.GetCultureInfo(UiText.Language);
+        var direction = FlowDirection;
         var pixelsPerDip = VisualTreeHelper.GetDpi(SideBySide).PixelsPerDip;
         var formattingMode = TextOptions.GetTextFormattingMode(SideBySide);
-        var maxWidth = 0d;
-        foreach (var line in lines)
+        var showWhitespace = WhitespaceCharactersButton.IsChecked == true;
+        try
         {
-            var displayed = WhitespaceCharactersButton?.IsChecked == true ? DiffCodeTextBox.MarkWhitespace(line) : line;
-            var text = new FormattedText(displayed, culture, FlowDirection, typeface, fontSize,
-                Brushes.Black, null, formattingMode, pixelsPerDip);
-            maxWidth = Math.Max(maxWidth, text.WidthIncludingTrailingWhitespace);
+            var widths = await Task.Run(() =>
+            {
+                var typeface = new Typeface(new FontFamily(font), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                double left = 0, right = 0;
+                foreach (var line in lines)
+                {
+                    request.Token.ThrowIfCancellationRequested();
+                    if (split)
+                    {
+                        var before = line.DisplayLeft;
+                        var after = line.DisplayRight;
+                        var width = Measure(before);
+                        left = Math.Max(left, width);
+                        right = Math.Max(right, before == after ? width : Measure(after));
+                    }
+                    else
+                        left = Math.Max(left, Measure(line.InlineText));
+                }
+                var inset = padding.Left + padding.Right + 1;
+                return (Left: Math.Ceiling(left + inset), Right: Math.Ceiling(right + inset));
+
+                double Measure(string line)
+                {
+                    var displayed = showWhitespace ? DiffCodeTextBox.MarkWhitespace(line) : line;
+                    return new FormattedText(displayed, culture, direction, typeface, fontSize,
+                        Brushes.Black, null, formattingMode, pixelsPerDip).WidthIncludingTrailingWhitespace;
+                }
+            }, request.Token);
+            if (_closed || request.IsCancellationRequested)
+                return;
+            _oldDiffContentWidth = split ? widths.Left : 0;
+            _newDiffContentWidth = split ? widths.Right : 0;
+            InlineDiffColumn.MinWidth = split ? 20 : widths.Left;
+            UpdateSplitDiffHorizontalRange();
         }
-        // The cell also reserves space for its vertical grid line.
-        return Math.Ceiling(maxWidth + padding.Left + padding.Right + 1);
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(_diffWidthRequest, request))
+                _diffWidthRequest = null;
+        }
     }
 
     private object[] BuildFileRows(IEnumerable<VcsChange> files, bool staged)

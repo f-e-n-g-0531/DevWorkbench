@@ -34,6 +34,8 @@ public partial class VcsView : UserControl
     private Dictionary<VcsRepository, CommitDraft> _drafts = new();
     private DiffLine[] _pairedDiff = [];
     private VcsPatch? _previewPatch;
+    private DiffEncoding _displayedDiffEncoding;
+    private string _decodedDiffText = "";
     private bool _refreshingPreview;
     private bool _patchDecodingErrors;
     private string _diffComparison = "";
@@ -42,9 +44,11 @@ public partial class VcsView : UserControl
     public VcsView()
     {
         InitializeComponent();
+        SetUpRepositoryTabStatus();
         SetUpSplitDiffDivider();
         SetUpContextMenus();
         SetUpDiffTextSelection();
+        _fileFilterTimer.Tick += ApplyPendingFileFilter;
     }
 
     internal void Attach(DesktopSession session)
@@ -115,9 +119,7 @@ public partial class VcsView : UserControl
         var sameWorkspace = workspace?.Id == _workspace?.Id;
         var previous = sameWorkspace ? RepositoryTabs.SelectedItem as VcsRepository : null;
         _workspace = workspace;
-        var pending = _request;
-        _request = null;
-        pending?.Cancel();
+        ResetRead();
         if (!refresh || previous is null || workspace?.Availability != WorkspaceAvailability.Available)
             SetRepositories([]);
         if (!sameWorkspace)
@@ -141,8 +143,11 @@ public partial class VcsView : UserControl
     internal void Close()
     {
         _closed = true;
-        _request?.Cancel();
-        _workingChangesRequest?.Cancel();
+        ResetRead();
+        _ = _workingChangesRequest?.CancelAsync();
+        _ = _repositoryTabStatusRequest?.CancelAsync();
+        _ = _diffWidthRequest?.CancelAsync();
+        _fileFilterTimer.Stop();
     }
 
     private async void Discover(WorkspaceRecord workspace, VcsRepository? previous)
@@ -167,8 +172,7 @@ public partial class VcsView : UserControl
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
         }
-        await RunAsync(token => Task.Run(() => DiscoverWithSubmodulesAsync(workspace.Path, depth,
-                openedSubmodules, openTabs, saved, token), token),
+        await RunAsync(token => DiscoverWithSubmodulesAsync(workspace.Path, depth, openedSubmodules, openTabs, saved, token),
             discovered =>
             {
                 var repositories = discovered.Select(repository => repository with { Session = _session }).ToArray();
@@ -204,6 +208,7 @@ public partial class VcsView : UserControl
             ResetWorkingChangesIndicator();
         }
         _updating = true;
+        _repositoriesWithChanges.IntersectWith(repositories);
         if (RepositoryTabs.ItemsSource is not VcsRepository[] current || !current.SequenceEqual(repositories))
             RepositoryTabs.ItemsSource = repositories;
         RepositoryTabs.SelectedItem = selection;
@@ -214,6 +219,7 @@ public partial class VcsView : UserControl
         if (selection is null)
             ClearLists();
         UpdateWriteControls();
+        RefreshOtherRepositoryTabs();
     }
 
     internal bool TryRefreshWhenIdle()
@@ -222,6 +228,7 @@ public partial class VcsView : UserControl
             return false;
         if (RepositoryTabs.SelectedItem is VcsRepository repository)
         {
+            RefreshOtherRepositoryTabs();
             if (ActiveComparison is not null && _previewPatch is not null && !_refreshingPreview)
                 RefreshWorkingChangesIndicator(repository);
             else
@@ -249,6 +256,7 @@ public partial class VcsView : UserControl
     {
         if (_updating || _workspace is not { } workspace || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
+        _repositorySelectionVersion++;
         ResetWorkingChangesIndicator();
         try
         {
@@ -294,22 +302,24 @@ public partial class VcsView : UserControl
             return;
         }
 
-        _workingChangesRequest?.Cancel();
+        _ = _workingChangesRequest?.CancelAsync();
         if (!refresh)
             RepositoryStatus.Text = UiText.Get("正在读取工作区变更…");
         await RunAsync(async token =>
         {
-            var status = await VcsReader.WorkingAsync(repository, token);
-            var refs = repository.Kind == RepositoryKind.Git
-                ? await VcsReader.BrowseReferencesAsync(repository, token) : [];
-            var submodules = repository.Kind == RepositoryKind.Git
-                ? await ReadSidebarSubmodulesAsync(repository, token) : [];
-            return (Status: status, References: refs, Submodules: submodules);
+            var status = VcsReader.WorkingAsync(repository, token);
+            if (repository.Kind != RepositoryKind.Git)
+                return (Status: await status, References: Array.Empty<VcsReference>(), Submodules: Array.Empty<SidebarSubmodule>());
+            var refs = VcsReader.BrowseReferencesAsync(repository, token);
+            var submodules = ReadSidebarSubmodulesAsync(repository, token);
+            await Task.WhenAll(status, refs, submodules);
+            return (Status: await status, References: await refs, Submodules: await submodules);
         }, data =>
         {
             var result = data.Status;
             SetReferenceList(data.References, null, data.Submodules);
             _working = result;
+            SetRepositoryTabStatus(repository, result.Changes.Length > 0);
             SetWorkingChangesIndicator(result.Changes.Length);
             RepositoryStatus.Text = result.Changes.Length == 0 ? UiText.Format("{0} · 工作目录干净", result.Context)
                 : UiText.Format("{0} · {1} 项变更", result.Context, result.Changes.Length);
@@ -323,7 +333,7 @@ public partial class VcsView : UserControl
 
     private void ResetWorkingChangesIndicator()
     {
-        _workingChangesRequest?.Cancel();
+        _ = _workingChangesRequest?.CancelAsync();
         SetWorkingChangesIndicator(null);
     }
 
@@ -338,14 +348,17 @@ public partial class VcsView : UserControl
 
     private async void RefreshWorkingChangesIndicator(VcsRepository repository)
     {
-        _workingChangesRequest?.Cancel();
+        _ = _workingChangesRequest?.CancelAsync();
         using var request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         _workingChangesRequest = request;
         try
         {
-            var status = await VcsReader.WorkingAsync(repository, request.Token);
+            var status = await Task.Run(() => VcsReader.WorkingAsync(repository, request.Token), request.Token);
             if (!_closed && !request.IsCancellationRequested && Equals(RepositoryTabs.SelectedItem, repository))
+            {
+                SetRepositoryTabStatus(repository, status.Changes.Length > 0);
                 SetWorkingChangesIndicator(status.Changes.Length);
+            }
         }
         catch (Exception error) when (error is OperationCanceledException or IOException or InvalidDataException
             or UnauthorizedAccessException or Win32Exception or XmlException)
@@ -664,6 +677,7 @@ public partial class VcsView : UserControl
 
     private VcsChange[] ApplyFileFilter()
     {
+        _fileFilterTimer.Stop();
         var filter = FileFilter.Text.Trim();
         var files = filter.Length == 0 ? _visibleScopeFiles : _visibleScopeFiles
             .Where(file => file.Path.Contains(filter, StringComparison.OrdinalIgnoreCase)
@@ -748,6 +762,9 @@ public partial class VcsView : UserControl
         var parent = commit is null ? null : ComparisonParent.SelectedItem as ParentChoice;
         var pair = ActiveComparison;
         var options = CurrentDiffOptions;
+        var encoding = CurrentDiffEncoding;
+        var comparison = pair?.Label ?? (parent is not null ? $"{parent.Label} → {commit!.Abbreviation}"
+            : commit?.Abbreviation ?? file.Group);
         _rememberedFile = file;
         keepPreview = keepPreview && _previewPatch is not null && DiffTitle.Text == file.Label;
         if (keepPreview)
@@ -761,29 +778,28 @@ public partial class VcsView : UserControl
             ResetDiff(UiText.Get("正在读取差异…"));
             DiffTitle.Text = file.Label;
         }
+        var existingPatch = keepPreview && encoding == _displayedDiffEncoding && comparison == _diffComparison ? _previewPatch : null;
         await RunAsync(async token =>
         {
             var patch = pair is null
                 ? await VcsReader.PatchAsync(repository, file, commit, token, parent?.Id, options).ConfigureAwait(false)
                 : await VcsReader.ComparePatchAsync(repository, pair, file, token, options).ConfigureAwait(false);
-            return patch;
-        }, patch =>
+            return (Patch: patch, Preview: patch == existingPatch ? null : DecodeDiff(patch, encoding, repository.Kind, token));
+        }, result =>
         {
             _refreshingPreview = false;
             _loadedDiffOptions = options;
             DiffStatus.ToolTip = null;
-            var comparison = pair?.Label ?? (parent is not null ? $"{parent.Label} → {commit!.Abbreviation}"
-                : commit?.Abbreviation ?? file.Group);
-            if (keepPreview && _previewPatch == patch && comparison == _diffComparison)
+            if (result.Preview is null)
             {
                 UpdateDiffTools();
                 UpdateHunkButton();
                 return;
             }
-            _previewPatch = patch;
+            _previewPatch = result.Patch;
             _diffComparison = comparison;
-            EncodingChoice.IsEnabled = patch.IsRaw && patch.Content.Length > 0;
-            RenderPatch(keepPosition: keepPreview);
+            EncodingChoice.IsEnabled = result.Patch.IsRaw && result.Patch.Content.Length > 0;
+            RenderPatch(result.Preview, encoding, keepPosition: keepPreview);
         }, message =>
         {
             if (keepPreview)
@@ -802,28 +818,51 @@ public partial class VcsView : UserControl
         });
     }
 
-    private void ChangePatchEncoding(object sender, SelectionChangedEventArgs e)
+    private async void ChangePatchEncoding(object sender, SelectionChangedEventArgs e)
     {
-        RenderPatch();
-        if (_session is not { } session)
-            return;
-
+        var encoding = CurrentDiffEncoding;
         try
         {
-            session.RememberDiffEncoding(CurrentDiffEncoding);
+            _session?.RememberDiffEncoding(encoding);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             ToolTip = UiText.Format("无法保存设置。{0}", error.Message);
         }
-    }
-
-    private void RenderPatch(bool keepPosition = false)
-    {
         if (_previewPatch is not { } patch || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
-        var decoded = VcsReader.DisplayPatch(patch, CurrentDiffEncoding, repository.Kind, out _patchDecodingErrors);
-        if (keepPosition && string.Equals(decoded, RawDiff.Text, StringComparison.Ordinal))
+        if (_refreshingPreview)
+        {
+            LoadFile(keepPreview: true);
+            return;
+        }
+        _refreshingPreview = true;
+        UpdateHunkButton();
+        await RunAsync(token => Task.FromResult(DecodeDiff(patch, encoding, repository.Kind, token)), preview =>
+        {
+            _refreshingPreview = false;
+            RenderPatch(preview, encoding);
+        }, message =>
+        {
+            DiffStatus.ToolTip = message;
+            UpdateHunkButton();
+        });
+    }
+
+    private sealed record DecodedDiff(string Text, DiffLine[] Lines, bool HasDecodingErrors);
+
+    private static DecodedDiff DecodeDiff(VcsPatch patch, DiffEncoding encoding, RepositoryKind kind, CancellationToken token)
+    {
+        var text = VcsReader.DisplayPatch(patch, encoding, kind, out var errors);
+        return new(text, DiffLine.Parse(text, token), errors);
+    }
+
+    private void RenderPatch(DecodedDiff preview, DiffEncoding encoding, bool keepPosition = false)
+    {
+        var decoded = preview.Text;
+        _patchDecodingErrors = preview.HasDecodingErrors;
+        _displayedDiffEncoding = encoding;
+        if (keepPosition && string.Equals(decoded, _decodedDiffText, StringComparison.Ordinal))
         {
             UpdateDiffStatus();
             UpdateHunkButton();
@@ -835,10 +874,10 @@ public partial class VcsView : UserControl
         var diffHorizontalOffset = scrollViewer?.HorizontalOffset ?? 0;
         var rawOffset = keepPosition ? RawDiff.VerticalOffset : 0;
         var rawHorizontalOffset = keepPosition ? RawDiff.HorizontalOffset : 0;
-        _pairedDiff = DiffLine.Parse(decoded);
+        _pairedDiff = preview.Lines;
         _hasDiff = !string.IsNullOrWhiteSpace(decoded);
         UpdateDiffStatus();
-        RawDiff.Text = decoded;
+        _decodedDiffText = decoded;
         UpdateDiffLayout(keepPosition: keepPosition);
         if (keepPosition)
         {
@@ -866,6 +905,7 @@ public partial class VcsView : UserControl
         DiffStatus.Text = message;
         DiffStatus.ToolTip = null;
         _pairedDiff = [];
+        _decodedDiffText = "";
         RawDiff.Clear();
         UpdateDiffLayout();
     }
@@ -874,17 +914,17 @@ public partial class VcsView : UserControl
     {
         var pending = _request;
         _request = null;
-        pending?.Cancel();
+        _ = pending?.CancelAsync();
     }
 
     private async Task RunAsync<T>(Func<CancellationToken, Task<T>> read, Action<T> show, Action<string> error)
     {
-        _request?.Cancel();
+        ResetRead();
         using var request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         _request = request;
         try
         {
-            var result = await read(request.Token);
+            var result = await Task.Run(() => read(request.Token), request.Token);
             if (!_closed && ReferenceEquals(_request, request) && !request.IsCancellationRequested)
                 show(result);
         }

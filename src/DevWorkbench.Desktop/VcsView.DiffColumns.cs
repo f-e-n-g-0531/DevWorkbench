@@ -54,10 +54,14 @@ public partial class VcsView
         var oldWidth = OldDiffColumn.ActualWidth;
         var newWidth = NewDiffColumn.ActualWidth;
         var hasViewport = SplitDiffDivider.Visibility == Visibility.Visible && oldWidth > 0 && newWidth > 0;
-        var overflow = hasViewport ? Math.Max(_oldDiffContentWidth - oldWidth, _newDiffContentWidth - newWidth) : 0;
-        var pageWidth = Math.Min(oldWidth, newWidth);
-        SplitDiffHorizontalScroll.Maximum = Math.Max(0, overflow);
-        SplitDiffHorizontalScroll.ViewportSize = SplitDiffHorizontalScroll.LargeChange = pageWidth;
-        SplitDiffHorizontalScroll.Visibility = overflow > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var overflow = hasViewport ? Math.Max(0, Math.Max(_oldDiffContentWidth - oldWidth, _newDiffContentWidth - newWidth)) : 0;
+        var pageWidth = hasViewport ? Math.Min(oldWidth, newWidth) : 0;
+        if (SplitDiffHorizontalScroll.Maximum != overflow)
+            SplitDiffHorizontalScroll.Maximum = overflow;
+        if (SplitDiffHorizontalScroll.ViewportSize != pageWidth)
+            SplitDiffHorizontalScroll.ViewportSize = SplitDiffHorizontalScroll.LargeChange = pageWidth;
+        var visibility = overflow > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (SplitDiffHorizontalScroll.Visibility != visibility)
+            SplitDiffHorizontalScroll.Visibility = visibility;
     }
 }

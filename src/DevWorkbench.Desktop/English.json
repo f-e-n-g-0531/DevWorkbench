@@ -141,6 +141,7 @@
   "本地分支": "Local Branches",
   "仓库标签": "Repository tabs",
   "工作区变更": "Working Changes",
+  "有未提交的变更": "Has uncommitted changes",
   "全部提交": "All Commits",
   "筛选分支、标签、贮藏和子模块": "Filter branches, tags, stashes, and submodules",
   "{0}（未初始化）": "{0} (uninitialized)",

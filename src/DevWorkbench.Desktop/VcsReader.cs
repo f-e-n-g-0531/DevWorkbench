@@ -10,7 +10,9 @@ namespace DevWorkbench.Desktop;
 internal sealed record VcsRepository(string Path, RepositoryKind Kind)
 {
     internal DesktopSession? Session { get; init; }
-    public string Label => $"{new DirectoryInfo(Path).Name} · {(Kind == RepositoryKind.Git ? "Git" : "SVN")}";
+    public string Name => new DirectoryInfo(Path).Name;
+    public string KindLabel => Kind == RepositoryKind.Git ? "Git" : "SVN";
+    public string Label => $"{Name} · {KindLabel}";
 }
 
 internal enum ChangeArea { Working, Staged, Untracked, Conflict, History }
@@ -52,7 +54,11 @@ internal sealed record VcsReference(string Name, string Label, string Group, str
 internal sealed record VcsHistory(VcsCommit[] Commits, VcsReference[] References, VcsReference? Scope, bool HasMore);
 
 internal sealed record GitIndexState(string Head, string Branch, string Entries);
-internal sealed record VcsWorkingState(VcsChange[] Changes, string Context, GitIndexState? Index = null);
+internal sealed record VcsWorkingState(VcsChange[] Changes, string Context, GitIndexState? Index = null)
+{
+    internal int StagedCount { get; } = Changes.Count(file => file.Area == ChangeArea.Staged);
+    internal bool HasConflicts { get; } = Changes.Any(file => file.Area == ChangeArea.Conflict);
+}
 
 internal static partial class VcsReader
 {
@@ -94,8 +100,8 @@ internal static partial class VcsReader
     {
         if (repository.Kind == RepositoryKind.Svn)
         {
-            var status = await CheckedAsync(repository, token, "status", "--xml", "--ignore-externals", "--", ".");
-            return new(XDocument.Parse(status).Descendants("entry").Select(ReadSvnStatus).OfType<VcsChange>().ToArray(),
+            var entries = await ReadSvnWorkingEntriesAsync(repository, token);
+            return new(entries.Select(ReadSvnStatus).OfType<VcsChange>().ToArray(),
                 UiText.Get("SVN 工作副本"));
         }
 
@@ -166,6 +172,25 @@ internal static partial class VcsReader
     }
 
     private static string? RenameSource(char marker, string? previous) => marker is 'R' or 'C' ? previous : null;
+
+    internal static async Task<bool> HasWorkingChangesAsync(VcsRepository repository, CancellationToken token)
+    {
+        if (repository.Kind == RepositoryKind.Svn)
+        {
+            var entries = await ReadSvnWorkingEntriesAsync(repository, token);
+            return entries.Any(entry => ReadSvnStatus(entry) is not null);
+        }
+
+        var status = await CheckedAsync(repository, token, "status", "--porcelain=v2", "-z",
+            "--untracked-files=normal", "--no-renames");
+        return status.Length > 0;
+    }
+
+    private static async Task<IEnumerable<XElement>> ReadSvnWorkingEntriesAsync(VcsRepository repository, CancellationToken token)
+    {
+        var status = await CheckedAsync(repository, token, "status", "--xml", "--ignore-externals", "--", ".");
+        return XDocument.Parse(status).Descendants("entry");
+    }
 
     private static VcsChange? ReadSvnStatus(XElement entry)
     {

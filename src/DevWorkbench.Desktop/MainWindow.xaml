@@ -30,7 +30,7 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="TabItem">
-                            <Grid Background="Transparent" MinHeight="37" Margin="0,0,4,0">
+                            <Grid Background="Transparent" MinHeight="32" Margin="0,0,4,0">
                                 <StackPanel Orientation="Horizontal" Margin="13,0" VerticalAlignment="Center">
                                     <local:WorkbenchIcon x:Name="TabIcon" Data="{StaticResource IconBranch}"
                                                          Foreground="{TemplateBinding Foreground}" Margin="0,0,7,0" />
@@ -61,11 +61,10 @@
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel Background="{DynamicResource WorkbenchEditor}">
-        <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="14,6"
+        <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="12,4"
                 BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
             <DockPanel>
-                <Border DockPanel.Dock="Right" Margin="10,0,0,0" Padding="8,3" VerticalAlignment="Center"
-                        BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="1" CornerRadius="11">
+                <Border DockPanel.Dock="Right" Margin="10,0,0,0" Padding="8,3" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal">
                     <Ellipse Width="6" Height="6" Margin="0,0,6,0" VerticalAlignment="Center">
                         <Ellipse.Style>
@@ -90,7 +89,12 @@
                     <MenuItem x:Name="WorkspaceMenu" Style="{StaticResource WorkbenchMenuBarItem}" FontWeight="SemiBold"
                               AutomationProperties.Name="{Binding Text, ElementName=WorkspaceMenuLabel}">
                         <MenuItem.Header>
-                            <TextBlock x:Name="WorkspaceMenuLabel" Text="{local:Text '工作区'}" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="WorkspaceMenuLabel" Text="{local:Text '工作区'}" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+                                <Path Data="M 0,0 L 3,3 L 6,0" Stroke="{DynamicResource WorkbenchMuted}"
+                                      StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Margin="8,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
                         </MenuItem.Header>
                         <MenuItem x:Name="BrowseButton" Header="{local:Text '打开工作区…'}" Click="Browse">
                             <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFolderOpen}" /></MenuItem.Icon>

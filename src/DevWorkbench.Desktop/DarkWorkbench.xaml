@@ -1,27 +1,27 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:local="clr-namespace:DevWorkbench.Desktop">
-    <SolidColorBrush x:Key="WorkbenchChrome" Color="#171B21" />
-    <SolidColorBrush x:Key="WorkbenchEditor" Color="#101419" />
-    <SolidColorBrush x:Key="WorkbenchSidebar" Color="#181D24" />
-    <SolidColorBrush x:Key="WorkbenchPanel" Color="#222A34" />
-    <SolidColorBrush x:Key="WorkbenchLine" Color="#303843" />
-    <SolidColorBrush x:Key="WorkbenchStrongLine" Color="#4A5566" />
-    <SolidColorBrush x:Key="WorkbenchText" Color="#EDF0F6" />
-    <SolidColorBrush x:Key="WorkbenchMuted" Color="#ABB1C0" />
-    <SolidColorBrush x:Key="WorkbenchHover" Color="#262F3B" />
-    <SolidColorBrush x:Key="WorkbenchSelected" Color="#233A53" />
-    <SolidColorBrush x:Key="WorkbenchAccent" Color="#91BCFF" />
+    <SolidColorBrush x:Key="WorkbenchChrome" Color="#191D25" />
+    <SolidColorBrush x:Key="WorkbenchEditor" Color="#141820" />
+    <SolidColorBrush x:Key="WorkbenchSidebar" Color="#1C212A" />
+    <SolidColorBrush x:Key="WorkbenchPanel" Color="#252C38" />
+    <SolidColorBrush x:Key="WorkbenchLine" Color="#303846" />
+    <SolidColorBrush x:Key="WorkbenchStrongLine" Color="#4E5A6C" />
+    <SolidColorBrush x:Key="WorkbenchText" Color="#E9EDF4" />
+    <SolidColorBrush x:Key="WorkbenchMuted" Color="#A7B2C3" />
+    <SolidColorBrush x:Key="WorkbenchHover" Color="#262E3B" />
+    <SolidColorBrush x:Key="WorkbenchSelected" Color="#2A3A52" />
+    <SolidColorBrush x:Key="WorkbenchAccent" Color="#92BDFF" />
     <SolidColorBrush x:Key="WorkbenchAccentInk" Color="#10243D" />
     <SolidColorBrush x:Key="WorkbenchAccentHover" Color="#B6D3FF" />
     <SolidColorBrush x:Key="WorkbenchWarning" Color="#EFC386" />
     <SolidColorBrush x:Key="WorkbenchSuccess" Color="#84D7AC" />
-    <SolidColorBrush x:Key="WorkbenchDiffAdded" Color="#21362D" />
+    <SolidColorBrush x:Key="WorkbenchDiffAdded" Color="#20352E" />
     <SolidColorBrush x:Key="WorkbenchDiffAddedText" Color="#B9E8CC" />
-    <SolidColorBrush x:Key="WorkbenchDiffRemoved" Color="#3B2830" />
+    <SolidColorBrush x:Key="WorkbenchDiffRemoved" Color="#382830" />
     <SolidColorBrush x:Key="WorkbenchDiffRemovedText" Color="#F2C0CB" />
-    <SolidColorBrush x:Key="WorkbenchDiffGutter" Color="#1D2028" />
-    <SolidColorBrush x:Key="WorkbenchHistoryStripe" Color="#1A1C22" />
+    <SolidColorBrush x:Key="WorkbenchDiffGutter" Color="#1B2029" />
+    <SolidColorBrush x:Key="WorkbenchHistoryStripe" Color="#191E27" />
     <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#394670" />
     <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#FFFFFF" />
     <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#2E3449" />
@@ -141,11 +141,13 @@
     </Style>
     <Style TargetType="ToggleButton">
         <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="Background" Value="{DynamicResource WorkbenchPanel}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
-                    <Border x:Name="ToggleSurface" Background="{DynamicResource WorkbenchPanel}"
-                            BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="1"
+                    <Border x:Name="ToggleSurface" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
                             Padding="{TemplateBinding Padding}" CornerRadius="5">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
@@ -405,7 +407,7 @@
             </Trigger>
             <Trigger Property="IsSelected" Value="True">
                 <Setter Property="Background" Value="{DynamicResource WorkbenchSelected}" />
-                <Setter Property="Foreground" Value="White" />
+                <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -469,7 +471,12 @@
                 <ControlTemplate TargetType="RadioButton">
                     <Border x:Name="Choice" Background="Transparent" Padding="{TemplateBinding Padding}"
                             BorderThickness="1" BorderBrush="Transparent" CornerRadius="5">
-                        <ContentPresenter />
+                        <Grid>
+                            <ContentPresenter />
+                            <Border x:Name="SelectionMark" Width="2" CornerRadius="1" Margin="-6,1,0,1"
+                                    HorizontalAlignment="Left" IsHitTestVisible="False" Visibility="Collapsed"
+                                    Background="{DynamicResource WorkbenchAccent}" />
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -480,7 +487,8 @@
                                 <Condition Property="IsChecked" Value="True" />
                                 <Condition Property="Tag" Value="{x:Null}" />
                             </MultiTrigger.Conditions>
-                            <Setter TargetName="Choice" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
+                            <Setter TargetName="Choice" Property="Background" Value="{DynamicResource WorkbenchPanel}" />
+                            <Setter TargetName="SelectionMark" Property="Visibility" Value="Visible" />
                         </MultiTrigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="Choice" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />

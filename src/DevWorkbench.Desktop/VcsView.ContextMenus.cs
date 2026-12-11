@@ -118,7 +118,7 @@ public partial class VcsView
             }
         }
 
-        var patch = RawDiff.Text;
+        var patch = _decodedDiffText;
         if (!_hasDiff || _refreshingPreview || _loadedDiffOptions.IgnoreWhitespace || _previewPatch is not { IsRaw: true } source
             || _previewFile is not { Area: not ChangeArea.Untracked and not ChangeArea.Conflict } file
             || !(source.Content.StartsWith("diff --git ", StringComparison.Ordinal) || source.Content.StartsWith("Index: ", StringComparison.Ordinal))

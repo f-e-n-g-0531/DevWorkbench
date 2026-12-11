@@ -185,6 +185,9 @@
             <Setter Property="Width" Value="25" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Margin" Value="1,0" />
+            <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="ContentTemplate" Value="{StaticResource IconOnlyContent}" />
             <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
             <Style.Triggers>
@@ -197,6 +200,7 @@
             <Setter Property="Width" Value="25" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Margin" Value="1,0" />
+            <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
             <Setter Property="ContentTemplate" Value="{StaticResource IconOnlyContent}" />
             <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
         </Style>
@@ -228,6 +232,7 @@
             <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
             <Setter Property="Background" Value="{DynamicResource WorkbenchDiffGutter}" />
             <Setter Property="TextAlignment" Value="Right" />
+            <Setter Property="Padding" Value="0,2,6,0" />
         </Style>
         <Style x:Key="InlineCode" TargetType="TextBox" BasedOn="{StaticResource SelectableDiffText}">
             <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
@@ -270,6 +275,9 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Grip" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
                             </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="Grip" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
+                            </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Grip" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
                             </Trigger>
@@ -285,8 +293,9 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Border x:Name="RepositoryBar" Visibility="Collapsed" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
-        <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="12,5"
+        <Border x:Name="RepositoryBar" Visibility="Collapsed" Background="{DynamicResource WorkbenchChrome}"
+                BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
+        <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="12,4"
                  SelectionChanged="SelectRepository"
                  ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  ScrollViewer.CanContentScroll="False" AutomationProperties.Name="{local:Text '仓库标签'}">
@@ -295,26 +304,28 @@
             </ListBox.ItemsPanel>
             <ListBox.ItemContainerStyle>
                 <Style TargetType="ListBoxItem">
-                    <Setter Property="MinWidth" Value="125" />
-                    <Setter Property="MinHeight" Value="28" />
-                    <Setter Property="Margin" Value="0,0,5,3" />
+                    <Setter Property="MinHeight" Value="29" />
+                    <Setter Property="Margin" Value="0,0,4,2" />
                     <Setter Property="Padding" Value="10,4" />
                     <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
                     <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ListBoxItem">
-                                <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" CornerRadius="4,4,0,0"
-                                        BorderThickness="0,0,0,2" Padding="{TemplateBinding Padding}">
-                                    <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
-                                </Border>
+                                <Grid>
+                                    <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" CornerRadius="5"
+                                            BorderThickness="1" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
+                                    </Border>
+                                    <Border x:Name="ActiveTabMark" Height="2" Margin="10,0" CornerRadius="1" VerticalAlignment="Bottom"
+                                            Background="{DynamicResource WorkbenchAccent}" IsHitTestVisible="False" Visibility="Collapsed" />
+                                </Grid>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
                                         <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                                     </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
-                                        <Setter TargetName="Tab" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
+                                        <Setter TargetName="ActiveTabMark" Property="Visibility" Value="Visible" />
                                         <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
                                         <Setter Property="FontWeight" Value="SemiBold" />
                                     </Trigger>
@@ -333,8 +344,26 @@
             <ListBox.ItemTemplate>
                 <DataTemplate>
                     <StackPanel Orientation="Horizontal">
-                        <local:WorkbenchIcon Data="{StaticResource IconRepository}" Margin="0,0,8,0" />
-                        <TextBlock Text="{Binding Label}" ToolTip="{Binding Path}" />
+                        <local:WorkbenchIcon Data="{StaticResource IconRepository}" Margin="0,0,7,0"
+                                             Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" />
+                        <TextBlock Text="{Binding Name}" MaxWidth="210" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Path}" VerticalAlignment="Center" />
+                        <Ellipse Width="7" Height="7" Margin="6,0,0,0" VerticalAlignment="Center"
+                                 Fill="White" Stroke="{DynamicResource WorkbenchStrongLine}" StrokeThickness="1"
+                                 ToolTip="{local:Text '有未提交的变更'}">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Visibility" Value="Hidden" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="{Binding KindLabel}" FontSize="10.5" FontWeight="Normal" Margin="7,0,0,0"
+                                   Foreground="{DynamicResource WorkbenchMuted}" VerticalAlignment="Center" />
                     </StackPanel>
                 </DataTemplate>
             </ListBox.ItemTemplate>
@@ -679,23 +708,37 @@
                                         <Button x:Name="ShowImageButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Tag="{StaticResource IconImage}" ContentTemplate="{StaticResource IconButtonContent}"
                                                 Content="{local:Text '图片对比…'}" Click="CompareImage" Visibility="Collapsed" />
-                                        <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconCompare}" Margin="0,0,8,0" />
-                                        <TextBlock x:Name="DiffTitle" Text="{local:Text '文件差异'}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"
-                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                        <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconCompare}" Margin="0,2,8,0"
+                                                             VerticalAlignment="Top" />
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock x:Name="DiffTitle" Text="{local:Text '文件差异'}" FontWeight="SemiBold" FontSize="14"
+                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                            <TextBlock x:Name="DiffStatus" Margin="0,2,0,0" FontSize="11.5"
+                                                       Foreground="{DynamicResource WorkbenchMuted}" TextWrapping="Wrap"
+                                                       AutomationProperties.LiveSetting="Polite">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <Trigger Property="Text" Value="">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </Trigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </StackPanel>
                                     </DockPanel>
                                 </Border>
                                 <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1"
                                         Padding="10,5">
                                     <DockPanel>
-                                        <TextBlock x:Name="DiffStatus" DockPanel.Dock="Left" MaxWidth="84" Margin="0,0,8,0"
-                                                   Foreground="{DynamicResource WorkbenchMuted}" TextWrapping="Wrap" VerticalAlignment="Center"
-                                                   AutomationProperties.LiveSetting="Polite" />
                                         <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
                                             <StackPanel x:Name="HunkNavigation" Orientation="Horizontal" Margin="0,2,6,2"
                                                         Visibility="Collapsed">
                                                 <Button x:Name="PreviousHunk" Content="{local:Text '上一处'}" Click="JumpDiffHunk"
                                                         MinHeight="23" Padding="5,1" Margin="3,0" />
-                                                <TextBlock x:Name="HunkPosition" VerticalAlignment="Center" Margin="3,0" />
+                                                <TextBlock x:Name="HunkPosition" VerticalAlignment="Center" Margin="4,0"
+                                                           Foreground="{DynamicResource WorkbenchMuted}" />
                                                 <Button x:Name="NextHunk" Content="{local:Text '下一处'}" Click="JumpDiffHunk"
                                                         MinHeight="23" Padding="5,1" Margin="3,0,0,0" />
                                             </StackPanel>
@@ -714,7 +757,10 @@
                                                 <ComboBoxItem x:Name="SplitDiffLayout" Content="{local:Text '左右对照'}" Tag="Split" />
                                                 <ComboBoxItem x:Name="RawDiffLayout" Content="{local:Text '原始补丁'}" Tag="Raw" />
                                             </ComboBox>
-                                            <StackPanel x:Name="DiffTools" Orientation="Horizontal" Margin="0,2,0,2" Visibility="Collapsed">
+                                            <Border x:Name="DiffTools" Margin="0,2,0,2" Visibility="Collapsed"
+                                                    BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="1" CornerRadius="6"
+                                                    Background="{DynamicResource WorkbenchSidebar}">
+                                            <StackPanel Orientation="Horizontal">
                                                 <ToggleButton x:Name="IgnoreWhitespaceButton" Content="{StaticResource IconIgnoreWhitespace}" Style="{StaticResource DiffToolToggle}"
                                                               ToolTip="{local:Text '忽略空白差异'}" Click="ReloadDiffOptions" />
                                                 <ToggleButton x:Name="WhitespaceCharactersButton" Content="{StaticResource IconShowWhitespace}" Style="{StaticResource DiffToolToggle}"
@@ -726,6 +772,7 @@
                                                 <ToggleButton x:Name="FullContextButton" Content="{StaticResource IconFullContext}" Style="{StaticResource DiffToolToggle}"
                                                               ToolTip="{local:Text '显示完整上下文'}" Click="ReloadDiffOptions" />
                                             </StackPanel>
+                                            </Border>
                                             <ToggleButton x:Name="FocusDiffButton" Margin="6,2,0,2" Padding="8,3"
                                                           Tag="{StaticResource IconFocus}" ContentTemplate="{StaticResource IconButtonContent}"
                                                           Content="{local:Text '专注对比'}" Visibility="Collapsed"
@@ -747,6 +794,12 @@
                                               HeadersVisibility="None" GridLinesVisibility="Vertical" VerticalGridLinesBrush="{DynamicResource WorkbenchLine}"
                                               Background="{DynamicResource WorkbenchEditor}" BorderThickness="0" Visibility="Collapsed"
                                               AutomationProperties.Name="{local:Text '左右差异'}">
+                                        <DataGrid.ColumnHeaderStyle>
+                                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                                                <Setter Property="Background" Value="{DynamicResource WorkbenchSidebar}" />
+                                                <Setter Property="FontSize" Value="11.5" />
+                                            </Style>
+                                        </DataGrid.ColumnHeaderStyle>
                                         <DataGrid.Columns>
                                             <DataGridTextColumn x:Name="OldDiffLineNumberColumn" Header="" Binding="{Binding LeftNumber}" Width="44"
                                                                 ElementStyle="{StaticResource LineNumber}" />

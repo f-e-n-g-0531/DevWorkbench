@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
@@ -11,6 +12,10 @@ public partial class VcsView
     private bool _searchAuthor;
     private DiffLine[] _hunkHeaders = [];
     private int _hunkPosition;
+    private readonly DispatcherTimer _fileFilterTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromMilliseconds(150)
+    };
 
     private void SearchHistory(object sender, RoutedEventArgs e) => StartHistorySearch(HistorySearchBox.Text.Trim());
 
@@ -44,9 +49,16 @@ public partial class VcsView
 
     private void ChangeFileFilter(object sender, TextChangedEventArgs e)
     {
+        _fileFilterTimer.Stop();
         if (_visibleScopeFiles.Length == 0)
             return;
-        ShowFiles(_visibleScopeFiles);
+        _fileFilterTimer.Start();
+    }
+
+    private void ApplyPendingFileFilter(object? sender, EventArgs e)
+    {
+        _fileFilterTimer.Stop();
+        ShowFiles(_visibleScopeFiles, preserveSelection: true);
         UpdateWriteControls();
     }
 

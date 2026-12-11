@@ -39,7 +39,7 @@ internal sealed record DiffLine(int? LeftNumber, string Left, int? RightNumber, 
     private static readonly Regex Hunk = new(
         @"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", RegexOptions.CultureInvariant);
 
-    internal static DiffLine[] Parse(string patch)
+    internal static DiffLine[] Parse(string patch, CancellationToken token = default)
     {
         const int rowLimit = 20_000;
         using var reader = new StringReader(patch);
@@ -54,6 +54,7 @@ internal sealed record DiffLine(int? LeftNumber, string Left, int? RightNumber, 
 
         while (reader.ReadLine() is { } line)
         {
+            token.ThrowIfCancellationRequested();
             if (rows.Count + Math.Max(removed.Count, added.Count) >= rowLimit)
                 return [];
             if (line.StartsWith("@@ ", StringComparison.Ordinal) && Hunk.Match(line) is { Success: true } header)
