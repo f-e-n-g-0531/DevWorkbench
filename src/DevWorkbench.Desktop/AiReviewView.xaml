@@ -1,0 +1,24 @@
+<UserControl x:Class='DevWorkbench.Desktop.AiReviewView'
+             xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+             xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+             xmlns:local='clr-namespace:DevWorkbench.Desktop'>
+    <DockPanel Margin='16,14'>
+        <DockPanel DockPanel.Dock='Top' Margin='0,0,0,10'>
+            <Button x:Name='CancelReview' DockPanel.Dock='Right' Content='{local:Text 取消}'
+                    IsEnabled='False' Click='Cancel' Margin='8,0,0,0' />
+            <TextBlock x:Name='ReviewScope' FontSize='16' FontWeight='SemiBold' TextTrimming='CharacterEllipsis' />
+        </DockPanel>
+        <TextBlock x:Name='ReviewStatus' DockPanel.Dock='Top' Text='{local:Text 暂无审查任务。}'
+                   Foreground='{DynamicResource WorkbenchMuted}' TextWrapping='Wrap'
+                   AutomationProperties.LiveSetting='Polite' Margin='0,0,0,10' />
+        <ProgressBar x:Name='ReviewProgress' DockPanel.Dock='Top' Height='3' IsIndeterminate='True' Visibility='Collapsed' />
+        <ScrollViewer x:Name='ReviewResult' Visibility='Collapsed' VerticalScrollBarVisibility='Auto' Margin='0,10,0,0'>
+            <StackPanel>
+                <TextBlock Text='{local:Text 改动内容}' FontSize='15' FontWeight='SemiBold' Margin='0,0,0,6' />
+                <TextBox x:Name='ReviewChanges' TextWrapping='Wrap' IsReadOnly='True' AutomationProperties.Name='{local:Text 改动内容}' />
+                <TextBlock Text='{local:Text 问题}' FontSize='15' FontWeight='SemiBold' Margin='0,16,0,6' />
+                <TextBox x:Name='ReviewFindings' TextWrapping='Wrap' IsReadOnly='True' AutomationProperties.Name='{local:Text 问题}' />
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</UserControl>

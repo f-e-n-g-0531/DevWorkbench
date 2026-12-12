@@ -1,0 +1,54 @@
+using System.Windows;
+using DevWorkbench.Core;
+
+namespace DevWorkbench.Desktop;
+
+public partial class VcsView
+{
+    private VcsChange[] PendingReviewFiles()
+    {
+        if (_closed || _writing || HistoryView.IsChecked == true || _working is not { } state)
+            return [];
+        return RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git }
+            ? state.Changes.Where(file => file.Area == ChangeArea.Staged).ToArray()
+            : ChangedFiles.SelectedItems.OfType<VcsChange>().Where(VcsReader.CanCommitSvnFile).ToArray();
+    }
+
+    private void ReviewPendingCommit()
+    {
+        if (RepositoryTabs.SelectedItem is VcsRepository repository && PendingReviewFiles() is { Length: > 0 } files)
+            ReviewFiles(repository, files);
+    }
+
+    private void ReviewFiles(VcsRepository repository, VcsChange[] files)
+    {
+        var commit = HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null;
+        var parent = (ComparisonParent.SelectedItem as ParentChoice)?.Id;
+        var comparison = ActiveComparison;
+        var encoding = CurrentDiffEncoding;
+        var scope = UiText.Format("{0} 个所选文件", files.Length);
+        (Window.GetWindow(this) as MainWindow)?.StartAiReview(repository, scope,
+            token => AiCodeReview.CollectAsync(repository, files, encoding, token, commit, parent, comparison));
+    }
+
+    private void ReviewCommits(VcsRepository repository, VcsCommit[] commits, string? parent)
+    {
+        var encoding = CurrentDiffEncoding;
+        (Window.GetWindow(this) as MainWindow)?.StartAiReview(repository, string.Join(", ", commits.Select(commit => commit.Abbreviation)), async token =>
+        {
+            var patches = new List<string>();
+            foreach (var commit in commits)
+            {
+                var files = await VcsReader.RevisionFilesAsync(repository, commit, token, parent);
+                if (files.Length == 0)
+                    continue;
+                patches.Add($"Revision: {commit.Id}{Environment.NewLine}"
+                    + await AiCodeReview.CollectAsync(repository, files, encoding, token, commit, parent));
+                AiCodeReview.CheckInputSize(string.Join(Environment.NewLine, patches));
+            }
+            if (patches.Count == 0)
+                throw new System.IO.InvalidDataException(UiText.Get("没有可审查的文本差异。"));
+            return string.Join(Environment.NewLine, patches);
+        });
+    }
+}

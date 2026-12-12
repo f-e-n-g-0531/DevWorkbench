@@ -188,6 +188,7 @@ public partial class MainWindow : Window
         _activationRefresh.Stop();
         Vcs.Close();
         CodeReport.Close();
+        AiReview.Close();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }

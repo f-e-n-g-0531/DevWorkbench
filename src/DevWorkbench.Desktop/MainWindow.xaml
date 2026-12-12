@@ -225,12 +225,14 @@
                         <MenuItem x:Name="SvnCompare" Header="{local:Text '比较修订…'}" Click="CompareSvnRevisions" />
                     </MenuItem>
                     <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem Header="{local:Text 'AI 代码审查'}" Click="OpenAiReview" />
                         <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">
                             <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconHistory}" /></MenuItem.Icon>
                         </MenuItem>
                         <MenuItem x:Name="ReconnectButton" Header="{local:Text '连接任务宿主'}" Click="Reconnect" />
                     </MenuItem>
                     <MenuItem Header="{local:Text '设置'}" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem Header="{local:Text 'AI 审查配置…'}" Click="ConfigureAiReview" />
                         <MenuItem Header="{local:Text '外观'}">
                             <MenuItem x:Name="DarkThemeOption" Header="{local:Text '深色'}" Tag="Dark" IsCheckable="True" Click="ChangeTheme" />
                             <MenuItem x:Name="LightThemeOption" Header="{local:Text '浅色'}" Tag="Light" IsCheckable="True" Click="ChangeTheme" />
@@ -320,6 +322,9 @@
             </TabItem>
             <TabItem x:Name="CodeReportTab" Header="{local:Text '代码报告'}" Tag="{StaticResource IconChanges}">
                 <local:CodeReportView x:Name="CodeReport" />
+            </TabItem>
+            <TabItem x:Name="AiReviewTab" Header="{local:Text 'AI 代码审查'}" Tag="{StaticResource IconChanges}">
+                <local:AiReviewView x:Name="AiReview" />
             </TabItem>
         </TabControl>
     </DockPanel>

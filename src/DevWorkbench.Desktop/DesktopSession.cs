@@ -23,6 +23,7 @@ internal sealed class DesktopSession(HostProfile profile)
     private string RepositoryScanDepthPath { get; } = Path.Combine(profile.DataRoot, "desktop-repository-scan-depth.txt");
     private string ThemePath { get; } = Path.Combine(profile.DataRoot, "desktop-theme.txt");
     private string LanguagePath { get; } = Path.Combine(profile.DataRoot, "desktop-language.txt");
+    private string AiReviewPath { get; } = Path.Combine(profile.DataRoot, "desktop-ai-review.dat");
     private static readonly JsonSerializerOptions LayoutJson = new() { RespectRequiredConstructorParameters = true };
     private const int OperationLogCapacity = 500;
     private readonly List<VcsOperationEntry> _pendingOperations = [];
@@ -130,6 +131,33 @@ internal sealed class DesktopSession(HostProfile profile)
     internal string ReadLanguage() => ReadPreference(LanguagePath) == UiText.English ? UiText.English : UiText.Chinese;
 
     internal void RememberLanguage(string language) => WritePreference(LanguagePath, language);
+
+    internal AiReviewSettings ReadAiReviewSettings()
+    {
+        try
+        {
+            var encrypted = Convert.FromBase64String(File.ReadAllText(AiReviewPath));
+            var plaintext = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            try { return JsonSerializer.Deserialize<AiReviewSettings>(plaintext) ?? new(); }
+            finally { CryptographicOperations.ZeroMemory(plaintext); }
+        }
+        catch (FileNotFoundException) { return new(); }
+        catch (Exception error) when (error is FormatException or CryptographicException or JsonException)
+        {
+            throw new InvalidDataException(UiText.Get("无法读取 AI 审查配置，请重新保存。"), error);
+        }
+    }
+
+    internal void RememberAiReviewSettings(AiReviewSettings settings)
+    {
+        var plaintext = JsonSerializer.SerializeToUtf8Bytes(settings);
+        try
+        {
+            var encrypted = ProtectedData.Protect(plaintext, null, DataProtectionScope.CurrentUser);
+            WritePreference(AiReviewPath, Convert.ToBase64String(encrypted));
+        }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
+    }
 
     internal string? ReadDiffLayout() => ReadPreference(DiffLayoutPath);
 
