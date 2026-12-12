@@ -8,6 +8,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/DevWorkbench.Acceptance/DevWorkbench.Acceptance.csproj" />
     <Project Path="tests/DevWorkbench.DesktopSmoke/DevWorkbench.DesktopSmoke.csproj" />
+    <Project Path="tests/DevWorkbench.DesktopSecurityTests/DevWorkbench.DesktopSecurityTests.csproj" />
     <Project Path="tests/DevWorkbench.TestHost/DevWorkbench.TestHost.csproj" />
   </Folder>
 </Solution>

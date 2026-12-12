@@ -1,11 +1,14 @@
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
+
+[assembly: InternalsVisibleTo("DevWorkbench.DesktopSecurityTests")]
 
 namespace DevWorkbench.Desktop;
 
@@ -134,29 +137,43 @@ internal sealed class DesktopSession(HostProfile profile)
 
     internal AiReviewSettings ReadAiReviewSettings()
     {
+        byte[]? plaintext = null;
         try
         {
             var encrypted = Convert.FromBase64String(File.ReadAllText(AiReviewPath));
-            var plaintext = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
-            try { return JsonSerializer.Deserialize<AiReviewSettings>(plaintext) ?? new(); }
-            finally { CryptographicOperations.ZeroMemory(plaintext); }
+            plaintext = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            return JsonSerializer.Deserialize<AiReviewSettings>(plaintext) ?? new();
         }
         catch (FileNotFoundException) { return new(); }
         catch (Exception error) when (error is FormatException or CryptographicException or JsonException)
         {
-            throw new InvalidDataException(UiText.Get("无法读取 AI 审查配置，请重新保存。"), error);
+            // Damaged or foreign-user ciphertext is unusable. Fall back to an empty configuration
+            // without retrying through a plaintext path or surfacing decrypted data in the error.
+            return new();
+        }
+        finally
+        {
+            if (plaintext is not null)
+                CryptographicOperations.ZeroMemory(plaintext);
         }
     }
 
     internal void RememberAiReviewSettings(AiReviewSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(settings);
         var plaintext = JsonSerializer.SerializeToUtf8Bytes(settings);
+        byte[]? encrypted = null;
         try
         {
-            var encrypted = ProtectedData.Protect(plaintext, null, DataProtectionScope.CurrentUser);
+            encrypted = ProtectedData.Protect(plaintext, null, DataProtectionScope.CurrentUser);
             WritePreference(AiReviewPath, Convert.ToBase64String(encrypted));
         }
-        finally { CryptographicOperations.ZeroMemory(plaintext); }
+        finally
+        {
+            if (encrypted is not null)
+                CryptographicOperations.ZeroMemory(encrypted);
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
     }
 
     internal string? ReadDiffLayout() => ReadPreference(DiffLayoutPath);
