@@ -353,6 +353,8 @@ public partial class VcsView
                         AttachBranchMenu(leaf, repository, reference);
                         UpdateBranchRow(leaf, reference, state);
                     }
+                    else if (reference.Group == "贮藏")
+                        AttachStashMenu(leaf, repository, reference);
                     parent.Add(leaf);
                     _referenceLeaves.Add(reference.Name, leaf);
                 }

@@ -8,7 +8,7 @@ internal enum GitAction
 {
     SwitchBranch, NewBranch, TrackBranch, RenameBranch, DeleteBranch,
     Fetch, Pull, Push, AddRemote, RenameRemote, RemoveRemote,
-    SaveStash, ApplyStash, PopStash, DropStash,
+    SaveStash, ApplyStash, PopStash, DropStash, RenameStash,
     CheckoutCommit, NewTag, DeleteTag, RecoverBranch, Merge, Rebase, CherryPick, Revert, Continue, Abort,
     AddSubmodule, UpdateSubmodule, UpdateAllSubmodules, SyncSubmodule, LfsPull, LfsTrack, LfsUntrack, VerifySignature,
     GitFlowInit, GitFlowFeatureStart, GitFlowFeatureFinish, GitFlowReleaseStart, GitFlowReleaseFinish,
@@ -247,6 +247,57 @@ internal static partial class VcsReader
             throw new InvalidDataException(UiText.Get("当前分支或操作状态已变化，请重新发起操作。"));
     }
 
+    private static async Task<string> RenameGitStashAsync(VcsRepository repository, GitChoice choice,
+        string message, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            throw new InvalidDataException(UiText.Get("请输入新的贮藏说明。"));
+
+        var before = await ReadGitStashesAsync(repository, token);
+        var index = Array.FindIndex(before, item => item.Value == choice.Value && item.ObjectId == choice.ObjectId);
+        if (index < 0)
+            throw new InvalidDataException(UiText.Get("所选贮藏已变化，请刷新后重试。"));
+
+        await CheckedAsync(repository, token, "stash", "store", "--message", message, "--", choice.ObjectId!);
+        var stored = await ReadGitStashesAsync(repository, token);
+        var insertedAtFront = stored.Length == before.Length + 1
+            && stored[0].ObjectId == choice.ObjectId
+            && before.Select((stash, position) => StashMatches(stored[position + 1], stash)).All(matches => matches);
+        if (!insertedAtFront)
+            throw new IOException(UiText.Get("新贮藏已创建，但贮藏列表同时发生变化；原贮藏已保留，请刷新后检查重复项。"));
+
+        try
+        {
+            await CheckedAsync(repository, token, "stash", "drop", "--", stored[index + 1].Value);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or OperationCanceledException)
+        {
+            var reason = error is OperationCanceledException ? UiText.Get("操作超时。") : error.Message;
+            throw new IOException(UiText.Get("新贮藏已创建，但旧条目未能移除；原内容仍保留，请刷新后检查重复项。") + reason, error);
+        }
+
+        var after = await ReadGitStashesAsync(repository, token);
+        var expectedAfter = stored.Where((_, position) => position != index + 1).ToArray();
+        if (after.Length != expectedAfter.Length
+            || !after.Zip(expectedAfter).All(pair => StashMatches(pair.First, pair.Second)))
+            throw new IOException(UiText.Get("贮藏已重命名，但列表随后发生变化；请刷新检查贮藏列表。"));
+
+        return UiText.Format("已重命名贮藏 · {0}", message);
+
+        static bool StashMatches(GitChoice left, GitChoice right) =>
+            left.ObjectId == right.ObjectId && StashSubject(left) == StashSubject(right);
+    }
+
+    private static async Task<GitChoice[]> ReadGitStashesAsync(VcsRepository repository, CancellationToken token) =>
+        ParseReflog(await CheckedAsync(repository, token, "stash", "list", "--format=%gd%x00%H%x00%gs"));
+
+    private static string StashSubject(GitChoice stash)
+    {
+        var first = stash.Label.IndexOf(" · ", StringComparison.Ordinal);
+        var second = first < 0 ? -1 : stash.Label.IndexOf(" · ", first + 3, StringComparison.Ordinal);
+        return second < 0 ? stash.Label : stash.Label[(second + 3)..];
+    }
+
     internal static async Task<string> GitActionAsync(VcsRepository repository, GitAction action, GitRepositoryState expected,
         GitChoice? choice, string input, string? commit, bool option, CancellationToken token)
     {
@@ -264,6 +315,16 @@ internal static partial class VcsReader
                 || action == GitAction.RecoverBranch && current.Reflog.Any(item => item.Value == selected && item.ObjectId == id);
             if (!live)
                 throw new InvalidDataException(UiText.Get("所选分支、标签或贮藏已变化，请重新选择。"));
+        }
+        if (action == GitAction.RenameStash)
+            return await RenameGitStashAsync(repository, choice!, input, token);
+        if (action == GitAction.PopStash)
+        {
+            await CheckedAsync(repository, token, ["stash", "apply", .. option ? new[] { "--index" } : [], "--", choice!.ObjectId!]);
+            var stashes = await ReadGitStashesAsync(repository, token);
+            if (!stashes.Any(item => item.Value == selected && item.ObjectId == choice.ObjectId))
+                throw new IOException(UiText.Get("贮藏已应用，但列表发生变化，未删除条目。"));
+            return await CheckedAsync(repository, token, "stash", "drop", "--", selected);
         }
         if (action is GitAction.RenameRemote or GitAction.RemoveRemote
             && !current.Remotes.Contains(selected, StringComparer.Ordinal))
@@ -312,7 +373,6 @@ internal static partial class VcsReader
             GitAction.SaveStash => ["stash", "push", .. option ? new[] { "--include-untracked" } : [],
                 .. input.Length > 0 ? new[] { "--message", input } : []],
             GitAction.ApplyStash => ["stash", "apply", .. option ? new[] { "--index" } : [], "--", choice!.ObjectId!],
-            GitAction.PopStash => ["stash", "pop", .. option ? new[] { "--index" } : [], "--", selected],
             GitAction.DropStash => ["stash", "drop", "--", selected],
             GitAction.CheckoutCommit => ["switch", "--detach", "--no-overwrite-ignore", "--", startPoint],
             GitAction.DeleteTag => ["tag", "-d", "--", selected["refs/tags/".Length..]],

@@ -57,12 +57,21 @@ public partial class VcsView
             GitRemoteBranch? remoteBranch = null;
             if (target is not null)
             {
-                var selected = state.References.FirstOrDefault(reference => reference.Name == target.Name && reference.Target == target.Target);
+                var selected = target.Group == "贮藏"
+                    ? state.Stashes.FirstOrDefault(stash => stash.Value == target.Name && stash.ObjectId == target.Target) is { } stash
+                        ? new VcsReference(stash.Value, stash.Label, "贮藏", stash.ObjectId)
+                        : null
+                    : state.References.FirstOrDefault(reference => reference.Name == target.Name && reference.Target == target.Target);
                 if (selected is null)
-                    throw new InvalidDataException(UiText.Get("所选分支已变化，请刷新后重试。"));
+                    throw new InvalidDataException(UiText.Get("所选分支或贮藏已变化，请刷新后重试。"));
                 target = selected;
                 var isRemote = selected.Group == "远端分支";
-                if (!isRemote)
+                if (selected.Group == "贮藏")
+                {
+                    if (action is not (GitAction.ApplyStash or GitAction.PopStash or GitAction.DropStash or GitAction.RenameStash))
+                        throw new InvalidDataException(UiText.Get("当前操作不支持贮藏目标。"));
+                }
+                else if (!isRemote)
                     localBranch = state.LocalBranches.FirstOrDefault(branch => branch.Name == selected.Label)
                         ?? throw new InvalidDataException(UiText.Get("所选本地分支已不存在。"));
                 if (action == GitAction.Pull && !isRemote && !selected.Current)
@@ -212,7 +221,8 @@ public partial class VcsView
             await RunWriteAsync(repository, title, async token =>
             {
                 var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, option, token);
-                return action == GitAction.VerifySignature && result.Length > 0 ? result : UiText.Format("{0}已完成。", title);
+                return action is GitAction.VerifySignature or GitAction.RenameStash && result.Length > 0
+                    ? result : UiText.Format("{0}已完成。", title);
             }, checkedOutBranch: checkedOutBranch);
         }
         catch (OperationCanceledException)
@@ -320,9 +330,17 @@ public partial class VcsView
             case GitAction.ApplyStash:
             case GitAction.PopStash:
             case GitAction.DropStash:
-                choices = state.Stashes;
+            case GitAction.RenameStash:
+                choices = target is { Group: "贮藏" }
+                    ? [new GitChoice(target.Name, target.Label, target.Target)]
+                    : state.Stashes;
                 if (action is GitAction.ApplyStash or GitAction.PopStash)
                     option = UiText.Get("恢复原暂存区状态");
+                if (action == GitAction.RenameStash)
+                {
+                    input = UiText.Get("新贮藏说明");
+                    required = true;
+                }
                 break;
             case GitAction.DeleteTag:
                 choices = References("refs/tags/");

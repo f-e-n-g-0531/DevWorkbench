@@ -99,6 +99,17 @@ try
     TestClientPolicy();
     await TestRequestAndResponsePolicy(settings, apiKey);
     await TestCancellation(settings);
+    var stashRoot = Path.Combine(root, "stash-actions");
+    try
+    {
+        await StashActions.TestAsync(stashRoot);
+    }
+    finally
+    {
+        if (Directory.Exists(stashRoot))
+            foreach (var file in Directory.EnumerateFiles(stashRoot, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+    }
     return 0;
 }
 catch (Exception error)

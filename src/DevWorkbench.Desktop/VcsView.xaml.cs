@@ -25,6 +25,7 @@ public partial class VcsView : UserControl
     private VcsChange? _previewFile;
     private string? _rememberedCommit;
     private string? _referenceName;
+    private string? _historyStashId;
     private string? _selectedBranchName;
     private int _historyCount = HistoryPageSize;
     private GridLength _historyHeight = new(1, GridUnitType.Star);
@@ -447,7 +448,7 @@ public partial class VcsView : UserControl
         if (reference.IsBranch)
             LocateBranch(reference.Name, reference.Target);
         else
-            ShowReferenceHistory(reference.Name);
+            ShowReferenceHistory(reference.Name, reference.Group == "贮藏" ? reference.Target : null);
     }
 
     private void LocateBranch(string name, string? target = null, bool revealReference = false)
@@ -474,9 +475,10 @@ public partial class VcsView : UserControl
         LoadRepository(branchToLocate: name, revealReference: revealReference);
     }
 
-    private void ShowReferenceHistory(string referenceName)
+    private void ShowReferenceHistory(string referenceName, string? stashId = null)
     {
         _referenceName = referenceName;
+        _historyStashId = stashId;
         _selectedBranchName = null;
         _historyCount = HistoryPageSize;
         _rememberedCommit = null;
@@ -503,6 +505,7 @@ public partial class VcsView : UserControl
         var selectedIds = previousSelection.Select(row => row.Commit.Id).ToHashSet();
         var previousRows = refresh ? CommitList.ItemsSource as HistoryRow[] : null;
         var scope = _referenceName;
+        var stashId = scope is null ? null : _historyStashId;
         if (!refresh)
         {
             ClearVersionComparison();
@@ -517,7 +520,7 @@ public partial class VcsView : UserControl
         var filtered = branchHistory?.Filtered.ToHashSet(StringComparer.Ordinal);
         await RunAsync(async token =>
         {
-            var historyRead = VcsReader.HistoryAsync(repository, token, scope, count, search, author, hidden, filtered);
+            var historyRead = VcsReader.HistoryAsync(repository, token, scope, count, search, author, hidden, filtered, stashId);
             var submodulesRead = repository.Kind == RepositoryKind.Git
                 ? ReadSidebarSubmodulesAsync(repository, token) : Task.FromResult(Array.Empty<SidebarSubmodule>());
             await Task.WhenAll(historyRead, submodulesRead).ConfigureAwait(false);
@@ -530,7 +533,7 @@ public partial class VcsView : UserControl
                 && !history.Commits.Any(commit => commit.Id == target))
             {
                 loadedCount = HistoryLimit;
-                history = await VcsReader.HistoryAsync(repository, token, scope, loadedCount, search, author, hidden, filtered)
+                history = await VcsReader.HistoryAsync(repository, token, scope, loadedCount, search, author, hidden, filtered, stashId)
                     .ConfigureAwait(false);
                 branch = history.References.FirstOrDefault(item => item.Name == branchToLocate);
             }
@@ -547,6 +550,7 @@ public partial class VcsView : UserControl
             var (history, rows, submodules, loadedCount, branchTip) = result;
             _historyCount = loadedCount;
             _referenceName = history.Scope?.Name;
+            _historyStashId = history.Scope is { Group: "贮藏" } stash ? stash.Target : null;
             var activeFilters = history.Scope is { Target: null } && filtered is { Count: > 0 }
                 ? history.References.Count(item => item.IsBranch && filtered.Contains(item.Name) && hidden?.Contains(item.Name) != true) : 0;
             var context = history.IsRevisionLookup ? UiText.Get("版本查询") : activeFilters > 0

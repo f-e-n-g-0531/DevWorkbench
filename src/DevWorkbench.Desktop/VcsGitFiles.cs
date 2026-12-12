@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
@@ -107,6 +108,21 @@ internal static partial class VcsReader
                 throw new IOException(result.Error.Trim());
             await output.WriteAsync(new VcsPatch(result.Output).GetBytes(), token);
         }
+    }
+
+    internal static async Task ExportGitStashPatchAsync(VcsRepository repository, GitChoice stash, Stream output,
+        CancellationToken token)
+    {
+        await RequireGitRootAsync(repository, token);
+        var current = await GitRepositoryAsync(repository, token);
+        if (!current.Stashes.Any(item => item.Value == stash.Value && item.ObjectId == stash.ObjectId))
+            throw new InvalidDataException(UiText.Get("所选贮藏已变化，请刷新后重试。"));
+        var result = await RunAsync(repository, token,
+            ["stash", "show", "--include-untracked", "--patch", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", stash.ObjectId!],
+            null, binary: true);
+        if (result.ExitCode != 0)
+            throw new IOException(result.Error.Trim());
+        await output.WriteAsync(Encoding.Latin1.GetBytes(result.Output), token);
     }
 
     private static string[] GitFilePaths(IEnumerable<VcsChange> files) => files

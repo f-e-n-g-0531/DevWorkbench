@@ -218,7 +218,7 @@ internal static partial class VcsReader
 
     internal static async Task<VcsHistory> HistoryAsync(VcsRepository repository, CancellationToken token,
         string? referenceName = null, int limit = 100, string search = "", bool author = false,
-        IReadOnlySet<string>? hiddenBranches = null, IReadOnlySet<string>? filteredBranches = null)
+        IReadOnlySet<string>? hiddenBranches = null, IReadOnlySet<string>? filteredBranches = null, string? stashId = null)
     {
         var count = (limit + 1).ToString(CultureInfo.InvariantCulture);
         if (repository.Kind == RepositoryKind.Svn)
@@ -250,7 +250,9 @@ internal static partial class VcsReader
         var stashes = (await stash).TrimEnd('\0').Split('\0').Chunk(6)
             .Where(fields => fields.Length == 6).ToArray();
         var references = branches.Concat(stashes.Select(fields => new VcsReference(fields[0], fields[0], "贮藏", fields[1]))).ToArray();
-        var scope = references.FirstOrDefault(item => item.Name == referenceName) ?? references[0];
+        var scope = references.FirstOrDefault(item => item.Name == referenceName && (stashId is null || item.Target == stashId))
+            ?? (stashId is null ? null : references.FirstOrDefault(item => item.Group == "贮藏" && item.Target == stashId))
+            ?? references[0];
         bool Hidden(VcsReference item) => item.IsBranch && hiddenBranches?.Contains(item.Name) == true;
         var labels = branches.Where(item => item.Target is not null && (!Hidden(item) || item == scope))
             .ToLookup(item => item.Target, item => item.Display);
