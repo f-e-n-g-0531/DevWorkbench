@@ -79,7 +79,7 @@ public partial class MainWindow
         save.Click += (_, _) =>
         {
             var candidate = new AiReviewSettings(endpoint.Text.Trim(), model.Text.Trim(),
-                clearRequested || key.Password.Length == 0 ? savedApiKey : key.Password);
+                ResolveAiReviewApiKey(savedApiKey, key.Password, clearRequested));
             if (candidate != new AiReviewSettings() && !candidate.IsConfigured)
             {
                 notice.Text = candidate.Address is null
@@ -160,5 +160,12 @@ public partial class MainWindow
         ShowNotice();
         Navigation.SelectedItem = AiReviewTab;
         _ = AiReview.RunAsync(label, settings, collect);
+    }
+
+    internal static string ResolveAiReviewApiKey(string savedApiKey, string enteredApiKey, bool clearRequested)
+    {
+        if (clearRequested)
+            return "";
+        return enteredApiKey.Length > 0 ? enteredApiKey : savedApiKey;
     }
 }

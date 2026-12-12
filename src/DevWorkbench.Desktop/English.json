@@ -839,5 +839,15 @@
   "API 密钥只能包含可见 ASCII 字符，不能包含空格或换行。": "The API key can contain only visible ASCII characters, with no spaces or line breaks.",
   "无法保存 AI 审查配置。请检查用户配置目录的写入权限和磁盘空间后重试。": "Could not save the AI review settings. Check write permission and free space for the user configuration folder, then retry.",
   "AI 代码审查": "AI Code Review",
-  "请先配置 AI 接口地址和模型。": "Configure the AI endpoint and model first."
+  "请先配置 AI 接口地址和模型。": "Configure the AI endpoint and model first.",
+  "以下文件没有可审查的文本差异：{0}": "The following files have no text diff to review: {0}",
+  "没有可审查的文本差异。": "There is no text diff to review.",
+  "所选差异超过 96 KiB，请缩小审查范围。": "The selected diff exceeds 96 KiB. Narrow the review scope.",
+  "AI 请求超过 128 KiB 上限，请缩短模型名称或缩小审查范围。": "The AI request exceeds the 128 KiB limit. Shorten the model name or narrow the review scope.",
+  "AI 接口请求失败（HTTP {0}）。": "The AI endpoint request failed (HTTP {0}).",
+  "AI 接口请求超时，请缩小审查范围后重试。": "The AI endpoint request timed out. Narrow the review scope and retry.",
+  "无法连接 AI 接口或读取响应。": "Could not connect to the AI endpoint or read its response.",
+  "AI 响应因长度限制被截断，请缩小审查范围后重试。": "The AI response was truncated by a length limit. Narrow the review scope and retry.",
+  "AI 响应超过 1 MiB 上限，请缩小审查范围或更换模型后重试。": "The AI response exceeds the 1 MiB limit. Narrow the review scope or choose another model, then retry.",
+  "AI 未返回有效的审查报告。": "The AI did not return a valid review report."
 }
