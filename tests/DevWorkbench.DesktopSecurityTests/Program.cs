@@ -14,8 +14,12 @@ try
     var settings = new AiReviewSettings(
         "https://api.example.invalid/v1/chat/completions", "test-model", apiKey);
 
-    session.RememberAiReviewSettings(settings);
     var path = Path.Combine(profile.DataRoot, "desktop-ai-review.dat");
+    Require(session.ReadAiReviewSettings() == new AiReviewSettings(),
+        "A missing settings file did not return an empty configuration.");
+    Require(!File.Exists(path), "Reading missing AI settings created a file.");
+
+    session.RememberAiReviewSettings(settings);
     Require(File.Exists(path), "AI settings were not persisted.");
 
     var encoded = File.ReadAllText(path);
@@ -57,27 +61,34 @@ try
     }
     Console.WriteLine("PASS: persistence failures do not expose the API key");
 
-    File.WriteAllText(path, "not-base64");
-    Require(session.ReadAiReviewSettings() == new AiReviewSettings(),
-        "Malformed base64 did not fall back to an empty configuration.");
+    var malformedBase64 = Encoding.UTF8.GetBytes("not-base64");
+    RequireDamaged(session, path, malformedBase64, apiKey, "Malformed base64");
 
-    File.WriteAllText(path, Convert.ToBase64String(RandomNumberGenerator.GetBytes(128)));
-    Require(session.ReadAiReviewSettings() == new AiReviewSettings(),
-        "Damaged DPAPI ciphertext did not fall back to an empty configuration.");
-
-    var invalidJson = Encoding.UTF8.GetBytes("{\"Endpoint\":");
+    var invalidCiphertext = Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(128)));
     try
     {
-        File.WriteAllText(path, Convert.ToBase64String(
-            ProtectedData.Protect(invalidJson, null, DataProtectionScope.CurrentUser)));
+        RequireDamaged(session, path, invalidCiphertext, apiKey, "Invalid ciphertext");
     }
     finally
     {
+        CryptographicOperations.ZeroMemory(invalidCiphertext);
+    }
+
+    var invalidJson = Encoding.UTF8.GetBytes(
+        $"{{\"Endpoint\":\"https://api.example.invalid/v1/chat/completions\",\"Model\":\"test-model\",\"ApiKey\":\"{apiKey}\"");
+    byte[]? protectedInvalidJson = null;
+    try
+    {
+        protectedInvalidJson = ProtectedData.Protect(invalidJson, null, DataProtectionScope.CurrentUser);
+        RequireDamaged(session, path, protectedInvalidJson, apiKey, "Invalid JSON");
+    }
+    finally
+    {
+        if (protectedInvalidJson is not null)
+            CryptographicOperations.ZeroMemory(protectedInvalidJson);
         CryptographicOperations.ZeroMemory(invalidJson);
     }
-    Require(session.ReadAiReviewSettings() == new AiReviewSettings(),
-        "Invalid decrypted settings did not fall back to an empty configuration.");
-    Console.WriteLine("PASS: damaged ciphertext safely falls back without returning sensitive data");
+    Console.WriteLine("PASS: damaged settings fail explicitly without exposing or overwriting the saved bytes");
     return 0;
 }
 catch (Exception error)
@@ -91,6 +102,26 @@ finally
         Directory.Delete(root, recursive: true);
 }
 
+static void RequireDamaged(DesktopSession session, string path, byte[] contents, string apiKey, string description)
+{
+    File.WriteAllBytes(path, contents);
+    var original = File.ReadAllBytes(path);
+    try
+    {
+        session.ReadAiReviewSettings();
+        throw new InvalidOperationException($"{description} did not throw InvalidDataException.");
+    }
+    catch (InvalidDataException error)
+    {
+        Require(error.Message.Contains("配置损坏或无法解密", StringComparison.Ordinal)
+            && error.Message.Contains("重新配置", StringComparison.Ordinal),
+            $"{description} did not report an actionable damaged-configuration error.");
+        Require(!error.ToString().Contains(apiKey, StringComparison.Ordinal),
+            $"{description} exposed the API key in an exception.");
+    }
+    Require(original.AsSpan().SequenceEqual(File.ReadAllBytes(path)),
+        $"{description} changed the saved configuration bytes.");
+}
 static bool Contains(byte[] haystack, byte[] needle) =>
     haystack.AsSpan().IndexOf(needle) >= 0;
 

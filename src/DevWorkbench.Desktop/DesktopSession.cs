@@ -137,26 +137,53 @@ internal sealed class DesktopSession(HostProfile profile)
 
     internal AiReviewSettings ReadAiReviewSettings()
     {
+        byte[]? encrypted = null;
         byte[]? plaintext = null;
         try
         {
-            var encrypted = Convert.FromBase64String(File.ReadAllText(AiReviewPath));
-            plaintext = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
-            return JsonSerializer.Deserialize<AiReviewSettings>(plaintext) ?? new();
+            try
+            {
+                encrypted = Convert.FromBase64String(File.ReadAllText(AiReviewPath));
+            }
+            catch (FormatException error)
+            {
+                throw DamagedAiReviewConfiguration(error);
+            }
+
+            try
+            {
+                plaintext = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            }
+            catch (CryptographicException error)
+            {
+                throw DamagedAiReviewConfiguration(error);
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<AiReviewSettings>(plaintext)
+                    ?? throw DamagedAiReviewConfiguration(null);
+            }
+            catch (JsonException error)
+            {
+                throw DamagedAiReviewConfiguration(error);
+            }
         }
-        catch (FileNotFoundException) { return new(); }
-        catch (Exception error) when (error is FormatException or CryptographicException or JsonException)
+        catch (FileNotFoundException)
         {
-            // Damaged or foreign-user ciphertext is unusable. Fall back to an empty configuration
-            // without retrying through a plaintext path or surfacing decrypted data in the error.
             return new();
         }
         finally
         {
+            if (encrypted is not null)
+                CryptographicOperations.ZeroMemory(encrypted);
             if (plaintext is not null)
                 CryptographicOperations.ZeroMemory(plaintext);
         }
     }
+
+    private static InvalidDataException DamagedAiReviewConfiguration(Exception? error) =>
+        new(UiText.Get("AI 审查配置损坏或无法解密，请重新配置。"), error);
 
     internal void RememberAiReviewSettings(AiReviewSettings settings)
     {
