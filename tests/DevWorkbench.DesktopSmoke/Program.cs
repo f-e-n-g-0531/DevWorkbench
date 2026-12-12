@@ -327,10 +327,11 @@ static async Task CheckNavigation(AutomationElement window, CancellationToken to
     var navigation = await Control(window, "Navigation", token);
     var tabs = navigation.FindAll(TreeScope.Children,
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-    Require(tabs.Count == 2 && tabs[0].Current.Name == "版本变更" && tabs[1].Current.Name == "代码报告",
-        "Top navigation must show Version Changes and Code Report.");
+    Require(tabs.Count == 3 && tabs[0].Current.Name == "版本变更" && tabs[1].Current.Name == "代码报告"
+        && tabs[2].Current.Name == "AI 代码审查",
+        "Top navigation must show Version Changes, Code Report, and AI Code Review.");
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
-    Console.WriteLine("PASS: top navigation opened directly to Version Changes");
+    Console.WriteLine("PASS: top navigation opened directly to Version Changes and lists AI Code Review");
 }
 
 static async Task CreateVcsFixture(string workspace, string root, string svnPath, CancellationToken token)

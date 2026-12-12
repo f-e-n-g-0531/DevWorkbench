@@ -124,7 +124,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           & ./tests/DevWorkbench.DesktopSmoke/bin/Release/net10.0-windows/DevWorkbench.DesktopSmoke.exe `
-            $env:PUBLISH_DIRECTORY artifacts/desktop-smoke
+            --isolated $env:PUBLISH_DIRECTORY artifacts/desktop-smoke
       - name: Archive tested release
         if: github.ref_type == 'tag'
         shell: pwsh
