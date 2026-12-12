@@ -4,20 +4,35 @@
              xmlns:local='clr-namespace:DevWorkbench.Desktop'>
     <DockPanel Margin='16,14'>
         <DockPanel DockPanel.Dock='Top' Margin='0,0,0,10'>
-            <Button x:Name='CancelReview' DockPanel.Dock='Right' Content='{local:Text 取消}'
-                    IsEnabled='False' Click='Cancel' Margin='8,0,0,0' />
-            <TextBlock x:Name='ReviewScope' FontSize='16' FontWeight='SemiBold' TextTrimming='CharacterEllipsis' />
+            <StackPanel DockPanel.Dock='Right' Orientation='Horizontal'>
+                <Button x:Name='CancelReview' Content='{local:Text 取消}' IsEnabled='False' Click='Cancel'
+                        AutomationProperties.AutomationId='AiReviewCancel' AutomationProperties.Name='{local:Text 取消审查}' />
+                <Button x:Name='RetryReview' Content='{local:Text 重试}' Margin='8,0,0,0' IsEnabled='False' Click='Retry'
+                        AutomationProperties.AutomationId='AiReviewRetry' AutomationProperties.Name='{local:Text 重试审查}' />
+            </StackPanel>
+            <TextBlock x:Name='ReviewScope' FontSize='16' FontWeight='SemiBold' TextTrimming='CharacterEllipsis'
+                       AutomationProperties.AutomationId='AiReviewScope' />
         </DockPanel>
         <TextBlock x:Name='ReviewStatus' DockPanel.Dock='Top' Text='{local:Text 暂无审查任务。}'
                    Foreground='{DynamicResource WorkbenchMuted}' TextWrapping='Wrap'
+                   AutomationProperties.AutomationId='AiReviewStatus'
                    AutomationProperties.LiveSetting='Polite' Margin='0,0,0,10' />
-        <ProgressBar x:Name='ReviewProgress' DockPanel.Dock='Top' Height='3' IsIndeterminate='True' Visibility='Collapsed' />
+        <ProgressBar x:Name='ReviewProgress' DockPanel.Dock='Top' Height='4' Minimum='0' Maximum='100'
+                     Visibility='Collapsed' AutomationProperties.AutomationId='AiReviewProgress'
+                     AutomationProperties.Name='{local:Text AI 审查进度}' />
+        <TextBlock x:Name='RangeNote' DockPanel.Dock='Top' Text='{local:Text 文档/二进制或解码失败的文件不纳入本次审查范围。}'
+                   Foreground='{DynamicResource WorkbenchMuted}' FontSize='12' TextWrapping='Wrap' Margin='0,8,0,0'
+                   AutomationProperties.AutomationId='AiReviewRangeNote' />
         <ScrollViewer x:Name='ReviewResult' Visibility='Collapsed' VerticalScrollBarVisibility='Auto' Margin='0,10,0,0'>
             <StackPanel>
                 <TextBlock Text='{local:Text 改动内容}' FontSize='15' FontWeight='SemiBold' Margin='0,0,0,6' />
-                <TextBox x:Name='ReviewChanges' TextWrapping='Wrap' IsReadOnly='True' AutomationProperties.Name='{local:Text 改动内容}' />
+                <TextBox x:Name='ReviewChanges' TextWrapping='Wrap' IsReadOnly='True' AcceptsReturn='True'
+                         VerticalScrollBarVisibility='Auto' MinHeight='90' MaxHeight='320'
+                         AutomationProperties.AutomationId='AiReviewChanges' AutomationProperties.Name='{local:Text 改动内容}' />
                 <TextBlock Text='{local:Text 问题}' FontSize='15' FontWeight='SemiBold' Margin='0,16,0,6' />
-                <TextBox x:Name='ReviewFindings' TextWrapping='Wrap' IsReadOnly='True' AutomationProperties.Name='{local:Text 问题}' />
+                <TextBox x:Name='ReviewFindings' TextWrapping='Wrap' IsReadOnly='True' AcceptsReturn='True'
+                         VerticalScrollBarVisibility='Auto' MinHeight='90' MaxHeight='440'
+                         AutomationProperties.AutomationId='AiReviewFindings' AutomationProperties.Name='{local:Text 问题}' />
             </StackPanel>
         </ScrollViewer>
     </DockPanel>

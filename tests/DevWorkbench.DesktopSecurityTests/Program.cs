@@ -346,7 +346,7 @@ static async Task TestCancellation(AiReviewSettings settings)
         return ChatResponse(ReportJson("unused"));
     });
     using var timeoutClient = new HttpClient(timeoutHandler) { Timeout = TimeSpan.FromMilliseconds(100) };
-    var timeoutError = await ExpectInvalidDataAsync(
+    var timeoutError = await ExpectExceptionAsync<AiReviewTimeoutException>(
         () => AiCodeReview.ReviewAsync(settings, "diff", "English", default, timeoutClient),
         "a client timeout");
     Require(timeoutError.Message.Contains("超时", StringComparison.Ordinal),
@@ -354,17 +354,21 @@ static async Task TestCancellation(AiReviewSettings settings)
     Console.WriteLine("PASS: cancellation propagates and request timeouts produce a distinct safe error");
 }
 
-static async Task<InvalidDataException> ExpectInvalidDataAsync(Func<Task> action, string description)
+static Task<InvalidDataException> ExpectInvalidDataAsync(Func<Task> action, string description) =>
+    ExpectExceptionAsync<InvalidDataException>(action, description);
+
+static async Task<TException> ExpectExceptionAsync<TException>(Func<Task> action, string description)
+    where TException : Exception
 {
     try
     {
         await action();
     }
-    catch (InvalidDataException error)
+    catch (TException error)
     {
         return error;
     }
-    throw new InvalidOperationException($"Expected InvalidDataException for {description}.");
+    throw new InvalidOperationException($"Expected {typeof(TException).Name} for {description}.");
 }
 
 static async Task ExpectCancellationAsync(Task task)

@@ -134,7 +134,7 @@ public partial class MainWindow
         }
     }
 
-    internal void StartAiReview(VcsRepository repository, string scope, Func<CancellationToken, Task<string>> collect)
+    internal void StartAiReview(string scope, Func<CancellationToken, Task<string>> collect)
     {
         if (AiReview.IsRunning)
         {
@@ -148,20 +148,19 @@ public partial class MainWindow
             ShowNotice(error.Message);
             return;
         }
-        if (settings.Address is not { } address || !settings.IsConfigured)
+        if (settings.Address is null || !settings.IsConfigured)
         {
             ShowNotice(UiText.Get("请先配置 AI 接口地址和模型。"));
             return;
         }
-        var label = $"{repository.Label} · {scope}";
-        if (MessageBox.Show(this, UiText.Format("将把 {0} 的差异发送到 {1}。是否继续？", label, address),
-                UiText.Get("AI 代码审查"), MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK)
-            return;
         ShowNotice();
         Navigation.SelectedItem = AiReviewTab;
-        _ = AiReview.RunAsync(label, settings, collect);
+        AiReview.ShowPreparing(scope);
+        _ = AiReview.RunAsync(scope, settings, collect);
     }
 
+    internal void StartAiReview(string repository, string kind, string scope, Func<CancellationToken, Task<string>> collect)
+        => StartAiReview($"{repository} · {kind} · {scope}", collect);
     internal static string ResolveAiReviewApiKey(string savedApiKey, string enteredApiKey, bool clearRequested)
     {
         if (clearRequested)

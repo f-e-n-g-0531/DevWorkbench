@@ -22,6 +22,8 @@ internal sealed record AiReviewSettings(string Endpoint = "", string Model = "",
 
 internal sealed record AiReviewReport(string Changes, string[] Findings);
 
+internal sealed class AiReviewTimeoutException(string message) : Exception(message);
+
 internal static class AiCodeReview
 {
     internal const int MaximumPatchBytes = 96 * 1024;
@@ -144,7 +146,7 @@ internal static class AiCodeReview
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new InvalidDataException(UiText.Get("AI 接口请求超时，请缩小审查范围后重试。"));
+            throw new AiReviewTimeoutException(UiText.Get("AI 接口请求超时，请缩小审查范围后重试。"));
         }
         catch (HttpRequestException)
         {

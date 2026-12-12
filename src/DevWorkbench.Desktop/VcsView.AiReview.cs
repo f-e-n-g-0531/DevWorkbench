@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using DevWorkbench.Core;
 
@@ -26,15 +27,16 @@ public partial class VcsView
         var parent = (ComparisonParent.SelectedItem as ParentChoice)?.Id;
         var comparison = ActiveComparison;
         var encoding = CurrentDiffEncoding;
-        var scope = UiText.Format("{0} 个所选文件", files.Length);
-        (Window.GetWindow(this) as MainWindow)?.StartAiReview(repository, scope,
+        var scope = UiText.Format("{0} 个所选文件 · {1}", files.Length, AiReviewWorkflow.BuildFileRangeHint(files.Select(file => file.Label)));
+        (Window.GetWindow(this) as MainWindow)?.StartAiReview(repository.Name, repository.KindLabel, scope,
             token => AiCodeReview.CollectAsync(repository, files, encoding, token, commit, parent, comparison));
     }
 
     private void ReviewCommits(VcsRepository repository, VcsCommit[] commits, string? parent)
     {
         var encoding = CurrentDiffEncoding;
-        (Window.GetWindow(this) as MainWindow)?.StartAiReview(repository, string.Join(", ", commits.Select(commit => commit.Abbreviation)), async token =>
+        var scope = AiReviewWorkflow.BuildCommitRangeHint(commits.Select(commit => commit.Id), parent);
+        (Window.GetWindow(this) as MainWindow)?.StartAiReview(repository.Name, repository.KindLabel, scope, async token =>
         {
             var patches = new List<string>();
             foreach (var commit in commits)
@@ -47,7 +49,7 @@ public partial class VcsView
                 AiCodeReview.CheckInputSize(string.Join(Environment.NewLine, patches));
             }
             if (patches.Count == 0)
-                throw new System.IO.InvalidDataException(UiText.Get("没有可审查的文本差异。"));
+                throw new InvalidDataException(UiText.Get("没有可审查的文本差异。"));
             return string.Join(Environment.NewLine, patches);
         });
     }
