@@ -173,6 +173,79 @@ internal static class AiCodeReview
         MaxResponseContentBufferSize = MaximumResponseBytes
     };
 
+    internal static async Task<AiReviewModel[]> FetchModelsAsync(AiReviewProfile profile, CancellationToken token)
+    {
+        if (profile.BaseAddress is not { } baseAddress)
+            throw new InvalidDataException(UiText.Get("请输入有效的 AI API 地址。"));
+        var path = baseAddress.AbsolutePath.TrimEnd('/');
+        string route;
+        switch (profile.Protocol)
+        {
+            case AiReviewProtocol.OpenAiChatCompletions:
+            case AiReviewProtocol.OpenAiResponses:
+                if (path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+                    path = path[..^"/chat/completions".Length];
+                else if (path.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
+                    path = path[..^"/responses".Length];
+                route = "/models";
+                break;
+            case AiReviewProtocol.AnthropicMessages:
+                if (path.EndsWith("/messages", StringComparison.OrdinalIgnoreCase))
+                    path = path[..^"/messages".Length];
+                route = path.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? "/models" : "/v1/models";
+                break;
+            case AiReviewProtocol.GeminiGenerateContent:
+                route = "/v1beta/models";
+                break;
+            default:
+                throw new InvalidDataException(UiText.Get("不支持此 AI 接口协议。"));
+        }
+        var address = new UriBuilder(baseAddress) { Path = path + route, Query = "", Fragment = "" }.Uri;
+        using var request = new HttpRequestMessage(HttpMethod.Get, address);
+        ApplyAuthentication(request, profile);
+        using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidDataException(UiText.Format("获取模型失败（HTTP {0}）。", (int)response.StatusCode));
+        var bytes = await ReadResponseBytesAsync(response.Content, token);
+        try
+        {
+            using var document = JsonDocument.Parse(bytes);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("data", out var entries)
+                && !document.RootElement.TryGetProperty("models", out entries))
+                throw new InvalidDataException(UiText.Get("模型列表响应格式无效。"));
+            if (entries.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException(UiText.Get("模型列表响应格式无效。"));
+            return entries.EnumerateArray().Select(entry =>
+            {
+                var id = StringProperty(entry, "id") ?? StringProperty(entry, "name");
+                if (id?.StartsWith("models/", StringComparison.Ordinal) == true)
+                    id = id["models/".Length..];
+                if (string.IsNullOrWhiteSpace(id))
+                    return null;
+                return new AiReviewModel(id,
+                    StringProperty(entry, "display_name") ?? StringProperty(entry, "displayName") ?? "",
+                    IntProperty(entry, "context_length") ?? IntProperty(entry, "inputTokenLimit"),
+                    IntProperty(entry, "max_output_tokens") ?? IntProperty(entry, "outputTokenLimit"));
+            }).Where(model => model is not null).Cast<AiReviewModel>().DistinctBy(model => model.Id, StringComparer.Ordinal).ToArray();
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException(UiText.Get("模型列表响应格式无效。"));
+        }
+
+        static string? StringProperty(JsonElement element, string property) =>
+            element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        static int? IntProperty(JsonElement element, string property) =>
+            element.TryGetProperty(property, out var value) && value.TryGetInt32(out var number) ? number : null;
+    }
+
+    internal static async Task TestConnectionAsync(AiReviewProfile profile, CancellationToken token)
+    {
+        const string testInput = "File: connectivity-test.txt (Modified)\n+This is a synthetic connectivity test. No repository content is included.";
+        await ReviewAsync(profile, testInput, "English", token);
+    }
+
     internal static Task<AiReviewReport> ReviewAsync(AiReviewSettings settings, string patch, string language,
         CancellationToken token) => ReviewAsync(settings, patch, language, token, Client);
 

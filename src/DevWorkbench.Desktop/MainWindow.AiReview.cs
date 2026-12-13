@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Automation;
@@ -32,7 +33,7 @@ public partial class MainWindow
         var models = new ObservableCollection<AiReviewModelEditor>();
         var dialog = new WorkbenchDialog
         {
-            Owner = this, Title = UiText.Get("AI 审查配置…"), Width = 920, Height = 760, MinWidth = 760, MinHeight = 560,
+            Owner = this, Title = UiText.Get("AI 配置…"), Width = 920, Height = 760, MinWidth = 760, MinHeight = 560,
             ResizeMode = ResizeMode.CanResize, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var outer = new DockPanel { Margin = new Thickness(16) };
@@ -93,9 +94,11 @@ public partial class MainWindow
         var addModel = new Button { Content = UiText.Get("添加模型"), MinWidth = 84, Margin = new Thickness(6, 0, 0, 0) };
         var removeModel = new Button { Content = UiText.Get("删除模型"), MinWidth = 84, Margin = new Thickness(6, 0, 0, 0) };
         var pasteModels = new Button { Content = UiText.Get("批量粘贴"), MinWidth = 84, Margin = new Thickness(6, 0, 0, 0) };
+        var fetchModels = new Button { Content = UiText.Get("获取模型"), MinWidth = 84, Margin = new Thickness(6, 0, 0, 0) };
         modelActions.Children.Add(addModel);
         modelActions.Children.Add(removeModel);
         modelActions.Children.Add(pasteModels);
+        modelActions.Children.Add(fetchModels);
         modelTitle.Children.Add(new TextBlock { Text = UiText.Get("模型"), FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         panel.Children.Add(modelTitle);
         panel.Children.Add(Hint("模型 ID、显示名称、上下文/输出上限和推理档位由服务商提供；图片能力仅记录，代码审查目前发送文本差异。"));
@@ -131,6 +134,8 @@ public partial class MainWindow
         save.SetResourceReference(StyleProperty, "PrimaryButton");
         AutomationProperties.SetAutomationId(save, "AiReviewSave");
         buttons.Children.Add(save);
+        var test = new Button { Content = UiText.Get("测试"), MinWidth = 84, Margin = new Thickness(8, 0, 0, 0) };
+        buttons.Children.Add(test);
         buttons.Children.Add(new Button { Content = UiText.Get("取消"), IsCancel = true, MinWidth = 84, Margin = new Thickness(8, 0, 0, 0) });
 
         profilePicker.SelectionChanged += (_, _) =>
@@ -193,6 +198,62 @@ public partial class MainWindow
                 defaultModel.SelectedItem = models.FirstOrDefault();
         };
         pasteModels.Click += (_, _) => PasteModels();
+        AutomationProperties.SetAutomationId(fetchModels, "AiReviewFetchModels");
+        fetchModels.Click += async (_, _) =>
+        {
+            if (!TrySaveActive())
+                return;
+            fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = false;
+            notice.Text = UiText.Get("正在获取模型…");
+            try
+            {
+                var selectedModelId = (defaultModel.SelectedItem as AiReviewModelEditor)?.Id;
+                var fetched = await AiCodeReview.FetchModelsAsync(active, CancellationToken.None);
+                foreach (var model in fetched)
+                {
+                    var existing = models.FirstOrDefault(item => item.Id == model.Id);
+                    if (existing is null)
+                        models.Add(new(model));
+                    else
+                    {
+                        var index = models.IndexOf(existing);
+                        models[index] = new(model);
+                    }
+                }
+                defaultModel.SelectedItem = models.FirstOrDefault(model => model.Id == selectedModelId)
+                    ?? models.FirstOrDefault();
+                notice.Text = UiText.Format("已获取 {0} 个模型。", fetched.Length);
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
+            {
+                notice.Text = error.Message;
+            }
+            finally
+            {
+                fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = true;
+            }
+        };
+        AutomationProperties.SetAutomationId(test, "AiReviewTestConnection");
+        test.Click += async (_, _) =>
+        {
+            if (!TrySaveActive())
+                return;
+            fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = false;
+            notice.Text = UiText.Get("正在测试 AI 接口…");
+            try
+            {
+                await AiCodeReview.TestConnectionAsync(active, CancellationToken.None);
+                notice.Text = UiText.Get("AI 接口测试成功。测试请求未包含仓库内容。");
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or AiReviewTimeoutException or OperationCanceledException)
+            {
+                notice.Text = error.Message;
+            }
+            finally
+            {
+                fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = true;
+            }
+        };
         clear.Click += (_, _) =>
         {
             clearRequested = true;

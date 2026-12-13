@@ -142,9 +142,6 @@
   "获取…": "Fetch…",
   "拉取…": "Pull…",
   "推送…": "Push…",
-  "Git 获取…": "Git Fetch…",
-  "Git 拉取…": "Git Pull…",
-  "Git 推送…": "Git Push…",
   "SVN 更新": "SVN Update",
   "SVN 提交": "SVN Commit",
   "SVN 加入版本控制": "SVN Add to Version Control",
@@ -866,5 +863,15 @@
   "暂存区没有可提交的变更。": "There are no staged changes to commit.",
   "选中的 SVN 变更已变化，请重新检查文件列表。": "The selected SVN changes are no longer current. Review the file list.",
   "当前目录已不再是选中的 Git 仓库。": "The current directory is no longer the selected Git repository.",
-  "补丁文件 (*.patch)|*.patch|所有文件 (*.*)|*.*": "Patch files (*.patch)|*.patch|All files (*.*)|*.*"
+  "补丁文件 (*.patch)|*.patch|所有文件 (*.*)|*.*": "Patch files (*.patch)|*.patch|All files (*.*)|*.*",
+  "AI 配置…": "AI Settings…",
+  "获取模型": "Fetch Models",
+  "测试": "Test",
+  "请输入有效的 AI API 地址。": "Enter a valid AI API address.",
+  "模型列表响应格式无效。": "The model list response is invalid.",
+  "获取模型失败（HTTP {0}）。": "Could not fetch models (HTTP {0}).",
+  "已获取 {0} 个模型。": "Fetched {0} models.",
+  "正在获取模型…": "Fetching models…",
+  "正在测试 AI 接口…": "Testing the AI connection…",
+  "AI 接口测试成功。测试请求未包含仓库内容。": "AI connection test succeeded. No repository content was sent."
 }
