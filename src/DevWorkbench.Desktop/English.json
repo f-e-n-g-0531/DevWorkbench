@@ -867,6 +867,7 @@
   "AI 配置…": "AI Settings…",
   "获取模型": "Fetch Models",
   "测试": "Test",
+  "测试链接": "Test Connection",
   "请输入有效的 AI API 地址。": "Enter a valid AI API address.",
   "模型列表响应格式无效。": "The model list response is invalid.",
   "获取模型失败（HTTP {0}）。": "Could not fetch models (HTTP {0}).",

@@ -53,7 +53,6 @@ public partial class MainWindow
         profileBar.Children.Add(profilePicker);
 
         var body = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        outer.Children.Add(body);
         var panel = new StackPanel();
         body.Content = panel;
 
@@ -130,12 +129,14 @@ public partial class MainWindow
             Margin = new Thickness(0, 12, 0, 0) };
         DockPanel.SetDock(buttons, Dock.Bottom);
         outer.Children.Add(buttons);
+        outer.Children.Add(body);
         var save = new Button { Content = UiText.Get("保存"), IsDefault = true, MinWidth = 84 };
         save.SetResourceReference(StyleProperty, "PrimaryButton");
         AutomationProperties.SetAutomationId(save, "AiReviewSave");
         buttons.Children.Add(save);
-        var test = new Button { Content = UiText.Get("测试"), MinWidth = 84, Margin = new Thickness(8, 0, 0, 0) };
+        var test = new Button { Content = UiText.Get("测试链接"), IsEnabled = false, MinWidth = 84, Margin = new Thickness(8, 0, 0, 0) };
         buttons.Children.Add(test);
+        defaultModel.SelectionChanged += (_, _) => test.IsEnabled = defaultModel.SelectedItem is AiReviewModelEditor;
         buttons.Children.Add(new Button { Content = UiText.Get("取消"), IsCancel = true, MinWidth = 84, Margin = new Thickness(8, 0, 0, 0) });
 
         profilePicker.SelectionChanged += (_, _) =>
@@ -230,7 +231,8 @@ public partial class MainWindow
             }
             finally
             {
-                fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = true;
+                fetchModels.IsEnabled = save.IsEnabled = true;
+                test.IsEnabled = defaultModel.SelectedItem is AiReviewModelEditor;
             }
         };
         AutomationProperties.SetAutomationId(test, "AiReviewTestConnection");
@@ -253,7 +255,8 @@ public partial class MainWindow
             }
             finally
             {
-                fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = true;
+                fetchModels.IsEnabled = save.IsEnabled = true;
+                test.IsEnabled = defaultModel.SelectedItem is AiReviewModelEditor;
             }
         };
         clear.Click += (_, _) =>
