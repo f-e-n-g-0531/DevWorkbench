@@ -213,13 +213,17 @@ public partial class MainWindow : Window
         ProjectAuthenticationMenu.IsEnabled = active && kind is not null && ready && !_creatingRepository;
         var showGit = active && kind == RepositoryKind.Git;
         var showSvn = active && kind == RepositoryKind.Svn;
+        var commandsReady = ready && !_switching && !_creatingRepository;
         SetRepositoryMenu(GitOperationsMenu, showGit, ready);
-        GitToolbar.Visibility = showGit ? Visibility.Visible : Visibility.Collapsed;
-        GitToolbar.IsEnabled = ready && !_switching && !_creatingRepository;
         SetRepositoryMenu(SvnMenu, showSvn, ready);
+        SetRepositoryMenu(QuickRepositoryMenu, showGit || showSvn, commandsReady);
+        SetRepositoryMenu(GitFetch, showGit, commandsReady);
+        SetRepositoryMenu(GitPull, showGit, commandsReady);
+        SetRepositoryMenu(GitPush, showGit, commandsReady);
+        SetRepositoryMenu(SvnUpdate, showSvn, commandsReady);
+        SetRepositoryMenu(SvnCommit, showSvn, commandsReady && svnCommit);
         GitCommitMenu.IsEnabled = gitCommit;
         SvnAdd.IsEnabled = svnAdd;
-        SvnCommit.IsEnabled = svnCommit;
         SvnCompare.IsEnabled = svnCompare;
     }
 
@@ -740,13 +744,13 @@ public partial class MainWindow : Window
 
     private void ShowConnectionState(bool? connected)
     {
-        ConnectionText.Tag = connected switch { true => "Connected", false => "Disconnected", _ => null };
-        ConnectionText.Text = connected switch
+        HostStatusIndicator.Tag = connected switch { true => "Connected", false => "Disconnected", _ => null };
+        System.Windows.Automation.AutomationProperties.SetName(HostStatusIndicator, connected switch
         {
             true => UiText.Get("宿主已连接"),
             false => UiText.Get("宿主未连接"),
             _ => UiText.Get("正在连接…")
-        };
+        });
     }
 
     private void ShowWorkspace()

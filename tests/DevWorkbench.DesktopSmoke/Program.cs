@@ -61,7 +61,7 @@ try
     await CreateVcsFixture(firstPath, root, svnPath, token);
     app = StartDesktop(profile);
     var window = await MainWindow(app, token);
-    await WaitText(window, "ConnectionText", "宿主已连接", token);
+    await WaitText(window, "HostStatusIndicator", "宿主已连接", token);
     var host = await client.PingAsync(token);
     Require(host.TaskKinds.Count == 0, "Production host exposed a task type.");
     Require(FindPublishedHost(hostPath), "The packaged independent task host process did not start.");
@@ -200,9 +200,9 @@ try
 
     await client.ShutdownAsync(token);
     // Allow for the 15-second host poll, a tick skipped during workspace changes, and the pipe timeout.
-    await WaitText(window, "ConnectionText", "宿主未连接", token, timeout: TimeSpan.FromSeconds(35));
+    await WaitText(window, "HostStatusIndicator", "宿主未连接", token, timeout: TimeSpan.FromSeconds(35));
     await InvokeMenu(window, "WorkbenchMenu", "ReconnectButton", token);
-    await WaitText(window, "ConnectionText", "宿主已连接", token);
+    await WaitText(window, "HostStatusIndicator", "宿主已连接", token);
     await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
     Require(await WorkspaceId(secondPath) == secondId, "Reconnect lost the selected workspace ID.");
     Require((await client.PingAsync(token)).InstanceId != restartedHost.InstanceId, "Reconnect did not start a different host instance.");
@@ -271,7 +271,7 @@ try
     app = StartDesktop(profile);
     window = await MainWindow(app, token);
     await WaitVisualState(window, WindowVisualState.Normal, token);
-    await WaitText(window, "ConnectionText", "宿主已连接", token);
+    await WaitText(window, "HostStatusIndicator", "宿主已连接", token);
     var fallbackBounds = window.Current.BoundingRectangle;
     Require(!fallbackBounds.IsEmpty
         && desktopBounds.Contains(new System.Windows.Point(fallbackBounds.Left + fallbackBounds.Width / 2, fallbackBounds.Top + 24)),
@@ -634,7 +634,7 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await RunTool("git", root, token, "init", "--bare", remote);
     await GitDialog("GitRemoteMenu", "GitAddRemote", "添加远端", "origin", extra: remote);
     await WaitOperation(app, window, "添加远端已完成。", token);
-    await GitDialog("GitRemoteMenu", "GitPush", "推送");
+    await GitDialog(null, "GitPush", "推送");
     await WaitOperation(app, window, "推送已完成。", token);
     Require(await RunTool("git", workspace, token, "rev-parse", "HEAD") ==
         await RunTool("git", remote, token, "rev-parse", "refs/heads/ui-branch"), "Push must update the chosen bare remote.");
@@ -643,9 +643,9 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await RunTool("git", clone, token, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid",
         "commit", "--allow-empty", "-m", "Remote advance");
     await RunTool("git", clone, token, "push", "origin", "ui-branch");
-    await GitDialog("GitRemoteMenu", "GitFetch", "获取");
+    await GitDialog(null, "GitFetch", "获取");
     await WaitOperation(app, window, "获取已完成。", token);
-    await GitDialog("GitRemoteMenu", "GitPull", "拉取");
+    await GitDialog(null, "GitPull", "拉取");
     await WaitOperation(app, window, "拉取已完成。", token);
     Require(await RunTool("git", workspace, token, "rev-parse", "HEAD") ==
         await RunTool("git", clone, token, "rev-parse", "HEAD"), "Pull must fast-forward to the remote commit.");
@@ -729,13 +729,24 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await SelectDiffLayout(window, "原始补丁", token);
     Console.WriteLine("PASS: GBK and UTF-8 BOM preview and byte-exact hunk staging");
 
-    async Task GitDialog(string menuId, string commandId, string title, string? input = null, string? extra = null,
+    async Task GitDialog(string? menuId, string commandId, string title, string? input = null, string? extra = null,
         bool option = false)
     {
-        var git = await Control(window, "GitOperationsMenu", token);
-        var menu = await OpenMenuChild(git, entry => entry.Current.AutomationId == menuId, menuId, token);
-        var item = await OpenMenuChild(menu, entry => entry.Current.AutomationId == commandId, commandId, token);
-        ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        if (menuId is null)
+        {
+            var item = await Until(() => window.FindFirst(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(AutomationElement.AutomationIdProperty, commandId),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
+                new PropertyCondition(AutomationElement.IsEnabledProperty, true))), $"enabled menu item {commandId}", token);
+            ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        }
+        else
+        {
+            var git = await Control(window, "GitOperationsMenu", token);
+            var menu = await OpenMenuChild(git, entry => entry.Current.AutomationId == menuId, menuId, token);
+            var item = await OpenMenuChild(menu, entry => entry.Current.AutomationId == commandId, commandId, token);
+            ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        }
         var dialog = await FindDialog(app, window, title, token);
         if (input is not null)
             SetCommitMessage(await Control(dialog, "GitActionInput", token), input);
