@@ -29,7 +29,6 @@
     <SolidColorBrush x:Key="WorkbenchDiffUntracked" Color="#EEE9FA" />
     <SolidColorBrush x:Key="WorkbenchDiffUntrackedText" Color="#5C438D" />
     <SolidColorBrush x:Key="WorkbenchDiffGutter" Color="#EDF2F8" />
-    <SolidColorBrush x:Key="WorkbenchHistoryStripe" Color="#F3F6FB" />
     <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#2460AB" />
     <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#FFFFFF" />
     <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#D8E8FC" />

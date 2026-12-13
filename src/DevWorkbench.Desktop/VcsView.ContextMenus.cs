@@ -19,6 +19,11 @@ public partial class VcsView
         Attach(ChangedFiles, FileMenu);
         Attach(StagedFiles, FileMenu);
         Attach(CommitList, CommitMenu);
+        var commitMenu = new ContextMenu();
+        AddMenuItem(commitMenu, "PendingCommitAiReview", UiText.Get("AI 代码审查"), ReviewPendingCommit);
+        CommitButton.ContextMenu = commitMenu;
+        ContextMenuService.SetShowOnDisabled(CommitButton, true);
+        CommitButton.ContextMenuOpening += (_, e) => e.Handled = PendingReviewFiles().Length == 0;
         CommitList.ContextMenu.Style = (Style)FindResource("BranchMenu");
         Attach(SideBySide, DiffMenu);
         Attach(RawDiff, DiffMenu);
@@ -62,6 +67,9 @@ public partial class VcsView
             return;
 
         var staged = ReferenceEquals(list, StagedFiles);
+        AddMenuItem(menu, "FileContextAiReview", UiText.Get("AI 代码审查"),
+            () => ReviewFiles(repository, selected), !_closed && RepositoryMenuState.Ready);
+        menu.Items.Add(new Separator());
         if (!staged && HistoryView.IsChecked != true && repository.Kind == RepositoryKind.Git)
         {
             PopulateGitUnstagedMenu(menu, repository, selected);

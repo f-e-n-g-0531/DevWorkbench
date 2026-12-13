@@ -86,7 +86,7 @@
                         <Separator x:Name="OpenInSolutionDivider" Visibility="Collapsed" />
                     </MenuItem>
                 </Menu>
-                <Menu Background="Transparent" VerticalAlignment="Center">
+                <Menu x:Name="MainMenu" Background="Transparent" VerticalAlignment="Center">
                     <MenuItem x:Name="WorkspaceMenu" Style="{StaticResource WorkbenchMenuBarItem}" FontWeight="SemiBold"
                               AutomationProperties.Name="{Binding Text, ElementName=WorkspaceMenuLabel}">
                         <MenuItem.Header>
@@ -134,11 +134,22 @@
                             <MenuItem x:Name="InitRepository" Header="{local:Text '初始化 Git 仓库…'}" Click="CreateRepository" />
                         </MenuItem>
                     </MenuItem>
+                    <Separator x:Name="GitCommonDivider" Visibility="Collapsed" />
+                    <MenuItem x:Name="GitFetch" Header="{local:Text 'Git 获取…'}" Tag="Fetch" Click="RunGitAction"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <MenuItem x:Name="GitPull" Header="{local:Text 'Git 拉取…'}" Tag="Pull" Click="RunGitAction"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <MenuItem x:Name="GitPush" Header="{local:Text 'Git 推送…'}" Tag="Push" Click="RunGitAction"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <Separator x:Name="SvnCommonDivider" Visibility="Collapsed" />
+                    <MenuItem x:Name="SvnUpdate" Header="{local:Text 'SVN 更新'}" Click="UpdateSvn"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <MenuItem x:Name="SvnCommit" Header="{local:Text 'SVN 提交'}" Click="CommitSvnFiles"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <MenuItem x:Name="SvnAdd" Header="{local:Text 'SVN 加入版本控制'}" Click="AddSvnFiles"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <Separator x:Name="AdvancedVcsDivider" Visibility="Collapsed" />
                     <MenuItem x:Name="GitOperationsMenu" Header="Git" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction" Visibility="Collapsed" />
-                        <MenuItem x:Name="GitPull" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction" Visibility="Collapsed" />
-                        <MenuItem x:Name="GitPush" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction" Visibility="Collapsed" />
-                        <Separator />
                         <MenuItem x:Name="GitBranchMenu" Header="{local:Text '分支'}">
                             <MenuItem x:Name="GitSwitchBranch" Header="{local:Text '切换分支…'}" Tag="SwitchBranch" Click="RunGitAction" />
                             <MenuItem x:Name="GitNewBranch" Header="{local:Text '新建分支…'}" Tag="NewBranch" Click="RunGitAction" />
@@ -209,16 +220,14 @@
                         </MenuItem>
                         <MenuItem Header="{local:Text 'GitHub 通知…'}" Click="ShowGitHubNotifications" />
                     </MenuItem>
+                    <Separator x:Name="SvnAdvancedDivider" Visibility="Collapsed" />
                     <MenuItem x:Name="SvnMenu" Header="SVN" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem x:Name="SvnUpdate" Header="{local:Text '更新工作副本'}" Click="UpdateSvn" Visibility="Collapsed" />
-                        <MenuItem x:Name="SvnCommit" Header="{local:Text '提交所选文件'}" Click="CommitSvnFiles" Visibility="Collapsed" />
-                        <MenuItem x:Name="SvnAdd" Header="{local:Text '将所选文件加入版本控制'}" Click="AddSvnFiles" />
-                        <Separator />
                         <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowSvnChanges" />
                         <MenuItem Header="{local:Text '查看修订历史'}" Click="ShowSvnHistory" />
                         <MenuItem x:Name="SvnCompare" Header="{local:Text '比较修订…'}" Click="CompareSvnRevisions" />
                     </MenuItem>
                     <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem Header="{local:Text 'AI 代码审查'}" Click="OpenAiReview" />
                         <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">
                             <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconHistory}" /></MenuItem.Icon>
                         </MenuItem>
@@ -227,6 +236,7 @@
                         <MenuItem x:Name="CheckForUpdatesMenu" Header="{local:Text '检查更新…'}" Click="ShowUpdateWindow" />
                     </MenuItem>
                     <MenuItem Header="{local:Text '设置'}" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem Header="{local:Text 'AI 审查配置…'}" Click="ConfigureAiReview" />
                         <MenuItem Header="{local:Text '外观'}">
                             <MenuItem x:Name="DarkThemeOption" Header="{local:Text '深色'}" Tag="Dark" IsCheckable="True" Click="ChangeTheme" />
                             <MenuItem x:Name="LightThemeOption" Header="{local:Text '浅色'}" Tag="Light" IsCheckable="True" Click="ChangeTheme" />
@@ -284,6 +294,9 @@
             </TabItem>
             <TabItem x:Name="CodeReportTab" Header="{local:Text '代码报告'}" Tag="{StaticResource IconChanges}">
                 <local:CodeReportView x:Name="CodeReport" />
+            </TabItem>
+            <TabItem x:Name="AiReviewTab" Header="{local:Text 'AI 代码审查'}" Tag="{StaticResource IconChanges}">
+                <local:AiReviewView x:Name="AiReview" />
             </TabItem>
         </TabControl>
     </DockPanel>

@@ -187,6 +187,7 @@ public partial class MainWindow : Window
         _activationRefresh.Stop();
         Vcs.Close();
         CodeReport.Close();
+        AiReview.Close();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }
@@ -220,8 +221,12 @@ public partial class MainWindow : Window
         SetRepositoryMenu(GitPush, showGit, commandsReady);
         SetRepositoryMenu(SvnUpdate, showSvn, commandsReady);
         SetRepositoryMenu(SvnCommit, showSvn, commandsReady && svnCommit);
+        SetRepositoryMenu(SvnAdd, showSvn, ready && svnAdd);
+        GitCommonDivider.Visibility = showGit ? Visibility.Visible : Visibility.Collapsed;
+        SvnCommonDivider.Visibility = showSvn ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedVcsDivider.Visibility = showGit ? Visibility.Visible : Visibility.Collapsed;
+        SvnAdvancedDivider.Visibility = showSvn ? Visibility.Visible : Visibility.Collapsed;
         GitCommitMenu.IsEnabled = gitCommit;
-        SvnAdd.IsEnabled = svnAdd;
         SvnCompare.IsEnabled = svnCompare;
     }
 

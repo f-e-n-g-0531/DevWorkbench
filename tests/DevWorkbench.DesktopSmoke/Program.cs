@@ -732,7 +732,10 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
         bool option = false)
     {
         if (menuId is null)
-            await InvokeMenu(window, "GitOperationsMenu", commandId, token);
+        {
+            var command = await Control(window, commandId, token);
+            ((InvokePattern)command.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        }
         else
         {
             var git = await Control(window, "GitOperationsMenu", token);

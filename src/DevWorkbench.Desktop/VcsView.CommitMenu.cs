@@ -36,6 +36,10 @@ public partial class VcsView
         if (rows.Length == 0 || repository.Kind != RepositoryKind.Git)
             return;
         var ready = !_closed && RepositoryMenuState.Ready;
+        var reviewCommits = rows.Select(item => item.Commit).ToArray();
+        var reviewParent = reviewCommits.Length == 1 ? (ComparisonParent.SelectedItem as ParentChoice)?.Id : null;
+        AddMenuItem(menu, "CommitContextAiReview", UiText.Get("AI 代码审查"),
+            () => ReviewCommits(repository, reviewCommits, reviewParent), ready);
         if (rows is [var row])
         {
             var commit = row.Commit;

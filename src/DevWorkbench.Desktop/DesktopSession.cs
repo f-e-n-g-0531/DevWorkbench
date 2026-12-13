@@ -26,6 +26,7 @@ internal sealed class DesktopSession(HostProfile profile)
     private string RepositoryScanDepthPath { get; } = Path.Combine(profile.DataRoot, "desktop-repository-scan-depth.txt");
     private string ThemePath { get; } = Path.Combine(profile.DataRoot, "desktop-theme.txt");
     private string LanguagePath { get; } = Path.Combine(profile.DataRoot, "desktop-language.txt");
+    private string AiReviewPath { get; } = Path.Combine(profile.DataRoot, "desktop-ai-review.dat");
     private static readonly JsonSerializerOptions LayoutJson = new() { RespectRequiredConstructorParameters = true };
     private const int OperationLogCapacity = 500;
     private readonly List<VcsOperationEntry> _pendingOperations = [];
@@ -133,6 +134,74 @@ internal sealed class DesktopSession(HostProfile profile)
     internal string ReadLanguage() => ReadPreference(LanguagePath) == UiText.English ? UiText.English : UiText.Chinese;
 
     internal void RememberLanguage(string language) => WritePreference(LanguagePath, language);
+
+    internal AiReviewSettings ReadAiReviewSettings()
+    {
+        byte[]? encrypted = null;
+        byte[]? plaintext = null;
+        try
+        {
+            try
+            {
+                encrypted = Convert.FromBase64String(File.ReadAllText(AiReviewPath));
+            }
+            catch (FormatException error)
+            {
+                throw DamagedAiReviewConfiguration(error);
+            }
+
+            try
+            {
+                plaintext = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            }
+            catch (CryptographicException error)
+            {
+                throw DamagedAiReviewConfiguration(error);
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<AiReviewSettings>(plaintext)
+                    ?? throw DamagedAiReviewConfiguration(null);
+            }
+            catch (JsonException error)
+            {
+                throw DamagedAiReviewConfiguration(error);
+            }
+        }
+        catch (FileNotFoundException)
+        {
+            return new();
+        }
+        finally
+        {
+            if (encrypted is not null)
+                CryptographicOperations.ZeroMemory(encrypted);
+            if (plaintext is not null)
+                CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static InvalidDataException DamagedAiReviewConfiguration(Exception? error) =>
+        new(UiText.Get("AI 审查配置损坏或无法解密，请重新配置。"), error);
+
+    internal void RememberAiReviewSettings(AiReviewSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var plaintext = JsonSerializer.SerializeToUtf8Bytes(settings);
+        byte[]? encrypted = null;
+        try
+        {
+            encrypted = ProtectedData.Protect(plaintext, null, DataProtectionScope.CurrentUser);
+            WritePreference(AiReviewPath, Convert.ToBase64String(encrypted));
+        }
+        finally
+        {
+            if (encrypted is not null)
+                CryptographicOperations.ZeroMemory(encrypted);
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
 
     internal string? ReadDiffLayout() => ReadPreference(DiffLayoutPath);
 
