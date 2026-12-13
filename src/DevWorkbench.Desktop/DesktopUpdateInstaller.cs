@@ -170,7 +170,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             var detail = error is OperationCanceledException ? UiText.Get("等待程序退出超时。") : error.Message;
             if (rollbackFailed)
                 detail += UiText.Format("\n部分文件未能恢复。备份位置：{0}", Backup);
-            MessageBox.Show(detail, UiText.Get("DevWorkbench 更新失败"), MessageBoxButton.OK, MessageBoxImage.Error);
+            WorkbenchMessage.Show(detail, UiText.Get("DevWorkbench 更新失败"), MessageBoxButton.OK, MessageBoxImage.Error);
             if (desktopExited && !rollbackFailed)
             {
                 try
@@ -179,7 +179,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
                 }
                 catch (Exception restartError) when (restartError is Win32Exception or InvalidOperationException or IOException)
                 {
-                    MessageBox.Show(restartError.Message, UiText.Get("DevWorkbench 无法重启"), MessageBoxButton.OK, MessageBoxImage.Error);
+                    WorkbenchMessage.Show(restartError.Message, UiText.Get("DevWorkbench 无法重启"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             }
             return 1;

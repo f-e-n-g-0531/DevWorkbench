@@ -696,17 +696,41 @@
                                                 <Border.Style>
                                                     <Style TargetType="Border">
                                                         <Setter Property="Background" Value="{DynamicResource WorkbenchPanel}" />
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
+                                                        <Setter Property="BorderThickness" Value="1" />
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding Status}" Value="A">
                                                                 <Setter Property="Background" Value="{DynamicResource WorkbenchDiffAdded}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffAddedText}" />
                                                             </DataTrigger>
                                                             <DataTrigger Binding="{Binding Status}" Value="D">
                                                                 <Setter Property="Background" Value="{DynamicResource WorkbenchDiffRemoved}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffRemovedText}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding Status}" Value="R">
+                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffModified}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffModifiedText}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding Status}" Value="M">
+                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffModified}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffModifiedText}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding Status}" Value="U">
+                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffConflict}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffConflictText}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding Status}" Value="!">
+                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffConflict}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffConflictText}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding Status}" Value="?">
+                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffUntracked}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffUntrackedText}" />
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
                                                 </Border.Style>
-                                                <TextBlock Text="{Binding Status}" Foreground="{DynamicResource WorkbenchText}" TextAlignment="Center"
+                                                <TextBlock Text="{Binding Status}" TextAlignment="Center"
                                                            VerticalAlignment="Center"
                                                            FontWeight="SemiBold" FontFamily="Consolas" FontSize="11" />
                                             </Border>

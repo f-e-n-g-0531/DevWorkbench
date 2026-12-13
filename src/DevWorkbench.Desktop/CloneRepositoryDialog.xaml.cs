@@ -3,7 +3,6 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using DevWorkbench.Core;
-using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
 
@@ -92,7 +91,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
 
     private void BrowseParent(object sender, RoutedEventArgs e)
     {
-        var picker = new OpenFolderDialog { Title = UiText.Get("选择父目录") };
+        var picker = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.Folder) { Title = UiText.Get("选择父目录") };
         if (Directory.Exists(ParentFolder.Text.Trim()))
             picker.InitialDirectory = ParentFolder.Text.Trim();
         if (picker.ShowDialog(this) == true)
@@ -101,7 +100,7 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
 
     private void BrowsePrivateKey(object sender, RoutedEventArgs e)
     {
-        var picker = new OpenFileDialog { Title = UiText.Get("选择 OpenSSH 私钥"), CheckFileExists = true };
+        var picker = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.OpenFile) { Title = UiText.Get("选择 OpenSSH 私钥") };
         if (picker.ShowDialog(this) == true)
             SshKey.Text = picker.FileName;
     }

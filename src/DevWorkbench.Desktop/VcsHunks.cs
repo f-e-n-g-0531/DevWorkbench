@@ -181,7 +181,7 @@ public partial class VcsView
         var selection = linesOnly ? SideBySide.SelectedItems.OfType<DiffLine>().ToArray() : null;
         var options = _loadedDiffOptions;
         var target = linesOnly ? UiText.Get("所选行") : UiText.Get("所选变更块");
-        if (discard && (file.Area != ChangeArea.Working || MessageBox.Show(Window.GetWindow(this),
+        if (discard && (file.Area != ChangeArea.Working || WorkbenchMessage.Show(Window.GetWindow(this),
             UiText.Format("要撤销「{0}」中的{1}吗？这些改动将恢复为暂存区版本。", file.DisplayName, target),
             UiText.Get("撤销未暂存改动"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes))
             return;

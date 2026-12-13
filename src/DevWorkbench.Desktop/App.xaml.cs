@@ -43,6 +43,7 @@ public partial class App : Application
             if (e.Args is ["--apply-update", var install, var update, var desktopId, var profile]
                 && Guid.TryParseExact(update, "N", out var updateId) && int.TryParse(desktopId, out var pid))
             {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 Shutdown(await new DesktopUpdateInstaller(install, updateId).ApplyAsync(pid, profile));
                 return;
             }
@@ -60,7 +61,8 @@ public partial class App : Application
         }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(error.Message, UiText.Get("DevWorkbench 无法启动"), MessageBoxButton.OK, MessageBoxImage.Error);
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            WorkbenchMessage.Show(error.Message, UiText.Get("DevWorkbench 无法启动"), MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

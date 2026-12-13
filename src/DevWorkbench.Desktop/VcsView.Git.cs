@@ -99,7 +99,7 @@ public partial class VcsView
                 if (action == GitAction.CheckoutWorktree)
                 {
                     var detached = isRemote || selected.Current || selected.WorktreePath.Length > 0;
-                    var picker = new Microsoft.Win32.OpenFolderDialog
+                    var picker = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.Folder)
                     {
                         Title = detached ? UiText.Format("选择工作树目录（{0} · 分离 HEAD）", selected.Label) : UiText.Format("选择工作树目录（{0}）", selected.Label)
                     };

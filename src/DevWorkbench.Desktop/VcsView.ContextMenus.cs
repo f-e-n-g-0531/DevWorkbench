@@ -9,7 +9,6 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using DevWorkbench.Core;
-using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
 
@@ -21,11 +20,6 @@ public partial class VcsView
         Attach(StagedFiles, FileMenu);
         Attach(CommitList, CommitMenu);
         CommitList.ContextMenu.Style = (Style)FindResource("BranchMenu");
-        var commitMenu = new ContextMenu();
-        AddMenuItem(commitMenu, "PendingCommitAiReview", UiText.Get("AI 代码审查"), ReviewPendingCommit);
-        CommitButton.ContextMenu = commitMenu;
-        ContextMenuService.SetShowOnDisabled(CommitButton, true);
-        CommitButton.ContextMenuOpening += (_, e) => e.Handled = PendingReviewFiles().Length == 0;
         Attach(SideBySide, DiffMenu);
         Attach(RawDiff, DiffMenu);
 
@@ -68,9 +62,6 @@ public partial class VcsView
             return;
 
         var staged = ReferenceEquals(list, StagedFiles);
-        AddMenuItem(menu, "FileContextAiReview", UiText.Get("AI 代码审查"),
-            () => ReviewFiles(repository, selected), !_closed && RepositoryMenuState.Ready);
-        menu.Items.Add(new Separator());
         if (!staged && HistoryView.IsChecked != true && repository.Kind == RepositoryKind.Git)
         {
             PopulateGitUnstagedMenu(menu, repository, selected);
@@ -149,7 +140,7 @@ public partial class VcsView
         AddMenuItem(menu, "DiffContextSavePatch", UiText.Get("另存为文件补丁…"), async () =>
         {
             var repository = RepositoryTabs.SelectedItem as VcsRepository;
-            var dialog = new SaveFileDialog
+            var dialog = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.SaveFile)
             {
                 Title = UiText.Get("另存为文件补丁"), FileName = file.DisplayName + ".patch",
                 Filter = UiText.Get("补丁文件 (*.patch)|*.patch|所有文件 (*.*)|*.*")

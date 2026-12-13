@@ -33,16 +33,9 @@ public partial class VcsView
             return;
 
         var rows = SelectedHistoryRows();
-        if (rows.Length == 0)
+        if (rows.Length == 0 || repository.Kind != RepositoryKind.Git)
             return;
         var ready = !_closed && RepositoryMenuState.Ready;
-        var reviewCommits = rows.Select(item => item.Commit).ToArray();
-        var reviewParent = reviewCommits.Length == 1 ? (ComparisonParent.SelectedItem as ParentChoice)?.Id : null;
-        AddMenuItem(menu, "CommitContextAiReview", UiText.Get("AI 代码审查"),
-            () => ReviewCommits(repository, reviewCommits, reviewParent), ready);
-        if (repository.Kind != RepositoryKind.Git)
-            return;
-        menu.Items.Add(new Separator());
         if (rows is [var row])
         {
             var commit = row.Commit;

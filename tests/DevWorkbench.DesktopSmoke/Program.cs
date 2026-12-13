@@ -131,7 +131,7 @@ try
     var recent = await client.ListRecentWorkspacesAsync(token);
     Require(recent.Length == 2 && recent[0].Id == secondId && recent[1].Id == firstId,
         "IPC recents do not match the folders opened in the desktop.");
-    Console.WriteLine($"PASS: native folder picker switched real paths, {firstId:D} and {secondId:D}");
+    Console.WriteLine($"PASS: themed folder picker switched real paths, {firstId:D} and {secondId:D}");
     await ReopenRecent(window, firstPath, token);
     Require(await WorkspaceId(firstPath) == firstId, "Recent reopened with a different ID.");
     var originalBounds = window.Current.BoundingRectangle;
@@ -327,11 +327,10 @@ static async Task CheckNavigation(AutomationElement window, CancellationToken to
     var navigation = await Control(window, "Navigation", token);
     var tabs = navigation.FindAll(TreeScope.Children,
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-    Require(tabs.Count == 3 && tabs[0].Current.Name == "版本变更" && tabs[1].Current.Name == "代码报告"
-        && tabs[2].Current.Name == "AI 代码审查",
-        "Top navigation must show Version Changes, Code Report, and AI Code Review.");
+    Require(tabs.Count == 2 && tabs[0].Current.Name == "版本变更" && tabs[1].Current.Name == "代码报告",
+        "Top navigation must show only Version Changes and Code Report.");
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
-    Console.WriteLine("PASS: top navigation opened directly to Version Changes and lists AI Code Review");
+    Console.WriteLine("PASS: top navigation opened directly to Version Changes and lists Code Report");
 }
 
 static async Task CreateVcsFixture(string workspace, string root, string svnPath, CancellationToken token)
@@ -733,13 +732,7 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
         bool option = false)
     {
         if (menuId is null)
-        {
-            var item = await Until(() => window.FindFirst(TreeScope.Descendants, new AndCondition(
-                new PropertyCondition(AutomationElement.AutomationIdProperty, commandId),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
-                new PropertyCondition(AutomationElement.IsEnabledProperty, true))), $"enabled menu item {commandId}", token);
-            ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-        }
+            await InvokeMenu(window, "GitOperationsMenu", commandId, token);
         else
         {
             var git = await Control(window, "GitOperationsMenu", token);
@@ -846,40 +839,13 @@ static async Task PickDirectory(Process app, AutomationElement window, string pa
 {
     await InvokeMenu(window, "WorkspaceMenu", "BrowseButton", token);
     var dialog = await FindDialog(app, window, "选择工作区目录", token);
-    await SetNativePath(dialog, path, token);
-    await Invoke(dialog, "1", token);
-    // Common Item Dialog may navigate into a typed absolute directory before confirming it.
-    await Task.Delay(500, token);
-    var remaining = FindNativeDialog(app, window, "选择工作区目录");
-    if (remaining is not null)
-        await Invoke(remaining, "1", token);
+    var location = await Control(dialog, "PathPickerLocation", token);
+    var value = (ValuePattern)location.GetCurrentPattern(ValuePattern.Pattern);
+    value.SetValue(path);
+    Require(value.Current.Value == path, "Folder picker did not accept the typed path.");
+    await Invoke(dialog, "PathPickerAccept", token);
     await Until(() => FindNativeDialog(app, window, "选择工作区目录") is null ? window : null,
         "folder picker confirmation", token);
-}
-
-static async Task SetNativePath(AutomationElement dialog, string path, CancellationToken token)
-{
-    var editCondition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit);
-    AutomationElement input;
-    try
-    {
-        input = await Until(() => dialog.FindAll(TreeScope.Descendants, editCondition).Cast<AutomationElement>()
-            .FirstOrDefault(edit => edit.Current.AutomationId is "1152" or "1001"
-                && edit.TryGetCurrentPattern(ValuePattern.Pattern, out _)), "native file or folder name input", token);
-    }
-    catch (TimeoutException)
-    {
-        foreach (AutomationElement edit in dialog.FindAll(TreeScope.Descendants, editCondition))
-        {
-            if (edit.Current.ClassName != "UIProperty")
-                Console.Error.WriteLine($"Dialog edit: {edit.Current.Name} [{edit.Current.ClassName}] ({edit.Current.AutomationId})");
-        }
-        throw;
-    }
-    var value = (ValuePattern)input.GetCurrentPattern(ValuePattern.Pattern);
-    input.SetFocus();
-    value.SetValue(path);
-    Require(value.Current.Value == path, "Native picker did not accept the path in its edit field.");
 }
 
 static async Task<AutomationElement> FindDialog(Process app, AutomationElement window, string title, CancellationToken token)

@@ -7,7 +7,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using DevWorkbench.Core;
-using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
 
@@ -156,7 +155,7 @@ public partial class VcsView
         var description = UiText.Get(module is null
             ? "撤销这些文件的未暂存变更？选中的未跟踪文件将被删除。"
             : "清除子模块中已跟踪文件的本地变更，并检出父仓库暂存区记录的版本？");
-        if (MessageBox.Show(Window.GetWindow(this), $"{description}\n\n{GitFileSelectionLabel(files)}", title,
+        if (WorkbenchMessage.Show(Window.GetWindow(this), $"{description}\n\n{GitFileSelectionLabel(files)}", title,
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes
             || !Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
             return;
@@ -174,7 +173,7 @@ public partial class VcsView
     {
         var title = UiText.Get("贮藏所选文件");
         var confirmation = UiText.Get("贮藏这些文件？同一文件的已暂存变更也会进入贮藏。");
-        if (MessageBox.Show(Window.GetWindow(this), $"{confirmation}\n\n{GitFileSelectionLabel(files)}", title,
+        if (WorkbenchMessage.Show(Window.GetWindow(this), $"{confirmation}\n\n{GitFileSelectionLabel(files)}", title,
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
             || !Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
             return;
@@ -193,7 +192,7 @@ public partial class VcsView
     private async Task SaveGitPatchAsync(VcsRepository repository, string title, string fileName,
         Func<Stream, CancellationToken, Task> export)
     {
-        var dialog = new SaveFileDialog
+        var dialog = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.SaveFile)
         {
             Title = title, FileName = fileName,
             Filter = UiText.Get("补丁文件 (*.patch)|*.patch|所有文件 (*.*)|*.*")

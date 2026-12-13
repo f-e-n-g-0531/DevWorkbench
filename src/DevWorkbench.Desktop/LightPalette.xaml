@@ -21,6 +21,13 @@
     <SolidColorBrush x:Key="WorkbenchDiffAddedText" Color="#196043" />
     <SolidColorBrush x:Key="WorkbenchDiffRemoved" Color="#FCE8E9" />
     <SolidColorBrush x:Key="WorkbenchDiffRemovedText" Color="#982C44" />
+    <SolidColorBrush x:Key="WorkbenchHistoryStripe" Color="#F3F6FB" />
+    <SolidColorBrush x:Key="WorkbenchDiffModified" Color="#E5EEFC" />
+    <SolidColorBrush x:Key="WorkbenchDiffModifiedText" Color="#285A9B" />
+    <SolidColorBrush x:Key="WorkbenchDiffConflict" Color="#FCE8D7" />
+    <SolidColorBrush x:Key="WorkbenchDiffConflictText" Color="#8A4512" />
+    <SolidColorBrush x:Key="WorkbenchDiffUntracked" Color="#EEE9FA" />
+    <SolidColorBrush x:Key="WorkbenchDiffUntrackedText" Color="#5C438D" />
     <SolidColorBrush x:Key="WorkbenchDiffGutter" Color="#EDF2F8" />
     <SolidColorBrush x:Key="WorkbenchHistoryStripe" Color="#F3F6FB" />
     <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#2460AB" />

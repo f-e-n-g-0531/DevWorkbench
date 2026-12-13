@@ -8,7 +8,6 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
-using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
 
@@ -188,7 +187,6 @@ public partial class MainWindow : Window
         _activationRefresh.Stop();
         Vcs.Close();
         CodeReport.Close();
-        AiReview.Close();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }
@@ -283,7 +281,7 @@ public partial class MainWindow : Window
             ShowNotice(UiText.Get("版本控制操作仍在进行。"));
             return;
         }
-        if (MessageBox.Show(this, UiText.Get("切换语言会重新打开主窗口。是否继续？"), UiText.Get("语言"),
+        if (WorkbenchMessage.Show(this, UiText.Get("切换语言会重新打开主窗口。是否继续？"), UiText.Get("语言"),
                 MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
             return;
 
@@ -441,7 +439,7 @@ public partial class MainWindow : Window
 
     internal async Task BrowseWorkspaceAsync()
     {
-        var picker = new OpenFolderDialog { Title = UiText.Get("选择工作区目录") };
+        var picker = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.Folder) { Title = UiText.Get("选择工作区目录") };
         if (_workspace is { Availability: WorkspaceAvailability.Available } workspace)
             picker.InitialDirectory = workspace.Path;
         if (picker.ShowDialog(this) == true)
@@ -467,7 +465,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            var picker = new OpenFolderDialog { Title = UiText.Get("选择 Git 仓库目录") };
+            var picker = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.Folder) { Title = UiText.Get("选择 Git 仓库目录") };
             if (initialDirectory is not null)
                 picker.InitialDirectory = initialDirectory;
             if (picker.ShowDialog(this) != true)

@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using DevWorkbench.Core;
-using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
 
@@ -99,7 +98,7 @@ internal sealed class RepositoryAuthenticationDialog : WorkbenchDialog
             row.Children.Add(privateKey);
             browse.Click += (_, _) =>
             {
-                var picker = new OpenFileDialog { Title = UiText.Get("选择 OpenSSH 私钥"), CheckFileExists = true };
+                var picker = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.OpenFile) { Title = UiText.Get("选择 OpenSSH 私钥") };
                 if (picker.ShowDialog(this) == true)
                     privateKey.Text = picker.FileName;
             };

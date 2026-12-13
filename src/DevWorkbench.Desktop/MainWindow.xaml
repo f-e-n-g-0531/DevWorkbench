@@ -135,6 +135,10 @@
                         </MenuItem>
                     </MenuItem>
                     <MenuItem x:Name="GitOperationsMenu" Header="Git" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction" Visibility="Collapsed" />
+                        <MenuItem x:Name="GitPull" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction" Visibility="Collapsed" />
+                        <MenuItem x:Name="GitPush" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction" Visibility="Collapsed" />
+                        <Separator />
                         <MenuItem x:Name="GitBranchMenu" Header="{local:Text '分支'}">
                             <MenuItem x:Name="GitSwitchBranch" Header="{local:Text '切换分支…'}" Tag="SwitchBranch" Click="RunGitAction" />
                             <MenuItem x:Name="GitNewBranch" Header="{local:Text '新建分支…'}" Tag="NewBranch" Click="RunGitAction" />
@@ -196,33 +200,33 @@
                             <MenuItem Header="{local:Text '开始热修复分支…'}" Tag="GitFlowHotfixStart" Click="RunGitAction" />
                             <MenuItem Header="{local:Text '完成热修复分支…'}" Tag="GitFlowHotfixFinish" Click="RunGitAction" />
                         </MenuItem>
-                        <MenuItem Header="{local:Text 'GitHub 通知…'}" Click="ShowGitHubNotifications" />
                         <Separator />
-                        <MenuItem Header="{local:Text '从引用日志恢复…'}" Tag="RecoverBranch" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '继续当前操作…'}" Tag="Continue" Click="RunGitAction" />
-                        <MenuItem Header="{local:Text '中止当前操作…'}" Tag="Abort" Click="RunGitAction" />
+                        <MenuItem Header="{local:Text '操作与恢复'}">
+                            <MenuItem Header="{local:Text '继续当前操作…'}" Tag="Continue" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '中止当前操作…'}" Tag="Abort" Click="RunGitAction" />
+                            <Separator />
+                            <MenuItem Header="{local:Text '从引用日志恢复…'}" Tag="RecoverBranch" Click="RunGitAction" />
+                        </MenuItem>
+                        <MenuItem Header="{local:Text 'GitHub 通知…'}" Click="ShowGitHubNotifications" />
                     </MenuItem>
                     <MenuItem x:Name="SvnMenu" Header="SVN" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowSvnChanges" />
+                        <MenuItem x:Name="SvnUpdate" Header="{local:Text '更新工作副本'}" Click="UpdateSvn" Visibility="Collapsed" />
+                        <MenuItem x:Name="SvnCommit" Header="{local:Text '提交所选文件'}" Click="CommitSvnFiles" Visibility="Collapsed" />
                         <MenuItem x:Name="SvnAdd" Header="{local:Text '将所选文件加入版本控制'}" Click="AddSvnFiles" />
                         <Separator />
+                        <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowSvnChanges" />
                         <MenuItem Header="{local:Text '查看修订历史'}" Click="ShowSvnHistory" />
                         <MenuItem x:Name="SvnCompare" Header="{local:Text '比较修订…'}" Click="CompareSvnRevisions" />
                     </MenuItem>
-                    <MenuItem x:Name="GitFetch" Style="{StaticResource WorkbenchMenuBarItem}" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction" Visibility="Collapsed" />
-                    <MenuItem x:Name="GitPull" Style="{StaticResource WorkbenchMenuBarItem}" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction" Visibility="Collapsed" />
-                    <MenuItem x:Name="GitPush" Style="{StaticResource WorkbenchMenuBarItem}" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction" Visibility="Collapsed" />
-                    <MenuItem x:Name="SvnUpdate" Style="{StaticResource WorkbenchMenuBarItem}" Header="{local:Text '更新工作副本'}" Click="UpdateSvn" Visibility="Collapsed" />
-                    <MenuItem x:Name="SvnCommit" Style="{StaticResource WorkbenchMenuBarItem}" Header="{local:Text '提交所选文件'}" Click="CommitSvnFiles" Visibility="Collapsed" />
                     <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem Header="{local:Text 'AI 代码审查'}" Click="OpenAiReview" />
                         <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">
                             <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconHistory}" /></MenuItem.Icon>
                         </MenuItem>
                         <MenuItem x:Name="ReconnectButton" Header="{local:Text '连接任务宿主'}" Click="Reconnect" />
+                        <Separator />
+                        <MenuItem x:Name="CheckForUpdatesMenu" Header="{local:Text '检查更新…'}" Click="ShowUpdateWindow" />
                     </MenuItem>
                     <MenuItem Header="{local:Text '设置'}" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem Header="{local:Text 'AI 审查配置…'}" Click="ConfigureAiReview" />
                         <MenuItem Header="{local:Text '外观'}">
                             <MenuItem x:Name="DarkThemeOption" Header="{local:Text '深色'}" Tag="Dark" IsCheckable="True" Click="ChangeTheme" />
                             <MenuItem x:Name="LightThemeOption" Header="{local:Text '浅色'}" Tag="Light" IsCheckable="True" Click="ChangeTheme" />
@@ -250,8 +254,6 @@
                             <MenuItem x:Name="Utf8EncodingOption" Header="UTF-8 / BOM" Tag="Utf8" IsCheckable="True" Click="ChangeDiffEncoding" />
                             <MenuItem x:Name="GbkEncodingOption" Header="GBK" Tag="Gbk" IsCheckable="True" Click="ChangeDiffEncoding" />
                         </MenuItem>
-                        <Separator />
-                        <MenuItem x:Name="CheckForUpdatesMenu" Header="{local:Text '检查更新…'}" Click="ShowUpdateWindow" />
                     </MenuItem>
                 </Menu>
             </DockPanel>
@@ -282,9 +284,6 @@
             </TabItem>
             <TabItem x:Name="CodeReportTab" Header="{local:Text '代码报告'}" Tag="{StaticResource IconChanges}">
                 <local:CodeReportView x:Name="CodeReport" />
-            </TabItem>
-            <TabItem x:Name="AiReviewTab" Header="{local:Text 'AI 代码审查'}" Tag="{StaticResource IconChanges}">
-                <local:AiReviewView x:Name="AiReview" />
             </TabItem>
         </TabControl>
     </DockPanel>

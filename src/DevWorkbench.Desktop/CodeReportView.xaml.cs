@@ -5,7 +5,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Xml;
 using DevWorkbench.Core;
-using Microsoft.Win32;
 
 namespace DevWorkbench.Desktop;
 
@@ -183,7 +182,7 @@ public partial class CodeReportView : UserControl
         if (_workspace is not { } workspace || _markdown is not { Length: > 0 } markdown)
             return;
 
-        var dialog = new SaveFileDialog
+        var dialog = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.SaveFile)
         {
             Filter = UiText.Get("Markdown 文件 (*.md)|*.md"),
             DefaultExt = ".md",

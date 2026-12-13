@@ -293,7 +293,7 @@ public partial class VcsView
                         "fixup" => UiText.Get("将此提交的改动合并到父提交，保留父提交的说明。"),
                         _ => UiText.Get("从当前分支的历史中移除此提交。")
                     };
-                    if (MessageBox.Show(owner, $"{summary}\n\n{description}", UiText.Get("交互式变基"),
+                    if (WorkbenchMessage.Show(owner, $"{summary}\n\n{description}", UiText.Get("交互式变基"),
                             MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK)
                         return;
                 }

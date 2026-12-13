@@ -22,6 +22,12 @@
     <SolidColorBrush x:Key="WorkbenchDiffAddedText" Color="#B9E8CC" />
     <SolidColorBrush x:Key="WorkbenchDiffRemoved" Color="#382830" />
     <SolidColorBrush x:Key="WorkbenchDiffRemovedText" Color="#F2C0CB" />
+    <SolidColorBrush x:Key="WorkbenchDiffModified" Color="#26364C" />
+    <SolidColorBrush x:Key="WorkbenchDiffModifiedText" Color="#B8D4FF" />
+    <SolidColorBrush x:Key="WorkbenchDiffConflict" Color="#493528" />
+    <SolidColorBrush x:Key="WorkbenchDiffConflictText" Color="#FFD0A6" />
+    <SolidColorBrush x:Key="WorkbenchDiffUntracked" Color="#352D46" />
+    <SolidColorBrush x:Key="WorkbenchDiffUntrackedText" Color="#D8C8FF" />
     <SolidColorBrush x:Key="WorkbenchDiffGutter" Color="#1B2029" />
     <SolidColorBrush x:Key="WorkbenchHistoryStripe" Color="#191E27" />
     <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#394670" />
@@ -323,21 +329,22 @@
         <Setter Property="Background" Value="{DynamicResource WorkbenchPanel}" />
         <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
         <Setter Property="MinHeight" Value="26" />
-    </Style>
-    <Style x:Key="CompactComboBox" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
                     <Grid>
                         <ToggleButton x:Name="Opener" Focusable="False" ClickMode="Press" Padding="0,0"
+                                      Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                                       IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" />
                         <ContentPresenter x:Name="SelectedContent" Margin="7,1,23,1" IsHitTestVisible="False" VerticalAlignment="Center"
+                                          TextElement.Foreground="{TemplateBinding Foreground}"
                                           Content="{TemplateBinding SelectionBoxItem}"
                                           ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                                           ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
                                           ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
                         <TextBox x:Name="PART_EditableTextBox" Style="{StaticResource HintTextBox}"
-                                 Background="{DynamicResource WorkbenchPanel}" BorderThickness="0" Margin="2,2,22,2"
+                                 Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}"
+                                 BorderThickness="0" Margin="2,2,22,2"
                                  Padding="5,3" VerticalContentAlignment="Center" Visibility="Collapsed"
                                  IsReadOnly="{TemplateBinding IsReadOnly}" />
                         <TextBlock Text="▾" Foreground="{DynamicResource WorkbenchMuted}" HorizontalAlignment="Right"
@@ -347,7 +354,7 @@
                             <Border Background="{DynamicResource WorkbenchPanel}" BorderBrush="{DynamicResource WorkbenchStrongLine}"
                                     BorderThickness="1" CornerRadius="6" Padding="2" MinWidth="{TemplateBinding ActualWidth}">
                                 <ScrollViewer CanContentScroll="True" MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                                    <ItemsPresenter />
+                                    <ItemsPresenter x:Name="ItemsPresenter" />
                                 </ScrollViewer>
                             </Border>
                         </Popup>
@@ -368,8 +375,11 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <Style x:Key="CompactComboBox" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}" />
     <Style TargetType="ComboBoxItem">
         <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="Padding" Value="8,5" />
+        <Setter Property="MinHeight" Value="28" />
     </Style>
     <Style TargetType="ScrollBar">
         <Setter Property="Background" Value="{DynamicResource WorkbenchEditor}" />
@@ -425,7 +435,7 @@
     <Style TargetType="DataGrid">
         <Setter Property="Background" Value="{DynamicResource WorkbenchEditor}" />
         <Setter Property="RowBackground" Value="{DynamicResource WorkbenchEditor}" />
-        <Setter Property="AlternatingRowBackground" Value="{DynamicResource WorkbenchEditor}" />
+        <Setter Property="AlternatingRowBackground" Value="{DynamicResource WorkbenchHistoryStripe}" />
         <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
         <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
         <Setter Property="BorderThickness" Value="0" />
