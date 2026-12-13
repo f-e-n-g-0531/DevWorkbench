@@ -101,7 +101,7 @@ public partial class MainWindow
         modelActions.Children.Add(fetchModels);
         modelTitle.Children.Add(new TextBlock { Text = UiText.Get("模型"), FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         panel.Children.Add(modelTitle);
-        panel.Children.Add(Hint("模型 ID、显示名称、上下文/输出上限和推理档位由服务商提供；图片能力仅记录，代码审查目前发送文本差异。"));
+        panel.Children.Add(Hint("上下文 128000、最大输出 4096 为可编辑建议值，不代表服务商规格；获取模型可更新模型信息。图片能力仅记录，代码审查目前发送文本差异。"));
 
         var modelGrid = new DataGrid
         {
@@ -238,6 +238,8 @@ public partial class MainWindow
         {
             if (!TrySaveActive())
                 return;
+            if (!TryPersistSettings())
+                return;
             fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = false;
             notice.Text = UiText.Get("正在测试 AI 接口…");
             try
@@ -272,20 +274,30 @@ public partial class MainWindow
             if (!TrySaveActive())
                 return;
             profilePicker.SelectedItem = active;
-            try
+            if (TryPersistSettings())
             {
-                _session.RememberAiReviewSettings(saved.WithProfiles(profiles, active.Id));
                 ShowNotice();
                 dialog.DialogResult = true;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
-            {
-                notice.Text = UiText.Get("无法保存 AI 审查配置。请检查用户配置目录的写入权限和磁盘空间后重试。");
             }
         };
 
         profilePicker.SelectedItem = active;
         LoadProfile(active);
+        bool TryPersistSettings()
+        {
+            try
+            {
+                saved = saved.WithProfiles(profiles, active.Id);
+                _session.RememberAiReviewSettings(saved);
+                UpdateKeyState();
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                notice.Text = UiText.Get("无法保存 AI 审查配置。请检查用户配置目录的写入权限和磁盘空间后重试。");
+                return false;
+            }
+        }
         dialog.ShowDialog();
 
         bool TrySaveActive()

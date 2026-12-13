@@ -7,8 +7,8 @@ internal sealed class AiReviewModelEditor(AiReviewModel model)
 {
     public string Id { get; set; } = model.Id;
     public string DisplayName { get; set; } = model.DisplayName;
-    public string ContextTokens { get; set; } = model.ContextTokens?.ToString(CultureInfo.InvariantCulture) ?? "";
-    public string MaxOutputTokens { get; set; } = model.MaxOutputTokens?.ToString(CultureInfo.InvariantCulture) ?? "";
+    public string ContextTokens { get; set; } = (model.ContextTokens ?? 128000).ToString(CultureInfo.InvariantCulture);
+    public string MaxOutputTokens { get; set; } = (model.MaxOutputTokens ?? 4096).ToString(CultureInfo.InvariantCulture);
     public string ReasoningEffort { get; set; } = model.ReasoningEffort;
     public bool SupportsImages { get; set; } = model.SupportsImages;
 
