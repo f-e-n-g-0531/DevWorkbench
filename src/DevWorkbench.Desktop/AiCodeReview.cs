@@ -100,8 +100,6 @@ internal sealed class AiReviewTimeoutException(string message) : Exception(messa
 
 internal static class AiCodeReview
 {
-    internal const int MaximumPatchBytes = 96 * 1024;
-    internal const int MaximumRequestBytes = 128 * 1024;
     internal const int MaximumResponseBytes = 1024 * 1024;
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(90);
 
@@ -116,7 +114,6 @@ internal static class AiCodeReview
         DiffEncoding encoding, CancellationToken token, VcsCommit? commit = null, string? parent = null, RevisionPair? comparison = null)
     {
         var input = new StringBuilder();
-        var size = 0;
         var skipped = new List<string>();
         foreach (var file in files)
         {
@@ -129,8 +126,6 @@ internal static class AiCodeReview
                 skipped.Add(file.Label);
                 continue;
             }
-            if (patch.Content.Length > MaximumPatchBytes)
-                throw TooLarge();
             var text = VcsReader.DisplayPatch(patch, encoding, repository.Kind, out var decodingErrors);
             if (decodingErrors)
             {
@@ -138,9 +133,6 @@ internal static class AiCodeReview
                 continue;
             }
             var entry = $"File: {file.Label} ({file.Group}){Environment.NewLine}{text}{Environment.NewLine}";
-            size += Encoding.UTF8.GetByteCount(entry);
-            if (size > MaximumPatchBytes)
-                throw TooLarge();
             input.Append(entry);
         }
         if (skipped.Count > 0)
@@ -150,15 +142,10 @@ internal static class AiCodeReview
         return input.ToString();
     }
 
-    private static InvalidDataException TooLarge() =>
-        new(UiText.Get("所选差异超过 96 KiB，请缩小审查范围。"));
-
     internal static void CheckInputSize(string patch)
     {
         if (string.IsNullOrWhiteSpace(patch))
             throw new InvalidDataException(UiText.Get("没有可审查的文本差异。"));
-        if (Encoding.UTF8.GetByteCount(patch) > MaximumPatchBytes)
-            throw TooLarge();
     }
 
     internal static HttpClientHandler CreateHandler() => new()
@@ -276,9 +263,6 @@ internal static class AiCodeReview
         token.ThrowIfCancellationRequested();
 
         var requestBody = CreateRequestBody(profile, model, patch, language);
-        if (requestBody.Length > MaximumRequestBytes)
-            throw new InvalidDataException(UiText.Get("AI 请求超过 128 KiB 上限，请缩短模型名称或缩小审查范围。"));
-
         using var request = new HttpRequestMessage(HttpMethod.Post, address);
         ApplyAuthentication(request, profile);
         request.Content = new ByteArrayContent(requestBody);
