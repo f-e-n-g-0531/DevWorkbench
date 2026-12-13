@@ -13,9 +13,9 @@ internal sealed record AiReviewConfirmation(string ServiceAddress, string Servic
 
     internal static AiReviewConfirmation Create(string scope, AiReviewSettings settings, string patch)
     {
-        if (settings.Address is not { } address || !settings.IsConfigured)
+        if (settings.ActiveProfile is not { IsConfigured: true, RequestAddress: { } address, DefaultModel: { } model } profile)
             throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
-        return new(address.AbsoluteUri, address.Host, settings.Model, scope,
+        return new(address.AbsoluteUri, address.Host, model.Label, scope,
             AiReviewWorkflow.BuildRepositoryScopeHint(scope), Encoding.UTF8.GetByteCount(patch));
     }
 }
@@ -53,7 +53,7 @@ internal static class AiReviewWorkflow
             budget.Token.ThrowIfCancellationRequested();
             sent = true;
             progress?.Report(new(AiReviewStage.WaitingForAi, UiText.Get("正在等待 AI 审查…")));
-            var report = await AiCodeReview.ReviewAsync(settings, patch, ReviewLanguage, budget.Token);
+            var report = await AiCodeReview.ReviewAsync(settings.ActiveProfile!, patch, ReviewLanguage, budget.Token);
             budget.Token.ThrowIfCancellationRequested();
             return Result(AiReviewStage.Completed, UiText.Get("审查完成。"), report);
         }

@@ -5,17 +5,91 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed record AiReviewSettings(string Endpoint = "", string Model = "", string ApiKey = "")
+internal enum AiReviewProtocol
 {
-    internal bool IsConfigured => Address is not null && !string.IsNullOrWhiteSpace(Model)
+    OpenAiChatCompletions,
+    OpenAiResponses,
+    AnthropicMessages,
+    GeminiGenerateContent
+}
+
+internal sealed record AiReviewModel(string Id, string DisplayName = "", int? ContextTokens = null,
+    int? MaxOutputTokens = null, string ReasoningEffort = "", bool SupportsImages = false)
+{
+    [JsonIgnore]
+    internal string Label => string.IsNullOrWhiteSpace(DisplayName) ? Id : $"{DisplayName} ({Id})";
+}
+
+internal sealed record AiReviewProfile(string Id, string Name, AiReviewProtocol Protocol, string Endpoint,
+    string ApiKey, AiReviewModel[] Models, string DefaultModelId)
+{
+    [JsonIgnore]
+    internal Uri? BaseAddress => AiReviewSettings.ValidateAddress(Endpoint);
+
+    [JsonIgnore]
+    internal AiReviewModel[] ModelCatalog => Models ?? [];
+
+    [JsonIgnore]
+    internal AiReviewModel? DefaultModel => ModelCatalog.FirstOrDefault(model => model.Id == DefaultModelId);
+
+    [JsonIgnore]
+    internal bool IsConfigured => BaseAddress is not null && DefaultModel is not null
         && ApiKey is not null && ApiKey.All(character => character is >= (char)33 and <= (char)126);
 
-    internal Uri? Address => Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri)
+    [JsonIgnore]
+    internal Uri? RequestAddress
+    {
+        get
+        {
+            if (BaseAddress is not { } address || DefaultModel is not { } model)
+                return null;
+            var path = address.AbsolutePath.TrimEnd('/');
+            var route = Protocol switch
+            {
+                AiReviewProtocol.OpenAiChatCompletions => path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
+                    ? "" : "/chat/completions",
+                AiReviewProtocol.OpenAiResponses => path.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)
+                    ? "" : "/responses",
+                AiReviewProtocol.AnthropicMessages => path.EndsWith("/messages", StringComparison.OrdinalIgnoreCase)
+                    ? "" : path.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? "/messages" : "/v1/messages",
+                AiReviewProtocol.GeminiGenerateContent => $"/v1beta/models/{Uri.EscapeDataString(model.Id)}:generateContent",
+                _ => throw new InvalidDataException(UiText.Get("不支持此 AI 接口协议。"))
+            };
+            var builder = new UriBuilder(address) { Path = path + route, Query = "", Fragment = "" };
+            return builder.Uri;
+        }
+    }
+}
+
+internal sealed record AiReviewSettings(string Endpoint = "", string Model = "", string ApiKey = "",
+    AiReviewProfile[]? Profiles = null, string ActiveProfileId = "")
+{
+    [JsonIgnore]
+    internal AiReviewProfile[] EffectiveProfiles => Profiles is { Length: > 0 } ? Profiles :
+        !string.IsNullOrEmpty(Endpoint) || !string.IsNullOrEmpty(Model) || !string.IsNullOrEmpty(ApiKey)
+            ? [new("legacy-openai", "默认服务", AiReviewProtocol.OpenAiChatCompletions, Endpoint ?? "", ApiKey ?? "",
+                string.IsNullOrWhiteSpace(Model) ? [] : [new(Model)], Model ?? "")] : [];
+
+    [JsonIgnore]
+    internal AiReviewProfile? ActiveProfile => EffectiveProfiles.FirstOrDefault(profile => profile.Id == ActiveProfileId)
+        ?? EffectiveProfiles.FirstOrDefault();
+
+    [JsonIgnore]
+    internal bool IsConfigured => ActiveProfile?.IsConfigured == true;
+
+    [JsonIgnore]
+    internal Uri? Address => ValidateAddress(ActiveProfile?.Endpoint ?? Endpoint);
+
+    internal AiReviewSettings WithProfiles(IEnumerable<AiReviewProfile> profiles, string activeProfileId) =>
+        new(Profiles: profiles.ToArray(), ActiveProfileId: activeProfileId);
+
+    internal static Uri? ValidateAddress(string? endpoint) => Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
         && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 && uri.Query.Length == 0
-        && Endpoint.IndexOfAny(['?', '#']) < 0
+        && endpoint.IndexOfAny(['?', '#']) < 0
         && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)
             ? uri : null;
 }
@@ -34,7 +108,8 @@ internal static class AiCodeReview
     private static readonly HttpClient Client = CreateClient(CreateHandler());
     private static readonly JsonSerializerOptions RequestJson = new(JsonSerializerOptions.Web)
     {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
     internal static async Task<string> CollectAsync(VcsRepository repository, IEnumerable<VcsChange> files,
@@ -101,6 +176,9 @@ internal static class AiCodeReview
     internal static Task<AiReviewReport> ReviewAsync(AiReviewSettings settings, string patch, string language,
         CancellationToken token) => ReviewAsync(settings, patch, language, token, Client);
 
+    internal static Task<AiReviewReport> ReviewAsync(AiReviewProfile profile, string patch, string language,
+        CancellationToken token) => ReviewAsync(profile, patch, language, token, Client);
+
     internal static async Task<AiReviewReport> ReviewAsync(AiReviewSettings settings, string patch, string language,
         CancellationToken token, HttpMessageHandler handler)
     {
@@ -111,26 +189,25 @@ internal static class AiCodeReview
     internal static async Task<AiReviewReport> ReviewAsync(AiReviewSettings settings, string patch, string language,
         CancellationToken token, HttpClient client)
     {
-        if (settings.Address is not { } address || !settings.IsConfigured)
+        if (settings.ActiveProfile is not { } profile)
+            throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
+        return await ReviewAsync(profile, patch, language, token, client);
+    }
+
+    internal static async Task<AiReviewReport> ReviewAsync(AiReviewProfile profile, string patch, string language,
+        CancellationToken token, HttpClient client)
+    {
+        if (profile.RequestAddress is not { } address || !profile.IsConfigured || profile.DefaultModel is not { } model)
             throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
         CheckInputSize(patch);
         token.ThrowIfCancellationRequested();
 
-        var requestBody = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            model = settings.Model,
-            messages = new[]
-            {
-                new { role = "system", content = SystemPrompt(language) },
-                new { role = "user", content = patch }
-            }
-        }, RequestJson);
+        var requestBody = CreateRequestBody(profile, model, patch, language);
         if (requestBody.Length > MaximumRequestBytes)
             throw new InvalidDataException(UiText.Get("AI 请求超过 128 KiB 上限，请缩短模型名称或缩小审查范围。"));
 
         using var request = new HttpRequestMessage(HttpMethod.Post, address);
-        if (!string.IsNullOrWhiteSpace(settings.ApiKey))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
+        ApplyAuthentication(request, profile);
         request.Content = new ByteArrayContent(requestBody);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
 
@@ -142,7 +219,7 @@ internal static class AiCodeReview
             if (!response.IsSuccessStatusCode)
                 throw new InvalidDataException(UiText.Format("AI 接口请求失败（HTTP {0}）。", (int)response.StatusCode));
             var responseBody = await ReadResponseBytesAsync(response.Content, timeout.Token);
-            return ParseResponse(responseBody);
+            return ParseResponse(responseBody, profile.Protocol);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -155,6 +232,71 @@ internal static class AiCodeReview
         catch (IOException)
         {
             throw new InvalidDataException(UiText.Get("无法连接 AI 接口或读取响应。"));
+        }
+    }
+
+    internal static byte[] CreateRequestBody(AiReviewProfile profile, AiReviewModel model, string patch, string language)
+    {
+        var prompt = SystemPrompt(language);
+        object payload = profile.Protocol switch
+        {
+            AiReviewProtocol.OpenAiChatCompletions => new
+            {
+                model = model.Id,
+                messages = new[] { new { role = "system", content = prompt }, new { role = "user", content = patch } },
+                max_tokens = model.MaxOutputTokens,
+                reasoning_effort = Optional(model.ReasoningEffort)
+            },
+            AiReviewProtocol.OpenAiResponses => new
+            {
+                model = model.Id,
+                input = new[]
+                {
+                    new { role = "system", content = new[] { new { type = "input_text", text = prompt } } },
+                    new { role = "user", content = new[] { new { type = "input_text", text = patch } } }
+                },
+                max_output_tokens = model.MaxOutputTokens,
+                reasoning = Optional(model.ReasoningEffort) is { } effort ? new { effort } : null
+            },
+            AiReviewProtocol.AnthropicMessages => new
+            {
+                model = model.Id,
+                system = prompt,
+                messages = new[] { new { role = "user", content = patch } },
+                max_tokens = model.MaxOutputTokens ?? 4096
+            },
+            AiReviewProtocol.GeminiGenerateContent => new
+            {
+                systemInstruction = new { parts = new[] { new { text = prompt } } },
+                contents = new[] { new { role = "user", parts = new[] { new { text = patch } } } },
+                generationConfig = model.MaxOutputTokens is { } outputTokens
+                    ? new { responseMimeType = "application/json", maxOutputTokens = (int?)outputTokens }
+                    : new { responseMimeType = "application/json", maxOutputTokens = (int?)null }
+            },
+            _ => throw new InvalidDataException(UiText.Get("不支持此 AI 接口协议。"))
+        };
+        return JsonSerializer.SerializeToUtf8Bytes(payload, RequestJson);
+
+        static string? Optional(string value) => string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    private static void ApplyAuthentication(HttpRequestMessage request, AiReviewProfile profile)
+    {
+        if (string.IsNullOrEmpty(profile.ApiKey))
+            return;
+        switch (profile.Protocol)
+        {
+            case AiReviewProtocol.OpenAiChatCompletions:
+            case AiReviewProtocol.OpenAiResponses:
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", profile.ApiKey);
+                break;
+            case AiReviewProtocol.AnthropicMessages:
+                request.Headers.TryAddWithoutValidation("x-api-key", profile.ApiKey);
+                request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                break;
+            case AiReviewProtocol.GeminiGenerateContent:
+                request.Headers.TryAddWithoutValidation("x-goog-api-key", profile.ApiKey);
+                break;
         }
     }
 
@@ -194,7 +336,7 @@ internal static class AiCodeReview
         }
     }
 
-    private static AiReviewReport ParseResponse(byte[] responseBody)
+    internal static AiReviewReport ParseResponse(byte[] responseBody, AiReviewProtocol protocol = AiReviewProtocol.OpenAiChatCompletions)
     {
         if (responseBody.Length == 0)
             throw InvalidResponse();
@@ -202,24 +344,7 @@ internal static class AiCodeReview
         {
             using var response = JsonDocument.Parse(responseBody);
             var root = response.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("choices", out var choices)
-                || choices.ValueKind != JsonValueKind.Array
-                || choices.GetArrayLength() == 0
-                || choices[0].ValueKind != JsonValueKind.Object)
-                throw InvalidResponse();
-
-            var choice = choices[0];
-            if (choice.TryGetProperty("finish_reason", out var finishReason)
-                && finishReason.ValueKind == JsonValueKind.String
-                && string.Equals(finishReason.GetString(), "length", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException(UiText.Get("AI 响应因长度限制被截断，请缩小审查范围后重试。"));
-
-            if (!choice.TryGetProperty("message", out var message)
-                || message.ValueKind != JsonValueKind.Object
-                || !message.TryGetProperty("content", out var content))
-                throw InvalidResponse();
-            var text = ReadMessageContent(content);
+            var text = ReadProtocolText(root, protocol);
             if (string.IsNullOrWhiteSpace(text))
                 throw InvalidResponse();
 
@@ -253,6 +378,110 @@ internal static class AiCodeReview
             throw InvalidResponse();
         }
     }
+
+    private static string? ReadProtocolText(JsonElement root, AiReviewProtocol protocol)
+    {
+        switch (protocol)
+        {
+            case AiReviewProtocol.OpenAiChatCompletions:
+                if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array
+                    && choices.GetArrayLength() > 0 && choices[0].ValueKind == JsonValueKind.Object)
+                {
+                    var choice = choices[0];
+                    if (IsTruncated(choice, "finish_reason", "length"))
+                        throw TruncatedResponse();
+                    return choice.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object
+                        && message.TryGetProperty("content", out var content) ? ReadMessageContent(content) : null;
+                }
+                return null;
+            case AiReviewProtocol.OpenAiResponses:
+                if (root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
+                    && status.GetString() == "incomplete")
+                    throw TruncatedResponse();
+                if (root.TryGetProperty("output_text", out var outputText) && outputText.ValueKind == JsonValueKind.String)
+                    return outputText.GetString();
+                return root.TryGetProperty("output", out var output) ? ReadTextParts(output, "content", "text") : null;
+            case AiReviewProtocol.AnthropicMessages:
+                if (IsTruncated(root, "stop_reason", "max_tokens"))
+                    throw TruncatedResponse();
+                return root.TryGetProperty("content", out var blocks) ? ReadTypedTextParts(blocks, "text") : null;
+            case AiReviewProtocol.GeminiGenerateContent:
+                if (root.TryGetProperty("candidates", out var candidates) && candidates.ValueKind == JsonValueKind.Array
+                    && candidates.GetArrayLength() > 0 && candidates[0].ValueKind == JsonValueKind.Object
+                    && IsTruncated(candidates[0], "finishReason", "MAX_TOKENS"))
+                    throw TruncatedResponse();
+                if (!root.TryGetProperty("candidates", out var geminiCandidates)
+                    || geminiCandidates.ValueKind != JsonValueKind.Array)
+                    return null;
+                var geminiText = new StringBuilder();
+                foreach (var candidate in geminiCandidates.EnumerateArray())
+                    if (candidate.ValueKind == JsonValueKind.Object
+                        && candidate.TryGetProperty("content", out var candidateContent)
+                        && candidateContent.ValueKind == JsonValueKind.Object
+                        && candidateContent.TryGetProperty("parts", out var parts))
+                        AppendTextParts(geminiText, parts, "text");
+                return geminiText.Length == 0 ? null : geminiText.ToString();
+            default:
+                throw new InvalidDataException(UiText.Get("不支持此 AI 接口协议。"));
+        }
+    }
+
+    private static bool IsTruncated(JsonElement element, string property, string value) =>
+        element.TryGetProperty(property, out var result) && result.ValueKind == JsonValueKind.String
+        && string.Equals(result.GetString(), value, StringComparison.OrdinalIgnoreCase);
+
+    private static string? ReadTextParts(JsonElement root, string containerProperty, string textProperty)
+    {
+        if (root.ValueKind != JsonValueKind.Array)
+            return null;
+        var text = new StringBuilder();
+        foreach (var item in root.EnumerateArray())
+        {
+            var container = item;
+            if (containerProperty.Length > 0 && (!item.TryGetProperty(containerProperty, out container)
+                || container.ValueKind != JsonValueKind.Array))
+                continue;
+            if (container.ValueKind == JsonValueKind.Object)
+            {
+                if (container.TryGetProperty(textProperty, out var value) && value.ValueKind == JsonValueKind.String)
+                    AppendText(text, value.GetString());
+                continue;
+            }
+            if (container.ValueKind != JsonValueKind.Array)
+                continue;
+            AppendTextParts(text, container, textProperty);
+        }
+        return text.Length == 0 ? null : text.ToString();
+
+    }
+
+    private static void AppendTextParts(StringBuilder text, JsonElement parts, string textProperty)
+    {
+        if (parts.ValueKind != JsonValueKind.Array)
+            return;
+        foreach (var part in parts.EnumerateArray())
+        {
+            if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty(textProperty, out var value)
+                || value.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(value.GetString()))
+                continue;
+            AppendText(text, value.GetString());
+        }
+    }
+
+    private static void AppendText(StringBuilder text, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return;
+        if (text.Length > 0)
+            text.AppendLine();
+        text.Append(value);
+    }
+
+    private static string? ReadTypedTextParts(JsonElement blocks, string textProperty) =>
+        ReadTextParts(blocks, "", textProperty);
+
+    private static InvalidDataException TruncatedResponse() =>
+        new(UiText.Get("AI 响应因长度限制被截断，请缩小审查范围后重试。"));
 
     private static string? ReadMessageContent(JsonElement content)
     {

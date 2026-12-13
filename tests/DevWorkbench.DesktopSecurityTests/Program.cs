@@ -40,6 +40,22 @@ try
     Require(loaded == settings, "DPAPI round-trip did not preserve the AI settings.");
     Console.WriteLine("PASS: CurrentUser DPAPI round-trip keeps the API key out of persisted files");
 
+    var profiles = new AiReviewSettings().WithProfiles(
+    [
+        new("first", "First", AiReviewProtocol.OpenAiResponses, "https://api.example.invalid/v1", apiKey,
+            [new("model-one", "Model One", 100_000, 4_000, "high", true)], "model-one"),
+        new("second", "Second", AiReviewProtocol.GeminiGenerateContent, "https://generativelanguage.example.invalid", apiKey,
+            [new("model-two")], "model-two")
+    ], "second");
+    session.RememberAiReviewSettings(profiles);
+    var loadedProfiles = session.ReadAiReviewSettings();
+    Require(loadedProfiles.ActiveProfile?.Id == "second" && loadedProfiles.EffectiveProfiles.Length == 2
+        && loadedProfiles.EffectiveProfiles[0].Models[0].SupportsImages,
+        "DPAPI round-trip did not preserve profile selection and model metadata.");
+    Require(!Contains(File.ReadAllBytes(path), Encoding.UTF8.GetBytes(apiKey)),
+        "Multi-profile settings stored an API key in plaintext.");
+    Console.WriteLine("PASS: multiple profiles and model metadata persist under DPAPI protection");
+
     var blockedPath = path + ".blocked";
     Directory.CreateDirectory(blockedPath);
     var blockedSettings = settings with { ApiKey = apiKey };
@@ -177,6 +193,7 @@ static void TestClientPolicy()
 static async Task TestRequestAndResponsePolicy(AiReviewSettings settings, string apiKey)
 {
     const string patch = "diff --git a/file.cs b/file.cs\n-old\n+new";
+    await TestProtocols(patch, apiKey);
     foreach (var endpoint in new[]
              {
                  "http://api.example.invalid/v1/chat/completions",
@@ -338,6 +355,48 @@ static async Task TestRequestAndResponsePolicy(AiReviewSettings settings, string
     Console.WriteLine("PASS: AI request limits, Authorization-only key, strict parsing, and safe errors are enforced");
 }
 
+static async Task TestProtocols(string patch, string apiKey)
+{
+    var cases = new[]
+    {
+        (AiReviewProtocol.OpenAiResponses, "https://api.example.invalid/v1", "https://api.example.invalid/v1/responses",
+            "{\"output_text\":" + JsonSerializer.Serialize(ReportJson("Responses")) + "}", "Authorization", "Bearer"),
+        (AiReviewProtocol.AnthropicMessages, "https://api.example.invalid", "https://api.example.invalid/v1/messages",
+            "{\"content\":[{\"type\":\"text\",\"text\":" + JsonSerializer.Serialize(ReportJson("Anthropic")) + "}],\"stop_reason\":\"end_turn\"}", "x-api-key", apiKey),
+        (AiReviewProtocol.GeminiGenerateContent, "https://generativelanguage.example.invalid", "https://generativelanguage.example.invalid/v1beta/models/gemini-test:generateContent",
+            "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":" + JsonSerializer.Serialize(ReportJson("Gemini")) + "}]},\"finishReason\":\"STOP\"}]}", "x-goog-api-key", apiKey)
+    };
+    foreach (var (protocol, endpoint, expectedAddress, responseJson, authHeader, _) in cases)
+    {
+        var profile = new AiReviewProfile("test", "Test", protocol, endpoint, apiKey,
+            [new("gemini-test", MaxOutputTokens: 2000, ReasoningEffort: "high")], "gemini-test");
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(JsonResponse(responseJson)));
+        using var client = AiCodeReview.CreateClient(handler);
+        var report = await AiCodeReview.ReviewAsync(profile, patch, "English", default, client);
+        Require(report.Changes == protocol switch
+        {
+            AiReviewProtocol.OpenAiResponses => "Responses",
+            AiReviewProtocol.AnthropicMessages => "Anthropic",
+            _ => "Gemini"
+        }, $"{protocol} response was not parsed.");
+        Require(handler.Address?.AbsoluteUri == expectedAddress, $"{protocol} generated the wrong request URL.");
+        Require(handler.Headers.TryGetValue(authHeader, out var sentKey)
+            && sentKey == (authHeader == "Authorization" ? $"Bearer {apiKey}" : apiKey),
+            $"{protocol} did not use the expected authentication header.");
+        Require(handler.Body is not null && !handler.Body.Contains(apiKey, StringComparison.Ordinal),
+            $"{protocol} included the API key in the request body.");
+        if (protocol == AiReviewProtocol.GeminiGenerateContent)
+            Require(handler.Address?.AbsolutePath.Contains("/models/gemini-test:generateContent", StringComparison.Ordinal) == true,
+                "Gemini omitted the configured model ID from its request path.");
+        else
+        {
+            using var request = JsonDocument.Parse(handler.Body!);
+            Require(request.RootElement.GetProperty("model").GetString() == "gemini-test",
+                $"{protocol} omitted the configured model ID.");
+        }
+    }
+}
+
 static async Task TestCancellation(AiReviewSettings settings)
 {
     using var cancellation = new CancellationTokenSource();
@@ -445,11 +504,16 @@ sealed class StubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, 
     internal int Calls { get; private set; }
     internal string? Body { get; private set; }
     internal AuthenticationHeaderValue? Authorization { get; private set; }
+    internal Uri? Address { get; private set; }
+    internal Dictionary<string, string> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
+        Address = request.RequestUri;
         Authorization = request.Headers.Authorization;
+        foreach (var header in request.Headers)
+            Headers[header.Key] = string.Join(",", header.Value);
         Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
         return await respond(request, cancellationToken);
     }
