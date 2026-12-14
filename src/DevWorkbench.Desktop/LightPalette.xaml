@@ -2,26 +2,29 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <SolidColorBrush x:Key="WorkbenchChrome" Color="#F7F8FA" />
     <SolidColorBrush x:Key="WorkbenchEditor" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="WorkbenchSidebar" Color="#F4F5F7" />
-    <SolidColorBrush x:Key="WorkbenchPanel" Color="#ECEEF1" />
-    <SolidColorBrush x:Key="WorkbenchLine" Color="#DADDE3" />
-    <SolidColorBrush x:Key="WorkbenchStrongLine" Color="#9FAEC3" />
-    <SolidColorBrush x:Key="WorkbenchText" Color="#21252C" />
-    <SolidColorBrush x:Key="WorkbenchMuted" Color="#586373" />
-    <SolidColorBrush x:Key="WorkbenchHover" Color="#E9EEF5" />
-    <SolidColorBrush x:Key="WorkbenchSelected" Color="#DCEBFE" />
+    <SolidColorBrush x:Key="WorkbenchSidebar" Color="#F1F3F6" />
+    <SolidColorBrush x:Key="WorkbenchPanel" Color="#E8ECF1" />
+    <SolidColorBrush x:Key="WorkbenchLine" Color="#D8DDE5" />
+    <SolidColorBrush x:Key="WorkbenchStrongLine" Color="#9CAABA" />
+    <SolidColorBrush x:Key="WorkbenchText" Color="#1B212B" />
+    <SolidColorBrush x:Key="WorkbenchMuted" Color="#556272" />
+    <SolidColorBrush x:Key="WorkbenchHover" Color="#E4EAF1" />
+    <SolidColorBrush x:Key="WorkbenchSelected" Color="#DBECFF" />
     <SolidColorBrush x:Key="WorkbenchReferenceSelected" Color="#D4E7FF" />
     <SolidColorBrush x:Key="WorkbenchReferenceSelectedText" Color="#172F50" />
-    <SolidColorBrush x:Key="WorkbenchAccent" Color="#1262B9" />
+    <SolidColorBrush x:Key="WorkbenchAccent" Color="#0864C5" />
     <SolidColorBrush x:Key="WorkbenchAccentInk" Color="#FFFFFF" />
     <SolidColorBrush x:Key="WorkbenchAccentHover" Color="#1B4B8A" />
     <SolidColorBrush x:Key="WorkbenchWarning" Color="#87540B" />
-    <SolidColorBrush x:Key="WorkbenchSuccess" Color="#206746" />
+    <SolidColorBrush x:Key="WorkbenchSuccess" Color="#107552" />
+    <SolidColorBrush x:Key="WorkbenchDanger" Color="#AC2741" />
+    <SolidColorBrush x:Key="WorkbenchAddedGutter" Color="#C1EAD1" />
+    <SolidColorBrush x:Key="WorkbenchRemovedGutter" Color="#FFD1D6" />
     <SolidColorBrush x:Key="WorkbenchDiffAdded" Color="#E2F4E9" />
     <SolidColorBrush x:Key="WorkbenchDiffAddedText" Color="#196043" />
     <SolidColorBrush x:Key="WorkbenchDiffRemoved" Color="#FCE8E9" />
     <SolidColorBrush x:Key="WorkbenchDiffRemovedText" Color="#982C44" />
-    <SolidColorBrush x:Key="WorkbenchHistoryStripe" Color="#F8F9FB" />
+    <SolidColorBrush x:Key="WorkbenchHistoryStripe" Color="#F8FAFC" />
     <SolidColorBrush x:Key="WorkbenchDiffModified" Color="#E5EEFC" />
     <SolidColorBrush x:Key="WorkbenchDiffModifiedText" Color="#285A9B" />
     <SolidColorBrush x:Key="WorkbenchDiffConflict" Color="#FCE8D7" />

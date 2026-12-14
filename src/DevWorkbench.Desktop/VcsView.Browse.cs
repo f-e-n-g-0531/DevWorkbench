@@ -73,7 +73,7 @@ public partial class VcsView
 
     private void HandleVcsKey(object sender, KeyEventArgs e)
     {
-        if (RepositoryTabs.SelectedItem is not VcsRepository)
+        if (_fileHistoryCommit is not null || RepositoryTabs.SelectedItem is not VcsRepository)
             return;
         if (HandleFileShortcut(e) || HandleCommitShortcut(e))
             return;

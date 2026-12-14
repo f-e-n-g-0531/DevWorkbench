@@ -4,10 +4,7 @@ using System.Windows.Threading;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed record ChangeFolder(string Path, string Name, int Indent, bool Expanded, bool Staged)
-{
-    public string Label => $"{(Expanded ? "▾" : "▸")}  {Name}";
-}
+internal sealed record ChangeFolder(string Path, string Name, int Indent, bool Expanded, bool Staged);
 
 public partial class VcsView
 {
@@ -95,12 +92,13 @@ public partial class VcsView
             return;
         }
         var matchingPreview = visible is not null && preview is not null
-            ? files.FirstOrDefault(file => file.Path == preview.Path && file.Area == preview.Area
+            ? files.FirstOrDefault(file => file.Path == preview.Path && file.Area == preview.Area && file.SourceCommit?.Id == preview.SourceCommit?.Id
                 && visible.Contains(file))
             : null;
         var retained = ChangedFiles.SelectedItems.OfType<VcsChange>().FirstOrDefault()
             ?? StagedFiles.SelectedItems.OfType<VcsChange>().FirstOrDefault();
         _previewFile = matchingPreview ?? retained ?? files.FirstOrDefault(file => _rememberedFile is { } remembered && file.Path == remembered.Path
+            && file.SourceCommit?.Id == remembered.SourceCommit?.Id
             && file.Area == remembered.Area) ?? files.FirstOrDefault(file => file.Path == _rememberedFile?.Path)
             ?? files.FirstOrDefault();
         if (_previewFile is not null && !FilesList(_previewFile).Items.Contains(_previewFile))

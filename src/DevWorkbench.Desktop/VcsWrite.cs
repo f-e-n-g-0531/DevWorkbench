@@ -8,6 +8,39 @@ internal static partial class VcsReader
     internal static bool CanCommitSvnFile(VcsChange file) => file.Area == ChangeArea.Working
         && file.Status is "A" or "D" or "M" or "R";
 
+    internal static async Task DeleteUntrackedFilesAsync(VcsRepository repository, VcsChange[] files, CancellationToken token)
+    {
+        if (repository.Kind == RepositoryKind.Git)
+            await RequireGitRootAsync(repository, token);
+        var current = await WorkingAsync(repository, token);
+        var changes = current.Changes.ToHashSet();
+        if (files.Length == 0 || files.Any(file => file.Area != ChangeArea.Untracked || file.IsSubmodule
+            || file.IsDirectory || !changes.Contains(file)))
+            throw new InvalidDataException(UiText.Get("所选文件的变更已变化，请刷新后重试。"));
+
+        // Validate the entire selection before removing the first file.
+        var paths = files.Select(file => RequireLocalWorkingFile(repository, file.Path)).Distinct(StringComparer.Ordinal).ToArray();
+        foreach (var path in paths)
+        {
+            token.ThrowIfCancellationRequested();
+            File.Delete(RequireLocalWorkingFile(repository, path));
+        }
+    }
+
+    private static string RequireLocalWorkingFile(VcsRepository repository, string name)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repository.Path));
+        var path = Path.GetFullPath(name, root);
+        var relative = Path.GetRelativePath(root, path);
+        if (relative is "." or ".." || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+            || Path.IsPathRooted(relative) || !File.Exists(path))
+            throw new InvalidDataException(UiText.Get("所选文件的变更已变化，请刷新后重试。"));
+        for (var entry = path; !entry.Equals(root, StringComparison.OrdinalIgnoreCase); entry = Path.GetDirectoryName(entry)!)
+            if (File.GetAttributes(entry).HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException(UiText.Get("此路径包含链接，无法处理文件。"));
+        return path;
+    }
+
     internal static Task<string> UpdateSvnAsync(VcsRepository repository, CancellationToken token, string? revision = null) =>
         CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone", "--quiet",
             "--revision", revision ?? "HEAD", "--", ".");

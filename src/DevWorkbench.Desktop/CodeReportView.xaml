@@ -4,9 +4,10 @@
              xmlns:local="clr-namespace:DevWorkbench.Desktop">
     <UserControl.Resources>
         <Style x:Key="RevisionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Padding" Value="6,3" />
-            <Setter Property="Margin" Value="3,3,3,3" />
-            <Setter Property="MinHeight" Value="29" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Margin" Value="4,3" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="Background" Value="{DynamicResource WorkbenchChrome}" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="ContentTemplate">
@@ -34,10 +35,11 @@
                         <Grid Background="{TemplateBinding Background}">
                             <ScrollViewer x:Name="PART_ContentHost" />
                             <StackPanel x:Name="EmptyState" Visibility="Collapsed" VerticalAlignment="Center" IsHitTestVisible="False">
-                                <local:WorkbenchIcon Data="{StaticResource IconChanges}" Width="32" Height="32" Margin="0,0,0,10"
-                                                     Foreground="{DynamicResource WorkbenchMuted}" />
+                                <Border Style="{StaticResource EmptyIconSurface}">
+                                    <local:WorkbenchIcon Data="{StaticResource IconChanges}" Width="25" Height="25" />
+                                </Border>
                                 <TextBlock Text="{TemplateBinding Tag}" HorizontalAlignment="Center" FontFamily="Segoe UI"
-                                           Foreground="{DynamicResource WorkbenchMuted}" />
+                                           FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WorkbenchMuted}" />
                             </StackPanel>
                         </Grid>
                         <ControlTemplate.Triggers>
@@ -50,38 +52,47 @@
             </Setter>
         </Style>
     </UserControl.Resources>
-    <Grid>
+    <Grid Background="{DynamicResource WorkbenchChrome}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <DockPanel Margin="14,10,14,6">
+        <DockPanel Margin="14,9,14,5">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button x:Name="ScanButton" Tag="{StaticResource IconRefresh}" ContentTemplate="{StaticResource IconButtonContent}"
-                         Content="{local:Text '扫描项目'}" Click="ScanProjects" Margin="0,0,6,0" />
+                         Content="{local:Text '扫描项目'}" Click="ScanProjects" Margin="0,0,6,0" Style="{StaticResource ToolbarButton}" />
                 <Button x:Name="GenerateButton" Content="{local:Text '采集差异'}" Click="GenerateReport" Margin="0,0,6,0"
-                        Style="{StaticResource PrimaryButton}" />
-                <Button x:Name="AnalyzeButton" Content="{local:Text '生成 AI 报告'}" Click="AnalyzeReport" Margin="0,0,6,0" />
+                        Tag="{StaticResource IconCompare}" ContentTemplate="{StaticResource IconButtonContent}" Style="{StaticResource PrimaryButton}" />
+                <Button x:Name="AnalyzeButton" Content="{local:Text '生成 AI 报告'}" Click="AnalyzeReport"
+                        Tag="{StaticResource IconChanges}" ContentTemplate="{StaticResource IconButtonContent}" />
+                <Border Background="{DynamicResource WorkbenchLine}" Width="1" Height="18" Margin="12,0,6,0" />
                 <Button x:Name="HistoryButton" Tag="{StaticResource IconHistory}" ContentTemplate="{StaticResource IconButtonContent}"
-                         Content="{local:Text '报告历史'}" Click="ShowReportHistory" Margin="0,0,6,0" />
+                         Content="{local:Text '报告历史'}" Click="ShowReportHistory" Style="{StaticResource ToolbarButton}" />
                 <Button x:Name="CancelButton" Content="{local:Text '取消'}" Click="CancelRequest" Margin="0,0,6,0" />
                 <Button x:Name="ExportButton" Tag="{StaticResource IconFetch}" ContentTemplate="{StaticResource IconButtonContent}"
-                         Content="{local:Text '导出 Markdown…'}" Click="ExportReport" />
+                         Content="{local:Text '导出 Markdown…'}" Click="ExportReport" Style="{StaticResource ToolbarButton}" />
             </StackPanel>
-            <TextBlock Text="{local:Text '比较范围'}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <local:WorkbenchIcon Data="{StaticResource IconCompare}" Width="18" Height="18" Margin="0,0,8,0" />
+            <TextBlock Text="{local:Text '比较范围'}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
         </DockPanel>
         <TextBlock x:Name="ReportStatus" Grid.Row="1" Foreground="{DynamicResource WorkbenchMuted}" Margin="14,0,14,10"
                    TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-        <Grid Grid.Row="2">
+        <Border Grid.Row="2" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,1,0,0">
+        <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="6*" MinWidth="438" />
                 <ColumnDefinition Width="8" />
                 <ColumnDefinition Width="5*" MinWidth="270" />
             </Grid.ColumnDefinitions>
-            <DockPanel Background="{DynamicResource WorkbenchSidebar}">
-                <CheckBox x:Name="ExcludeAssets" DockPanel.Dock="Top" Content="{local:Text '排除资源文件和 Test 目录的差异正文'}"
-                          IsChecked="True" Click="ChangeInput" Margin="12,10" MinHeight="17" />
+            <DockPanel Background="{DynamicResource WorkbenchEditor}">
+                <DockPanel DockPanel.Dock="Top" Margin="12,0,8,0" Height="37">
+                    <Button x:Name="FilterButton" DockPanel.Dock="Right" Click="EditFilters"
+                            Content="{local:Text '配置排除规则…'}" Padding="9,3" VerticalAlignment="Center"
+                            Style="{StaticResource ToolbarButton}" Foreground="{DynamicResource WorkbenchAccent}" />
+                    <CheckBox x:Name="ExcludeAssets" Content="{local:Text '按规则排除差异正文'}"
+                              IsChecked="True" Click="ToggleFilters" VerticalAlignment="Center" />
+                </DockPanel>
                 <DataGrid x:Name="Projects" AutoGenerateColumns="False" IsReadOnly="True"
                           EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                           CanUserAddRows="False" CanUserDeleteRows="False" CanUserReorderColumns="False"
@@ -101,8 +112,12 @@
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <StackPanel Margin="6,3" VerticalAlignment="Center" ToolTip="{Binding Path}">
-                                        <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{Binding Kind}" Foreground="{DynamicResource WorkbenchMuted}" FontSize="11" />
+                                        <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                            <local:WorkbenchIcon Data="{StaticResource IconRepository}" Width="12" Height="12" Margin="0,0,4,0"
+                                                                 Foreground="{DynamicResource WorkbenchMuted}" />
+                                            <TextBlock Text="{Binding Kind}" Foreground="{DynamicResource WorkbenchMuted}" FontSize="11" />
+                                        </StackPanel>
                                     </StackPanel>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
@@ -141,5 +156,6 @@
                 </TabItem>
             </TabControl>
         </Grid>
+        </Border>
     </Grid>
 </UserControl>

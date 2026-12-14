@@ -5,9 +5,13 @@
     Title="{local:Text '快速切换仓库'}" Width="540" Height="390" MinWidth="420" MinHeight="290"
     ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FocusManager.FocusedElement="{Binding ElementName=RepositoryQuery}">
     <DockPanel Margin="16">
-        <TextBox x:Name="RepositoryQuery" DockPanel.Dock="Top" Margin="0,0,0,8" Style="{StaticResource HintTextBox}"
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+        <TextBox x:Name="RepositoryQuery" Padding="31,7,8,7" Style="{StaticResource HintTextBox}"
                  Tag="{local:Text '按名称或路径搜索仓库'}" AutomationProperties.Name="{local:Text '按名称或路径搜索仓库'}"
                  TextChanged="FilterRepositories" PreviewKeyDown="FocusResults" />
+            <local:WorkbenchIcon Data="{StaticResource IconSearch}" HorizontalAlignment="Left" Margin="9,0,0,0"
+                                 Foreground="{DynamicResource WorkbenchMuted}" />
+        </Grid>
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
             <Button Content="{local:Text '取消'}" IsCancel="True" MinWidth="66" Margin="0,0,8,0" />
             <Button x:Name="ChooseRepository" Content="{local:Text '打开'}" Style="{StaticResource PrimaryButton}"
@@ -17,10 +21,13 @@
                  VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
                 <DataTemplate>
-                    <StackPanel ToolTip="{Binding Path}">
+                    <DockPanel ToolTip="{Binding Path}" Margin="0,2">
+                        <local:WorkbenchIcon Data="{StaticResource IconRepository}" Margin="0,0,10,0" />
+                        <StackPanel>
                         <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Path}" Foreground="{DynamicResource WorkbenchMuted}" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                        <TextBlock Text="{Binding Path}" Margin="0,2,0,0" FontSize="12" Foreground="{DynamicResource WorkbenchMuted}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </DockPanel>
                 </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>

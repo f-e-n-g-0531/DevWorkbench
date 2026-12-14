@@ -112,7 +112,7 @@ public partial class VcsView
     private void UpdateDiffFocusButton()
     {
         var hasComparison = _previewFile is not null && (_hasDiff || _imagePreview is not null || _fileComparison is not null);
-        FocusDiffButton.Visibility = _diffFocused || hasComparison ? Visibility.Visible : Visibility.Collapsed;
+        FocusDiffButton.Visibility = _fileHistoryCommit is null && (_diffFocused || hasComparison) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void SelectDiffLayout(object sender, SelectionChangedEventArgs e)

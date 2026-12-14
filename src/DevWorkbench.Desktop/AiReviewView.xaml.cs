@@ -134,7 +134,8 @@ public partial class AiReviewView : UserControl
     {
         var document = new FlowDocument
         {
-            PagePadding = new Thickness(12, 8, 12, 16),
+            PagePadding = new Thickness(0, 16, 12, 16),
+            LineHeight = 22,
             FontSize = 14
         };
         document.Blocks.Add(ReportHeading(UiText.Format("审查问题（{0}）", report.Findings.Length)));
@@ -158,15 +159,15 @@ public partial class AiReviewView : UserControl
     {
         var (label, brush) = finding.Severity switch
         {
-            AiReviewSeverity.High => ("严重程度：高", "WorkbenchDiffRemovedText"),
+            AiReviewSeverity.High => ("严重程度：高", "WorkbenchDanger"),
             AiReviewSeverity.Medium => ("严重程度：中", "WorkbenchWarning"),
-            AiReviewSeverity.Low => ("严重程度：低", "WorkbenchMuted"),
+            AiReviewSeverity.Low => ("严重程度：低", "WorkbenchAccent"),
             _ => ("严重程度未标注", "WorkbenchMuted")
         };
         var section = new Section
         {
             Margin = new Thickness(0, 0, 0, 12),
-            Padding = new Thickness(14, 10, 14, 10),
+            Padding = new Thickness(16, 11, 16, 12),
             BorderThickness = new Thickness(3, 0, 0, 0)
         };
         section.SetResourceReference(TextElement.BackgroundProperty, "WorkbenchSidebar");

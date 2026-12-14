@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Xml;
@@ -14,8 +15,11 @@ public partial class CodeReportView : UserControl
     private WorkspaceRecord? _workspace;
     private DesktopSession? _session;
     private ReportProject[] _projects = [];
+    private Dictionary<string, CodeReportSelection> _selections = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _request;
     private CodeReportSnapshot? _snapshot;
+    private CodeReportFilters _filters = new();
+    private bool _invalidFilters;
     private string _releaseReport = "";
 
     public CodeReportView()
@@ -34,6 +38,10 @@ public partial class CodeReportView : UserControl
         Close();
         _workspace = workspace;
         _session = session;
+        _selections.Clear();
+        _filters = new();
+        _invalidFilters = false;
+        ExcludeAssets.IsChecked = true;
         SetProjects([]);
         ClearPreview();
         if (workspace is null)
@@ -59,19 +67,53 @@ public partial class CodeReportView : UserControl
             return Task.CompletedTask;
 
         var depth = session.ReadRepositoryScanDepth();
-        return RunAsync(token => Task.FromResult(VcsReader.Discover(workspace.Path, depth, token)), repositories =>
+        return RunAsync(token =>
         {
+            var repositories = VcsReader.Discover(workspace.Path, depth, token);
+            CodeReportFilters filters;
+            string? warning = null;
+            try { filters = CodeReportFilters.Load(workspace.Path); }
+            catch (Exception error) when (error is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                filters = new();
+                warning = UiText.Format("无法读取排除规则，请重新配置。{0}", error.Message);
+            }
+            Dictionary<string, CodeReportSelection> selections;
+            try { selections = CodeReportSelection.Load(workspace.Path); }
+            catch (Exception error) when (error is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidDataException(UiText.Format("无法读取代码报告项目配置。{0}", error.Message), error);
+            }
+            return Task.FromResult((repositories, filters, warning, selections));
+        }, result =>
+        {
+            var (repositories, filters, warning, selections) = result;
+            _selections = selections;
+            if (_filters.Enabled != filters.Enabled || !_filters.Extensions.SequenceEqual(filters.Extensions)
+                || !_filters.Directories.SequenceEqual(filters.Directories) || warning is not null)
+                ClearPreview();
+            _filters = filters;
+            _invalidFilters = warning is not null;
+            ExcludeAssets.IsChecked = filters.Enabled;
             var existing = _projects.ToDictionary(project => project.Repository);
             var projects = repositories.Select(repository => repository with { Session = session })
-                .Select(repository => existing.TryGetValue(repository, out var project) ? project
-                    : new ReportProject(repository, Path.GetRelativePath(workspace.Path, repository.Path), repositories.Length == 1))
+                .Select(repository =>
+                {
+                    var path = Path.GetRelativePath(workspace.Path, repository.Path);
+                    var key = CodeReportSelection.Key(repository.Kind, path);
+                    if (existing.TryGetValue(repository, out var project))
+                        return project;
+                    return selections.TryGetValue(key, out var saved)
+                        ? new ReportProject(repository, path, saved.Included) { Baseline = saved.Baseline, Target = saved.Target }
+                        : new ReportProject(repository, path, repositories.Length == 1);
+                })
                 .ToArray();
             if (!_projects.SequenceEqual(projects))
                 ClearPreview();
             SetProjects(projects);
-            ReportStatus.Text = projects.Length == 0
+            ReportStatus.Text = warning ?? (projects.Length == 0
                 ? UiText.Format("在工作区扫描深度 {0} 内未找到 Git 或 SVN 仓库。", depth)
-                : UiText.Format("找到 {0} 个项目。", projects.Length);
+                : UiText.Format("找到 {0} 个项目。", projects.Length));
         }, UiText.Get("正在扫描报告项目…"));
     }
 
@@ -93,6 +135,50 @@ public partial class CodeReportView : UserControl
             ReportStatus.Text = UiText.Get("比较范围已更改，请重新采集。");
         }
         UpdateControls();
+        if (sender is not ReportProject || _workspace is not { } workspace) return;
+        try
+        {
+            foreach (var project in _projects)
+            {
+                var kind = project.Repository.Kind;
+                var git = kind == RepositoryKind.Git;
+                _selections[CodeReportSelection.Key(kind, project.Path)] = new(project.Included,
+                    CodeReportSelection.Normalize(project.Baseline, git), CodeReportSelection.Normalize(project.Target, git));
+            }
+            CodeReportSelection.Save(workspace.Path, _selections);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            ReportStatus.Text = UiText.Format("代码报告项目选择未保存。{0}", error.Message);
+        }
+    }
+
+    private void EditFilters(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace || _request is not null) return;
+        var dialog = new CodeReportFilterDialog(workspace.Path, _filters) { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() != true || _workspace != workspace) return;
+        _filters = dialog.Filters;
+        _invalidFilters = false;
+        ReportStatus.Text = UiText.Get("排除规则已保存到当前工作区。");
+        ChangeInput(sender, e);
+    }
+
+    private void ToggleFilters(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace) return;
+        var next = _filters with { Enabled = ExcludeAssets.IsChecked == true };
+        try
+        {
+            next.Save(workspace.Path);
+            _filters = next;
+            ChangeInput(sender, e);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ExcludeAssets.IsChecked = _filters.Enabled;
+            ReportStatus.Text = error.Message;
+        }
     }
 
     private void PickVersion(object sender, RoutedEventArgs e)
@@ -128,9 +214,9 @@ public partial class CodeReportView : UserControl
         }
 
         var ranges = selected.Select(project => new CodeReportRange(project.Repository, project.Path, project.Baseline!, project.Target!)).ToArray();
-        var excludeAssets = ExcludeAssets.IsChecked == true;
+        var filters = _filters;
         var encoding = _session?.ReadDiffEncoding() ?? DiffEncoding.Auto;
-        await RunAsync(token => VcsReader.CollectCodeReportAsync(ranges, encoding, excludeAssets, token), snapshot =>
+        await RunAsync(token => VcsReader.CollectCodeReportAsync(ranges, encoding, filters, token), snapshot =>
         {
             ClearPreview();
             _snapshot = snapshot;
@@ -325,9 +411,10 @@ public partial class CodeReportView : UserControl
     {
         var busy = _request is not null;
         Projects.IsEnabled = !busy;
-        ExcludeAssets.IsEnabled = !busy;
+        FilterButton.IsEnabled = !busy && _workspace is not null;
+        ExcludeAssets.IsEnabled = FilterButton.IsEnabled && !_invalidFilters;
         ScanButton.IsEnabled = !busy && _workspace is not null;
-        GenerateButton.IsEnabled = !busy && _projects.Any(project => project.Included);
+        GenerateButton.IsEnabled = !busy && !_invalidFilters && _projects.Any(project => project.Included);
         CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         AnalyzeButton.IsEnabled = !busy && _snapshot?.Projects.Any(project => project.Files.Any(file => file.Diff is not null)) == true;
         HistoryButton.IsEnabled = !busy && _workspace is not null;

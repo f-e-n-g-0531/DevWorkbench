@@ -21,6 +21,7 @@ internal enum ChangeArea { Working, Staged, Untracked, Conflict, History }
 internal sealed record VcsChange(string Path, string Status, ChangeArea Area, string? OldPath = null, bool IsSubmodule = false)
 {
     internal bool IsDirectory { get; init; }
+    public VcsCommit? SourceCommit { get; init; }
 
     public string DisplayName
     {
@@ -460,6 +461,11 @@ internal static partial class VcsReader
     internal static async Task<VcsPatch> PatchAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
         CancellationToken token, string? gitParent = null, DiffOptions? options = null)
     {
+        if (file.SourceCommit is { } source)
+        {
+            commit = source;
+            gitParent = source.FirstParent;
+        }
         var display = options ?? DiffOptions.Default;
         if (file.Area == ChangeArea.Untracked)
             return await NewFileAsync(repository.Path, file.Path, token);

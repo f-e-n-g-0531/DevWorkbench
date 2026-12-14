@@ -22,7 +22,7 @@ internal static partial class VcsReader
         && (IsImage(file.Path) || file.OldPath is { } oldPath && IsImage(oldPath));
 
     private static bool IsImage(string path) => Path.GetExtension(path).ToLowerInvariant()
-        is ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".tif" or ".tiff" or ".ico";
+        is ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".tif" or ".tiff" or ".ico" or ".dds";
 
     internal static async Task<ImagePreviewPair> ReadImageComparisonAsync(VcsRepository repository, VcsChange file,
         (HistoryFileVersion? Before, HistoryFileVersion? After) history, bool toWorkingTree,
@@ -41,15 +41,21 @@ internal static partial class VcsReader
             try
             {
                 using var bytes = new MemoryStream();
+                var path = working ? file.Path : version!.Path;
+                var dds = Path.GetExtension(path).Equals(".dds", StringComparison.OrdinalIgnoreCase);
+                var limit = dds ? 64 * 1024 * 1024 : ImagePreviewLimit;
                 if (working)
-                    await ReadWorkingImageAsync(repository, file.Path, bytes, token);
+                    await ReadWorkingImageAsync(repository, file.Path, bytes, limit, token);
                 else
-                    await ExportHistoryFileAsync(repository, version!, bytes, token, previewLimit: ImagePreviewLimit);
+                    await ExportHistoryFileAsync(repository, version!, bytes, token, previewLimit: limit);
 
                 token.ThrowIfCancellationRequested();
-                var digest = Convert.ToHexString(SHA256.HashData(bytes.GetBuffer().AsSpan(0, (int)bytes.Length)));
+                var content = bytes.GetBuffer().AsMemory(0, (int)bytes.Length);
+                var digest = Convert.ToHexString(SHA256.HashData(content.Span));
                 if (cached?.Digest == digest)
                     return cached;
+                if (dds || content.Span.StartsWith("DDS "u8))
+                    return await DdsPreview.DecodeAsync(content, digest, ImageMaxPreviewEdge, token);
                 return DecodeImage(bytes, digest);
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
@@ -60,16 +66,16 @@ internal static partial class VcsReader
         }
     }
 
-    private static async Task ReadWorkingImageAsync(VcsRepository repository, string name, Stream output, CancellationToken token)
+    private static async Task ReadWorkingImageAsync(VcsRepository repository, string name, Stream output, int limit, CancellationToken token)
     {
         await using var input = OpenWorkingPreview(repository, name);
-        if (input.Length > ImagePreviewLimit)
-            throw new InvalidDataException(UiText.Get("图片超过 12 MiB 预览上限。"));
+        if (input.Length > limit)
+            throw new InvalidDataException(UiText.Format("图片超过 {0} MiB 预览上限。", limit / (1024 * 1024)));
         var buffer = new byte[32 * 1024];
         while (await input.ReadAsync(buffer, token) is var count && count > 0)
         {
-            if (output.Length + count > ImagePreviewLimit)
-                throw new InvalidDataException(UiText.Get("图片超过 12 MiB 预览上限。"));
+            if (output.Length + count > limit)
+                throw new InvalidDataException(UiText.Format("图片超过 {0} MiB 预览上限。", limit / (1024 * 1024)));
             await output.WriteAsync(buffer.AsMemory(0, count), token);
         }
     }
@@ -124,14 +130,14 @@ public partial class VcsView
     private async Task LoadImagePreviewAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
         string? parent, RevisionPair? pair, string comparison, bool keepPreview)
     {
-        keepPreview = keepPreview && _imagePreview is not null && DiffTitle.Text == file.Label
+        keepPreview = keepPreview && _imagePreview is not null && _diffFileLabel == file.Label
             && _diffComparison == comparison;
 
         if (!keepPreview)
         {
             ResetDiff(UiText.Get("正在读取图片…"));
             FilesList(file).ScrollIntoView(file);
-            DiffTitle.Text = file.Label;
+            SetDiffTitle(file);
         }
         SelectImageSurface(true);
         _diffComparison = comparison;
@@ -165,6 +171,8 @@ public partial class VcsView
     private void ClearImagePreview()
     {
         _imagePreview = null;
+        if (ImagePreviewHost.Content is ImageComparisonView view)
+            view.CancelAnalysis();
         ImagePreviewHost.Content = null;
         ImageMode.Visibility = Visibility.Collapsed;
         SelectImageSurface(false);
@@ -179,6 +187,10 @@ public partial class VcsView
 
         var both = images.Before.Bitmap is not null && images.After.Bitmap is not null;
         ImageMode.Visibility = both ? Visibility.Visible : Visibility.Collapsed;
-        ImagePreviewHost.Content = new ImageComparisonView(images, both && ImageMode.SelectedIndex == 1);
+        var mode = both ? (ImageComparisonMode)Math.Max(0, ImageMode.SelectedIndex) : ImageComparisonMode.SideBySide;
+        if (ImagePreviewHost.Content is ImageComparisonView view)
+            view.Show(images, mode);
+        else
+            ImagePreviewHost.Content = new ImageComparisonView(images, mode);
     }
 }

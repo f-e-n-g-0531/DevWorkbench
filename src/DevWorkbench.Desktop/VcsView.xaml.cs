@@ -1,8 +1,10 @@
 using System.ComponentModel;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Threading;
 using System.Xml;
 using DevWorkbench.Core;
@@ -18,6 +20,7 @@ public partial class VcsView : UserControl
     private CancellationTokenSource? _request;
     private CancellationTokenSource? _workingChangesRequest;
     private DispatcherOperation? _pendingHistorySelection;
+    private bool _individualHistorySelection;
     private bool _updating;
     private bool _closed;
     private bool _hasDiff;
@@ -163,6 +166,8 @@ public partial class VcsView : UserControl
     {
         _closed = true;
         ResetRead();
+        if (ImagePreviewHost.Content is ImageComparisonView imageComparison)
+            imageComparison.CancelAnalysis();
         _ = _workingChangesRequest?.CancelAsync();
         _ = _repositoryTabStatusRequest?.CancelAsync();
         _ = _diffWidthRequest?.CancelAsync();
@@ -367,11 +372,10 @@ public partial class VcsView : UserControl
 
     private void SetWorkingChangesIndicator(int? count)
     {
-        WorkingView.Content = count is { } changes ? UiText.Format("工作区变更 ({0})", changes) : UiText.Get("工作区变更");
-        if (count > 0)
-            WorkingView.SetResourceReference(ForegroundProperty, "WorkbenchWarning");
-        else
-            WorkingView.ClearValue(ForegroundProperty);
+        WorkingCount.Text = count?.ToString() ?? "";
+        WorkingCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(WorkingView, count is { } changes
+            ? UiText.Format("工作区变更 ({0})", changes) : UiText.Get("工作区变更"));
     }
 
     private async void RefreshWorkingChangesIndicator(VcsRepository repository)
@@ -612,6 +616,7 @@ public partial class VcsView : UserControl
         if (_updating || !ReferenceEquals(e.Source, CommitList))
             return;
 
+        _individualHistorySelection = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
         ResetRead();
         _pendingHistorySelection ??= Dispatcher.InvokeAsync(() =>
         {
@@ -630,9 +635,12 @@ public partial class VcsView : UserControl
         var rows = SelectedHistoryRows();
         if (rows.Length > 1 && RepositoryTabs.SelectedItem is VcsRepository repository)
         {
+            if (CommitList.Items.IndexOf(rows[^1]) - CommitList.Items.IndexOf(rows[0]) + 1 != rows.Length)
+                _individualHistorySelection = true;
             LoadHistorySelectionRange(repository, rows);
             return;
         }
+        _individualHistorySelection = false;
         if (rows.Length == 1)
         {
             LoadCommit(preferredParent);
@@ -763,8 +771,8 @@ public partial class VcsView : UserControl
             ResetDiff(UiText.Get("没有可显示的文件差异。"));
             return;
         }
-        var commit = HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null;
-        var parent = commit is null ? null : ComparisonParent.SelectedItem as ParentChoice;
+        var commit = file.SourceCommit ?? _fileHistoryCommit ?? (HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null);
+        var parent = commit is null || file.SourceCommit is not null ? null : ComparisonParent.SelectedItem as ParentChoice;
         var pair = ActiveComparison;
         var options = CurrentDiffOptions;
         var encoding = CurrentDiffEncoding;
@@ -781,7 +789,7 @@ public partial class VcsView : UserControl
         var versions = canCompare && file.Area == ChangeArea.History
             ? HistoryFileVersions(repository, file, commit, parent?.Id, pair) : default;
         keepPreview = keepPreview && (_previewPatch is not null || _fileComparison is not null)
-            && DiffTitle.Text == file.Label && comparison == _diffComparison;
+            && _diffFileLabel == file.Label && comparison == _diffComparison;
         if (keepPreview)
         {
             _refreshingPreview = true;
@@ -791,7 +799,7 @@ public partial class VcsView : UserControl
         {
             FilesList(file).ScrollIntoView(file);
             ResetDiff(UiText.Get("正在读取差异…"));
-            DiffTitle.Text = file.Label;
+            SetDiffTitle(file);
         }
         var existingPatch = keepPreview && encoding == _displayedDiffEncoding && comparison == _diffComparison ? _previewPatch : null;
         var previousComparison = _fileComparison;
@@ -815,7 +823,7 @@ public partial class VcsView : UserControl
                 if (_previewPatch is not null)
                 {
                     ResetDiff("");
-                    DiffTitle.Text = file.Label;
+                    SetDiffTitle(file);
                 }
                 _diffComparison = comparison;
                 ShowFileComparison(files, comparison);
@@ -916,6 +924,16 @@ public partial class VcsView : UserControl
         var rawHorizontalOffset = keepPosition ? RawDiff.HorizontalOffset : 0;
         _pairedDiff = preview.Paired;
         _inlineDiff = preview.Inline;
+        var added = 0;
+        var removed = 0;
+        foreach (var line in preview.Paired)
+        {
+            if (line.Added) added++;
+            if (line.Removed) removed++;
+        }
+        DiffAdded.Text = $"+{added}";
+        DiffRemoved.Text = $"−{removed}";
+        DiffCounts.Visibility = added + removed > 0 ? Visibility.Visible : Visibility.Collapsed;
         _hasDiff = !string.IsNullOrWhiteSpace(decoded);
         UpdateDiffStatus();
         _decodedDiffText = decoded;
@@ -936,6 +954,18 @@ public partial class VcsView : UserControl
             : _patchDecodingErrors ? UiText.Format("{0} · 部分文字无法解码，可切换编码", _diffComparison)
             : _pairedDiff.Length > 0 ? _diffComparison : UiText.Format("{0} · 统一差异", _diffComparison);
 
+    private string? _diffFileLabel;
+
+    private void SetDiffTitle(VcsChange? file)
+    {
+        _diffFileLabel = file?.Label;
+        DiffTitle.Text = file?.DisplayName ?? UiText.Get("文件差异");
+        DiffTitle.ToolTip = _diffFileLabel;
+        var path = file?.Path.TrimEnd('/') ?? "";
+        var slash = path.LastIndexOf('/');
+        DiffDirectory.Text = file?.OldPath is not null ? file.Label : slash > 0 ? path[..slash] : "";
+    }
+
     private void ResetDiff(string message)
     {
         _hasDiff = false;
@@ -944,7 +974,8 @@ public partial class VcsView : UserControl
         _refreshingPreview = false;
         _previewPatch = null;
         EncodingChoice.IsEnabled = false;
-        DiffTitle.Text = UiText.Get("文件差异");
+        SetDiffTitle(null);
+        DiffCounts.Visibility = Visibility.Collapsed;
         DiffStatus.Text = message;
         DiffStatus.ToolTip = null;
         _pairedDiff = [];

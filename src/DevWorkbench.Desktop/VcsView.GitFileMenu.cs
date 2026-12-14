@@ -20,7 +20,9 @@ public partial class VcsView
         var fullPath = single is null ? null : fullPaths[0];
         var ready = !_closed && RepositoryMenuState.Ready;
         var ordinaryChanges = !submodules && files.All(file => file.Area is ChangeArea.Working or ChangeArea.Untracked);
-        var canDiscard = ordinaryChanges || single is { IsSubmodule: true, Area: ChangeArea.Working };
+        var tracked = files.Where(file => file.Area != ChangeArea.Untracked).ToArray();
+        var canDiscard = tracked.Length > 0 && (tracked.All(file => !file.IsSubmodule && file.Area == ChangeArea.Working)
+            || tracked is [{ IsSubmodule: true, Area: ChangeArea.Working }]);
 
         if (single is { IsSubmodule: true } module)
             AddMenuItem(menu, "FileContextOpenSubmodule", UiText.Get("在新标签页打开子模块"),
@@ -48,15 +50,20 @@ public partial class VcsView
                 () => ShowGitWorkingFileDetails(repository, single!, blame: true),
                 ready && single is { Area: ChangeArea.Working } && File.Exists(fullPath));
         AddMenuItem(menu, "FileContextHistory", UiText.Get("文件历史…"),
-            () => ShowGitWorkingFileDetails(repository, single!, blame: false),
+            () => OpenFileHistory(repository, new("HEAD", single!.OldPath ?? single.Path)),
             ready && single is { Area: not ChangeArea.Untracked });
         menu.Items.Add(new Separator());
 
         AddMenuItem(menu, "FileContextStage", UiText.Get("暂存所选"),
             async () => await ChangeStageAsync(unstage: false), StageButton.IsEnabled, "Enter");
-        var discardTitle = single is { IsSubmodule: true } ? UiText.Get("撤销子模块变更…") : UiText.Get("撤销文件变更…");
-        AddMenuItem(menu, "FileContextDiscard", discardTitle, async () => await DiscardGitChangesAsync(repository, files),
-            ready && canDiscard, "Delete");
+        AddDeleteUntrackedMenuItem(menu, repository, files, ready);
+        if (tracked.Length > 0)
+        {
+            var discardTitle = tracked is [{ IsSubmodule: true }] ? "撤销子模块变更…" : "撤销文件变更…";
+            AddMenuItem(menu, "FileContextDiscard", UiText.Get(discardTitle),
+                async () => await DiscardGitChangesAsync(repository, tracked), ready && canDiscard,
+                tracked.Length == files.Length ? "Delete" : "");
+        }
         menu.Items.Add(new Separator());
         AddMenuItem(menu, "FileContextStageAll", UiText.Get("暂存全部"), () => Write(UiText.Get("暂存全部"),
             token => VcsReader.StageAllGitFilesAsync(repository, token)),
@@ -124,6 +131,12 @@ public partial class VcsView
         var files = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
         if (command is null || files.Length == 0)
             return false;
+        if (!history && command == "FileContextDiscard" && files.Any(file => file.Area == ChangeArea.Untracked))
+        {
+            if (files.Any(file => file.Area != ChangeArea.Untracked))
+                return false;
+            command = "FileContextDeleteUntracked";
+        }
         if (!history && command == "FileContextOpen" && files is [{ IsSubmodule: true }])
             command = "FileContextOpenSubmodule";
 
@@ -158,7 +171,7 @@ public partial class VcsView
         var module = files.Length == 1 && files[0].IsSubmodule ? files[0] : null;
         var title = UiText.Get(module is null ? "撤销文件变更" : "撤销子模块变更");
         var description = UiText.Get(module is null
-            ? "撤销这些文件的未暂存变更？选中的未跟踪文件将被删除。"
+            ? "撤销这些文件的未暂存变更？"
             : "清除子模块中已跟踪文件的本地变更，并检出父仓库暂存区记录的版本？");
         if (WorkbenchMessage.Show(Window.GetWindow(this), $"{description}\n\n{GitFileSelectionLabel(files)}", title,
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes

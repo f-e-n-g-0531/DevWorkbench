@@ -332,6 +332,22 @@
             <Setter Property="TextAlignment" Value="Right" />
             <Setter Property="Padding" Value="0,2,6,0" />
         </Style>
+        <Style x:Key="BeforeNumber" TargetType="TextBlock" BasedOn="{StaticResource LineNumber}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Removed}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource WorkbenchRemovedGutter}" />
+                    <Setter Property="Foreground" Value="{DynamicResource WorkbenchDiffRemovedText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="AfterNumber" TargetType="TextBlock" BasedOn="{StaticResource LineNumber}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Added}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource WorkbenchAddedGutter}" />
+                    <Setter Property="Foreground" Value="{DynamicResource WorkbenchDiffAddedText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="InlineCode" TargetType="TextBox" BasedOn="{StaticResource SelectableDiffText}">
             <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
             <Style.Triggers>
@@ -364,7 +380,7 @@
         </Grid.RowDefinitions>
         <Border x:Name="RepositoryBar" Visibility="Collapsed" Background="{DynamicResource WorkbenchSidebar}"
                 BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
-        <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="8,5,8,3"
+        <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="8,3,8,1"
                  SelectionChanged="SelectRepository"
                  ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  ScrollViewer.CanContentScroll="False" AutomationProperties.Name="{local:Text '仓库标签'}">
@@ -375,7 +391,7 @@
                 <Style TargetType="ListBoxItem">
                     <Setter Property="MinHeight" Value="29" />
                     <Setter Property="Margin" Value="0,0,4,2" />
-                    <Setter Property="Padding" Value="10,4" />
+                    <Setter Property="Padding" Value="10,3" />
                     <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
                     <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                     <Setter Property="Template">
@@ -390,7 +406,8 @@
                                         <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                                     </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
+                                        <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchEditor}" />
+                                        <Setter TargetName="Tab" Property="BorderBrush" Value="{DynamicResource WorkbenchStrongLine}" />
                                         <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
                                         <Setter Property="FontWeight" Value="SemiBold" />
                                     </Trigger>
@@ -409,7 +426,7 @@
             <ListBox.ItemTemplate>
                 <DataTemplate>
                     <StackPanel Orientation="Horizontal">
-                        <local:WorkbenchIcon Data="{StaticResource IconRepository}" Margin="0,0,7,0"
+                        <local:WorkbenchIcon x:Name="RepositoryIcon" Data="{StaticResource IconRepository}" Margin="0,0,7,0"
                                              Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" />
                         <TextBlock Text="{Binding Name}" MaxWidth="210" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding Path}" VerticalAlignment="Center" />
@@ -427,9 +444,14 @@
                                 </Style>
                             </Ellipse.Style>
                         </Ellipse>
-                        <TextBlock Text="{Binding KindLabel}" FontSize="10.5" FontWeight="Normal" Margin="7,0,0,0"
+                        <TextBlock Text="{Binding KindLabel}" FontSize="11" FontWeight="Normal" Margin="6,0,0,0"
                                    Foreground="{DynamicResource WorkbenchMuted}" VerticalAlignment="Center" />
                     </StackPanel>
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                            <Setter TargetName="RepositoryIcon" Property="Foreground" Value="{DynamicResource WorkbenchAccent}" />
+                        </DataTrigger>
+                    </DataTemplate.Triggers>
                 </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>
@@ -465,8 +487,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition x:Name="RepositoryContentColumn" Width="*" MinWidth="534" />
             </Grid.ColumnDefinitions>
-            <Border x:Name="RepositorySidebar" Background="{DynamicResource WorkbenchSidebar}"
-                    BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,1,0">
+            <Border x:Name="RepositorySidebar" Background="{DynamicResource WorkbenchSidebar}">
                 <DockPanel x:Name="RepositorySidebarContent">
                     <Border DockPanel.Dock="Top" Padding="12,9" BorderBrush="{DynamicResource WorkbenchLine}"
                             BorderThickness="0,0,0,1">
@@ -477,16 +498,17 @@
                     <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1"
                             Padding="7,5,7,6">
                     <StackPanel>
-                        <RadioButton x:Name="WorkingView" Content="{local:Text '工作区变更'}" Style="{StaticResource SidebarChoice}"
+                        <RadioButton x:Name="WorkingView" Style="{StaticResource SidebarChoice}"
                                      GroupName="VcsMainView" IsChecked="True" Checked="SelectView">
-                            <RadioButton.ContentTemplate>
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal">
-                                        <local:WorkbenchIcon Data="{StaticResource IconChanges}" Margin="0,0,9,0" />
-                                        <TextBlock Text="{Binding}" />
-                                    </StackPanel>
-                                </DataTemplate>
-                            </RadioButton.ContentTemplate>
+                            <DockPanel>
+                                <Border x:Name="WorkingCountBadge" DockPanel.Dock="Right" Background="{DynamicResource WorkbenchDiffConflict}"
+                                        CornerRadius="7" MinWidth="21" Padding="5,0" Visibility="Collapsed">
+                                    <TextBlock x:Name="WorkingCount" FontSize="12" FontWeight="SemiBold" TextAlignment="Center"
+                                               Foreground="{DynamicResource WorkbenchWarning}" VerticalAlignment="Center" />
+                                </Border>
+                                <local:WorkbenchIcon Data="{StaticResource IconChanges}" Margin="0,0,9,0" />
+                                <TextBlock Text="{local:Text '工作区变更'}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            </DockPanel>
                         </RadioButton>
                         <RadioButton x:Name="HistoryView" Content="{local:Text '全部提交'}" Style="{StaticResource SidebarChoice}" Margin="0,2,0,0"
                                      GroupName="VcsMainView" Checked="SelectView" Click="ShowAllCommits">
@@ -516,6 +538,7 @@
                 </DockPanel>
             </Border>
             <GridSplitter x:Name="RepositorySidebarSplitter" Grid.Column="1" Width="8" HorizontalAlignment="Center"
+                          Background="{DynamicResource WorkbenchSidebar}"
                           ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Style="{StaticResource PaneSplitter}"
                           ToolTip="{local:Text '调整侧栏宽度'}" AutomationProperties.Name="{local:Text '调整侧栏宽度'}" />
             <Grid x:Name="RepositoryContent" Grid.Column="2">
@@ -734,13 +757,16 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" MinWidth="280" />
                         </Grid.ColumnDefinitions>
-                            <Border x:Name="ChangedFilePanel" Background="{DynamicResource WorkbenchSidebar}">
+                            <Border x:Name="ChangedFilePanel" Background="{DynamicResource WorkbenchEditor}">
                                 <Border.Resources>
                                     <DataTemplate DataType="{x:Type local:VcsChange}">
                                         <DockPanel ToolTip="{Binding Label}">
                                             <Border DockPanel.Dock="Left" Width="{Binding DisplayIndent}" />
-                                            <ContentPresenter DockPanel.Dock="Left" Content="{Binding}"
-                                                              ContentTemplate="{StaticResource FileChangeBadge}" Margin="0,0,5,0" />
+                                            <ContentPresenter DockPanel.Dock="Right" Content="{Binding}"
+                                                              ContentTemplate="{StaticResource FileChangeBadge}" Margin="6,0,2,0" />
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding SourceCommit.Abbreviation}"
+                                                       FontFamily="Consolas" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource WorkbenchMuted}" ToolTip="{Binding SourceCommit.Subject}" />
                                             <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconChanges}"
                                                                  Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,6,0" />
                                             <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
@@ -751,9 +777,23 @@
                                             <Border DockPanel.Dock="Left" Width="{Binding Indent}" />
                                             <Button Style="{StaticResource ToolbarButton}" HorizontalAlignment="Left"
                                                     MinHeight="20" Padding="1,0" Click="ToggleChangeFolder"
-                                                    Content="{Binding Label}" AutomationProperties.Name="{Binding Name}"
-                                                    Tag="{StaticResource IconFolder}" ContentTemplate="{StaticResource IconButtonContent}" />
+                                                    AutomationProperties.Name="{Binding Name}">
+                                                <DockPanel>
+                                                    <Path x:Name="FolderArrow" Data="M 1,1 L 4,4 L 1,7" Margin="2,0,7,0"
+                                                          Stroke="{DynamicResource WorkbenchMuted}" StrokeThickness="1.4"
+                                                          VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5" />
+                                                    <local:WorkbenchIcon Data="{StaticResource IconFolder}" Margin="0,0,6,0" />
+                                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                </DockPanel>
+                                            </Button>
                                         </DockPanel>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Expanded}" Value="True">
+                                                <Setter TargetName="FolderArrow" Property="RenderTransform">
+                                                    <Setter.Value><RotateTransform Angle="90" /></Setter.Value>
+                                                </Setter>
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
                                     </DataTemplate>
                                 </Border.Resources>
                                 <DockPanel>
@@ -775,11 +815,12 @@
                                                 BorderThickness="0,0,0,1">
                                         <DockPanel>
                                             <Button x:Name="StageButton" DockPanel.Dock="Right" Content="{local:Text '暂存所选'}"
-                                                    Click="StageSelected" Padding="7,2" MinHeight="24" Margin="4,0,0,0" />
+                                                    Click="StageSelected" Padding="7,2" MinHeight="24" Margin="4,0,0,0"
+                                                    Style="{StaticResource ToolbarButton}" Foreground="{DynamicResource WorkbenchAccent}" />
                                             <TextBlock x:Name="UnstagedHeading" Text="{local:Text '文件'}" FontWeight="SemiBold" VerticalAlignment="Center" />
                                         </DockPanel>
                                         </Border>
-                                        <ListBox x:Name="ChangedFiles" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
+                                        <ListBox x:Name="ChangedFiles" Background="Transparent" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
                                                  VirtualizingPanel.VirtualizationMode="Recycling"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.IsVirtualizingWhenGrouping="True"
                                                  SelectionMode="Extended"
@@ -800,11 +841,12 @@
                                         <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,1,0,0" Padding="8,5">
                                             <DockPanel>
                                                 <Button x:Name="UnstageButton" DockPanel.Dock="Right" Content="{local:Text '取消暂存'}"
-                                                        Click="UnstageSelected" Padding="7,2" MinHeight="24" Margin="4,0,0,0" />
+                                                        Click="UnstageSelected" Padding="7,2" MinHeight="24" Margin="4,0,0,0"
+                                                        Style="{StaticResource ToolbarButton}" Foreground="{DynamicResource WorkbenchAccent}" />
                                                 <TextBlock x:Name="StagedHeading" Text="{local:Text '已暂存'}" FontWeight="SemiBold" VerticalAlignment="Center" />
                                             </DockPanel>
                                         </Border>
-                                        <ListBox x:Name="StagedFiles" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
+                                        <ListBox x:Name="StagedFiles" Background="Transparent" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
                                                  VirtualizingPanel.VirtualizationMode="Recycling"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionMode="Extended"
                                                  SelectionChanged="SelectFile"
@@ -829,9 +871,22 @@
                                         <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconCompare}" Margin="0,2,8,0"
                                                              VerticalAlignment="Top" />
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock x:Name="DiffTitle" Text="{local:Text '文件差异'}" FontWeight="SemiBold" FontSize="14"
-                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                                            <TextBlock x:Name="DiffStatus" Margin="0,2,0,0" FontSize="11.5"
+                                            <DockPanel>
+                                                <TextBlock x:Name="DiffTitle" Text="{local:Text '文件差异'}" FontWeight="SemiBold"
+                                                           FontSize="14" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock x:Name="DiffDirectory" Margin="9,0,0,0" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WorkbenchMuted}" FontSize="12"
+                                                           ToolTip="{Binding ToolTip, ElementName=DiffTitle}" TextTrimming="CharacterEllipsis" />
+                                            </DockPanel>
+                                            <DockPanel Margin="0,2,0,0">
+                                                <StackPanel x:Name="DiffCounts" Orientation="Horizontal" Margin="0,0,10,0"
+                                                            Visibility="Collapsed" VerticalAlignment="Top">
+                                                    <TextBlock x:Name="DiffAdded" FontFamily="Consolas" FontWeight="Bold"
+                                                               Foreground="{DynamicResource WorkbenchSuccess}" />
+                                                    <TextBlock x:Name="DiffRemoved" FontFamily="Consolas" FontWeight="Bold" Margin="7,0,0,0"
+                                                               Foreground="{DynamicResource WorkbenchDanger}" />
+                                                </StackPanel>
+                                            <TextBlock x:Name="DiffStatus" FontSize="12"
                                                        Foreground="{DynamicResource WorkbenchMuted}" TextWrapping="Wrap"
                                                        AutomationProperties.LiveSetting="Polite">
                                                 <TextBlock.Style>
@@ -844,6 +899,7 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
+                                            </DockPanel>
                                         </StackPanel>
                                     </DockPanel>
                                 </Border>
@@ -851,11 +907,13 @@
                                         Padding="10,5">
                                     <DockPanel>
                                         <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
-                                            <ComboBox x:Name="ImageMode" Width="120" Margin="0,2,0,2" SelectedIndex="0"
+                                            <ComboBox x:Name="ImageMode" Width="150" Margin="0,2,0,2" SelectedIndex="0"
                                                       Visibility="Collapsed" SelectionChanged="ChangeImageMode"
                                                       AutomationProperties.Name="{local:Text '图片对比'}">
                                                 <ComboBoxItem Content="{local:Text '并排'}" />
                                                 <ComboBoxItem Content="{local:Text '叠加'}" />
+                                                <ComboBoxItem Content="{local:Text '擦拭对比'}" />
+                                                <ComboBoxItem Content="{local:Text '高亮差异'}" />
                                             </ComboBox>
                                             <StackPanel x:Name="HunkNavigation" Orientation="Horizontal" Margin="0,2,6,2"
                                                         Visibility="Collapsed">
@@ -925,6 +983,7 @@
                                               EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                               SelectionMode="Extended" RowHeight="23" SelectionChanged="SelectDiffLine"
+                                              AlternatingRowBackground="{DynamicResource WorkbenchEditor}"
                                               ClipboardCopyMode="None" MinRowHeight="23"
                                               CanUserAddRows="False" CanUserReorderColumns="False" CanUserSortColumns="False" CanUserResizeColumns="False"
                                               HeadersVisibility="None" GridLinesVisibility="Vertical" VerticalGridLinesBrush="{DynamicResource WorkbenchLine}"
@@ -938,7 +997,7 @@
                                         </DataGrid.ColumnHeaderStyle>
                                         <DataGrid.Columns>
                                             <DataGridTextColumn x:Name="OldDiffLineNumberColumn" Header="" Binding="{Binding LeftNumber}" Width="44"
-                                                                ElementStyle="{StaticResource LineNumber}" />
+                                                                ElementStyle="{StaticResource BeforeNumber}" />
                                             <DataGridTemplateColumn x:Name="OldDiffColumn" Header="{local:Text '之前'}" Width="*" MinWidth="80">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
@@ -952,7 +1011,7 @@
                                                 </DataGridTemplateColumn.CellTemplate>
                                             </DataGridTemplateColumn>
                                             <DataGridTextColumn Header="" Binding="{Binding RightNumber}" Width="44"
-                                                                ElementStyle="{StaticResource LineNumber}" />
+                                                                ElementStyle="{StaticResource AfterNumber}" />
                                             <DataGridTemplateColumn x:Name="NewDiffColumn" Header="{local:Text '之后'}" Width="*" MinWidth="80">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>

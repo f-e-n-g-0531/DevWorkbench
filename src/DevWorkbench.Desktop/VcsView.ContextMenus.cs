@@ -312,6 +312,31 @@ public partial class VcsView
         }
     }
 
+    private void AddDeleteUntrackedMenuItem(ContextMenu menu, VcsRepository repository, VcsChange[] files, bool ready)
+    {
+        var untracked = files.Where(file => file.Area == ChangeArea.Untracked).ToArray();
+        if (untracked.Length == 0)
+            return;
+
+        var title = UiText.Get("删除未跟踪文件");
+        AddMenuItem(menu, "FileContextDeleteUntracked", UiText.Get("删除未跟踪文件…"), async () =>
+        {
+            if (_closed || HistoryView.IsChecked == true || !Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
+                return;
+            var prompt = UiText.Get("永久删除以下未跟踪文件？");
+            if (WorkbenchMessage.Show(Window.GetWindow(this), $"{prompt}\n\n{GitFileSelectionLabel(untracked)}", title,
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes
+                || _closed || HistoryView.IsChecked == true || !Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
+                return;
+            await RunWriteAsync(repository, title, async token =>
+            {
+                await VcsReader.DeleteUntrackedFilesAsync(repository, untracked, token);
+                return UiText.Format("已删除 {0} 个未跟踪文件。", untracked.Length);
+            });
+        }, ready && untracked.All(file => !file.IsDirectory && !file.IsSubmodule && File.Exists(LocalFilePath(repository, file.Path))),
+            untracked.Length == files.Length ? "Delete" : "");
+    }
+
     private static string? LocalFilePath(VcsRepository repository, string name)
     {
         if (name.IndexOfAny(Path.GetInvalidPathChars()) >= 0)

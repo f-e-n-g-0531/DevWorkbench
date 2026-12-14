@@ -32,7 +32,9 @@ public partial class VcsView
         RevisionPair? comparison, DiffEncoding encoding)
     {
         var scope = UiText.Format("{0} 个所选文件 · {1}", files.Length, AiReviewWorkflow.BuildFileRangeHint(files.Select(file => file.Label)));
-        if ((comparison?.Label ?? commit?.Abbreviation) is { } revision)
+        if (files.Any(file => file.SourceCommit is not null))
+            scope += " · " + string.Join(", ", files.Select(file => file.SourceCommit?.Abbreviation).Distinct());
+        else if ((comparison?.Label ?? commit?.Abbreviation) is { } revision)
             scope = $"{scope} · {revision}";
         (Window.GetWindow(this) as MainWindow)?.StartAiReview(repository.Name, repository.KindLabel, scope,
             token => AiCodeReview.CollectAsync(repository, files, encoding, token, commit, parent, comparison));

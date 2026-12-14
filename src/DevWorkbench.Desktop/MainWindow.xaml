@@ -12,15 +12,33 @@
         <ResourceDictionary>
             <Style x:Key="WorkbenchMenuBarItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
                 <Setter Property="Padding" Value="0" />
-                <Setter Property="Margin" Value="0,-4,0,-4" />
+                <Setter Property="Margin" Value="-2,-5,-2,-5" />
             </Style>
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel Background="{DynamicResource WorkbenchEditor}">
-        <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="6,1"
-                BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
+        <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="8,0">
             <DockPanel>
                 <Menu DockPanel.Dock="Right" Background="Transparent" Padding="0" VerticalAlignment="Center">
+                    <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFetch}" /></MenuItem.Icon>
+                    </MenuItem>
+                    <MenuItem x:Name="GitPull" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPull}" /></MenuItem.Icon>
+                    </MenuItem>
+                    <MenuItem x:Name="GitPush" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPush}" /></MenuItem.Icon>
+                    </MenuItem>
+                    <MenuItem x:Name="SvnUpdate" Header="{local:Text 'SVN 更新'}" Click="UpdateSvn"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <MenuItem x:Name="SvnCommit" Header="{local:Text 'SVN 提交'}" Click="CommitSvnFiles"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <MenuItem x:Name="SvnAdd" Header="{local:Text 'SVN 加入版本控制'}" Click="AddSvnFiles"
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                    <Separator x:Name="RepositoryActionsDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
                     <MenuItem x:Name="OpenInMenu" Style="{StaticResource WorkbenchMenuBarItem}"
                               IsEnabled="False" SubmenuOpened="LoadOpenInSolutions"
                               AutomationProperties.Name="{local:Text '打开方式'}">
@@ -90,26 +108,6 @@
                             <MenuItem x:Name="InitRepository" Header="{local:Text '初始化 Git 仓库…'}" Click="CreateRepository" />
                         </MenuItem>
                     </MenuItem>
-                    <Separator x:Name="GitCommonDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
-                    <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFetch}" /></MenuItem.Icon>
-                    </MenuItem>
-                    <MenuItem x:Name="GitPull" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPull}" /></MenuItem.Icon>
-                    </MenuItem>
-                    <MenuItem x:Name="GitPush" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPush}" /></MenuItem.Icon>
-                    </MenuItem>
-                    <Separator x:Name="SvnCommonDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
-                    <MenuItem x:Name="SvnUpdate" Header="{local:Text 'SVN 更新'}" Click="UpdateSvn"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
-                    <MenuItem x:Name="SvnCommit" Header="{local:Text 'SVN 提交'}" Click="CommitSvnFiles"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
-                    <MenuItem x:Name="SvnAdd" Header="{local:Text 'SVN 加入版本控制'}" Click="AddSvnFiles"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
                     <Separator x:Name="AdvancedVcsDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
                     <MenuItem x:Name="GitOperationsMenu" Header="Git" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem x:Name="GitBranchMenu" Header="{local:Text '分支'}">

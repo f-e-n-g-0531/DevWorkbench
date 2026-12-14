@@ -5,6 +5,7 @@
     Title="{local:Text '检查更新'}" Width="475" SizeToContent="Height" ResizeMode="NoResize"
     ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Loaded="CheckOnLoad">
     <StackPanel Margin="22">
+        <Border Style="{StaticResource WorkbenchPane}" Padding="15,13">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -16,7 +17,7 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <TextBlock Text="{local:Text '当前版本'}" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,10,8" />
-            <TextBlock x:Name="CurrentVersionText" Grid.Column="1" FontWeight="SemiBold" />
+            <TextBlock x:Name="CurrentVersionText" Grid.Column="1" FontWeight="SemiBold" Margin="0,0,0,8" />
             <TextBlock Text="{local:Text '更新渠道'}" Grid.Row="1" Foreground="{DynamicResource WorkbenchMuted}"
                        VerticalAlignment="Center" Margin="0,0,10,8" />
             <ComboBox x:Name="ChannelChoice" Grid.Row="1" Grid.Column="1" Style="{StaticResource CompactComboBox}"
@@ -26,12 +27,14 @@
                 <ComboBoxItem x:Name="PreviewChannelOption" Content="{local:Text '预览版'}" />
             </ComboBox>
             <TextBlock Text="{local:Text '最新版本'}" Grid.Row="2" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,10,0" />
-            <TextBlock x:Name="LatestVersionText" Grid.Row="2" Grid.Column="1" Text="—" FontWeight="SemiBold" />
+            <TextBlock x:Name="LatestVersionText" Grid.Row="2" Grid.Column="1" Text="—" FontWeight="SemiBold"
+                       Foreground="{DynamicResource WorkbenchAccent}" TextWrapping="Wrap" />
         </Grid>
+        </Border>
         <TextBlock x:Name="UpdateStatus" Margin="0,14,0,0" TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Polite" />
         <ProgressBar x:Name="UpdateProgress" Height="4" Margin="0,9,0,0"
-                     Visibility="Collapsed" IsIndeterminate="False" />
+                     Visibility="Collapsed" IsIndeterminate="False" Foreground="{DynamicResource WorkbenchAccent}" />
         <StackPanel Margin="0,16,0,0" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button x:Name="ReleasePageButton" Content="{local:Text '发行说明'}" Click="OpenReleasePage" Margin="0,0,8,0" />
             <Button x:Name="RetryButton" Content="{local:Text '重试'}" Click="RetryCheck" Visibility="Collapsed" Margin="0,0,8,0" />

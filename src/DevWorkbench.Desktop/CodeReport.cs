@@ -14,12 +14,8 @@ internal sealed record CodeReportSnapshot(string Markdown, CodeReportProjectEvid
 
 internal static partial class VcsReader
 {
-    private static readonly HashSet<string> ReportAssetSuffixes = new(
-        "png jpg jpeg gif webp bmp ico tga dds ktx ktx2 psd tif tiff exr hdr wav mp3 ogg flac aac m4a mp4 mov webm avi fbx gltf glb dae c3 c3_model ska sea mtl material particle zip 7z rar gz tgz tar dll exe lib obj pdb map so dylib a o class jar wasm"
-            .Split(' '), StringComparer.OrdinalIgnoreCase);
-
     internal static async Task<CodeReportSnapshot> CollectCodeReportAsync(CodeReportRange[] ranges, DiffEncoding encoding,
-        bool excludeAssets, CancellationToken token)
+        CodeReportFilters filters, CancellationToken token)
     {
         var report = new StringBuilder()
             .AppendLine("# " + UiText.Get("代码变更报告"))
@@ -52,7 +48,7 @@ internal static partial class VcsReader
                 {
                     token.ThrowIfCancellationRequested();
                     var id = $"P{projects.Count + 1}-E{evidence.Count + 1}";
-                    var entry = await CollectEvidenceAsync(id, repository, pair, file, encoding, excludeAssets, remainingBytes, token)
+                    var entry = await CollectEvidenceAsync(id, repository, pair, file, encoding, filters, remainingBytes, token)
                         .ConfigureAwait(false);
                     evidence.Add(entry);
                     if (entry.Diff is { } diff)
@@ -88,10 +84,10 @@ internal static partial class VcsReader
     }
 
     private static async Task<CodeReportEvidence> CollectEvidenceAsync(string id, VcsRepository repository, RevisionPair pair,
-        VcsChange file, DiffEncoding encoding, bool excludeAssets, int remainingBytes, CancellationToken token)
+        VcsChange file, DiffEncoding encoding, CodeReportFilters filters, int remainingBytes, CancellationToken token)
     {
-        if (excludeAssets && IsExcluded(file.Path, file.IsDirectory)
-            && (file.OldPath is null || IsExcluded(file.OldPath, file.IsDirectory)))
+        if (filters.Excludes(file.Path, file.IsDirectory)
+            && (file.OldPath is null || filters.Excludes(file.OldPath, file.IsDirectory)))
             return new(id, file, null, null, "按报告范围排除");
         if (remainingBytes == 0)
             return new(id, file, null, null, "差异超过采集容量");
@@ -114,14 +110,6 @@ internal static partial class VcsReader
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
             return new(id, file, null, null, "差异读取失败");
-        }
-
-        static bool IsExcluded(string path, bool directory)
-        {
-            var parts = path.Split('/');
-            var extension = Path.GetExtension(parts[^1]);
-            return !directory && extension.Length > 1 && ReportAssetSuffixes.Contains(extension[1..])
-                || parts.Take(directory ? parts.Length : parts.Length - 1).Contains("Test", StringComparer.Ordinal);
         }
     }
 

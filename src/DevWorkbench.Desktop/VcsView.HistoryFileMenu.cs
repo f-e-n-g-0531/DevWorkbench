@@ -175,7 +175,7 @@ public partial class VcsView
 
             AddMenuItem(menu, "FileContextBlame", UiText.Get("逐行追踪 / 时间线…"), () => Inspect("逐行追踪"),
                 ready && ordinaryFile && version is not null);
-            AddMenuItem(menu, "FileContextHistory", UiText.Get("文件历史…"), () => Inspect("文件历史"),
+            AddMenuItem(menu, "FileContextHistory", UiText.Get("文件历史…"), () => OpenFileHistory(repository, version!),
                 ready && ordinaryFile && version is not null);
             if (repository.Kind == RepositoryKind.Git)
                 AddMenuItem(menu, "FileContextShowInTree", UiText.Get("在文件树中显示"), () =>
@@ -245,6 +245,11 @@ public partial class VcsView
     private static (HistoryFileVersion? Before, HistoryFileVersion? After) HistoryFileVersions(VcsRepository repository,
         VcsChange file, VcsCommit? selected, string? gitParent, RevisionPair? comparison)
     {
+        if (file.SourceCommit is { } source)
+        {
+            selected = source;
+            gitParent = source.FirstParent;
+        }
         var from = comparison?.From;
         if (comparison is null && selected is not null)
             from = repository.Kind == RepositoryKind.Git ? gitParent ?? selected.FirstParent

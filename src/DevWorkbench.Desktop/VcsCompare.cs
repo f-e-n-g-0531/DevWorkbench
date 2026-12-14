@@ -235,6 +235,23 @@ public partial class VcsView
         ResetDiff(UiText.Get("正在读取所选提交的差异…"));
         ChangeDetails.IsChecked = true;
         ShowHistoryDetail();
+        if (_individualHistorySelection)
+        {
+            _historySelectionPair = null;
+            UpdateComparisonLayout();
+            await RunAsync(async token =>
+            {
+                var changes = new List<VcsChange>();
+                foreach (var row in rows)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var files = await VcsReader.RevisionFilesAsync(repository, row.Commit, token);
+                    changes.AddRange(files.Select(file => file with { SourceCommit = row.Commit }));
+                }
+                return changes.ToArray();
+            }, files => ShowFiles(files), ResetDiff);
+            return;
+        }
         await RunAsync(async token =>
         {
             var pair = await VcsReader.ResolveHistoryRangeAsync(repository, rows[^1].Commit, rows[0].Commit, token);

@@ -137,6 +137,8 @@ internal static class AiCodeReview
                 skipped.Add(file.Label);
                 continue;
             }
+            if (file.SourceCommit is { } source)
+                input.AppendLine($"Revision: {source.Id}");
             var entry = $"File: {file.Label} ({file.Group}){Environment.NewLine}{text}{Environment.NewLine}";
             input.Append(entry);
         }
