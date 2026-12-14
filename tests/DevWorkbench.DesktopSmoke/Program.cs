@@ -111,7 +111,14 @@ try
             new PropertyCondition(AutomationElement.AutomationIdProperty, "DiffLayout"),
             new PropertyCondition(AutomationElement.IsOffscreenProperty, false))), "initial repository diff loaded", token);
         await File.WriteAllTextAsync(Path.Combine(firstPath, "external-change.txt"), "external edit\n", token);
-        IsolatedDesktop.NotifyActivation(new IntPtr(window.Current.NativeWindowHandle));
+        var handle = new IntPtr(window.Current.NativeWindowHandle);
+        IsolatedDesktop.NotifyActivation(handle, false);
+        IsolatedDesktop.NotifyActivation(handle, true);
+        await Task.Delay(TimeSpan.FromSeconds(3), token);
+        await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
+        IsolatedDesktop.NotifyActivation(handle, false);
+        await Task.Delay(TimeSpan.FromSeconds(30), token);
+        IsolatedDesktop.NotifyActivation(handle, true);
         await WaitText(window, "RepositoryStatus", "smoke · 4 项变更", token);
         Require(branches.Current.ExpandCollapseState == ExpandCollapseState.Expanded
             && tags.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Refreshing should preserve expansion state.");

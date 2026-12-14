@@ -64,15 +64,23 @@ internal static class IsolatedDesktop
         Console.WriteLine($"Running GUI smoke on isolated desktop {name}.");
     }
 
-    internal static void NotifyActivation(IntPtr window)
+    internal static void NotifyActivation(IntPtr window, bool active)
     {
-        // Deliver the activation notification without switching the user's input desktop.
-        const int activateMessage = 0x0006;
-        const int active = 1;
-        if (!PostMessage(window, activateMessage, IntPtr.Zero, IntPtr.Zero)
-            || !PostMessage(window, activateMessage, new IntPtr(active), IntPtr.Zero))
+        // WPF listens for application activation on a hidden window on the UI thread.
+        const int activate = 0x0006, activateApp = 0x001c;
+        var state = active ? new IntPtr(1) : IntPtr.Zero;
+        var thread = GetWindowThreadProcessId(window, out _);
+        if (thread == 0 || !EnumThreadWindows(thread, (handle, _) =>
+                PostMessage(handle, activateApp, state, IntPtr.Zero), IntPtr.Zero)
+            || !PostMessage(window, activate, state, IntPtr.Zero))
             throw new Win32Exception();
     }
+
+    private delegate bool WindowCallback(IntPtr window, IntPtr data);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EnumThreadWindows(uint thread, WindowCallback callback, IntPtr data);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct StartupInfo
