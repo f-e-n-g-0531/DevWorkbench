@@ -65,17 +65,10 @@
         <TextBlock x:Name='RangeNote' DockPanel.Dock='Top' Text='{local:Text 文档/二进制或解码失败的文件不纳入本次审查范围。}'
                    Foreground='{DynamicResource WorkbenchMuted}' FontSize='12' TextWrapping='Wrap' Margin='0,8,0,0'
                    AutomationProperties.AutomationId='AiReviewRangeNote' />
-        <ScrollViewer x:Name='ReviewResult' Visibility='Collapsed' VerticalScrollBarVisibility='Auto' Margin='0,10,0,0'>
-            <StackPanel>
-                <TextBlock Text='{local:Text 改动内容}' FontSize='15' FontWeight='SemiBold' Margin='0,0,0,6' />
-                <TextBox x:Name='ReviewChanges' TextWrapping='Wrap' IsReadOnly='True' AcceptsReturn='True'
-                         VerticalScrollBarVisibility='Auto' MinHeight='90' MaxHeight='320'
-                         AutomationProperties.AutomationId='AiReviewChanges' AutomationProperties.Name='{local:Text 改动内容}' />
-                <TextBlock Text='{local:Text 问题}' FontSize='15' FontWeight='SemiBold' Margin='0,16,0,6' />
-                <TextBox x:Name='ReviewFindings' TextWrapping='Wrap' IsReadOnly='True' AcceptsReturn='True'
-                         VerticalScrollBarVisibility='Auto' MinHeight='90' MaxHeight='440'
-                         AutomationProperties.AutomationId='AiReviewFindings' AutomationProperties.Name='{local:Text 问题}' />
-            </StackPanel>
-        </ScrollViewer>
+        <RichTextBox x:Name='ReviewResult' Visibility='Collapsed' IsReadOnly='True' MaxWidth='1060'
+                     VerticalScrollBarVisibility='Auto' HorizontalScrollBarVisibility='Disabled'
+                     Margin='0,12,0,0' BorderThickness='0'
+                     Background='{DynamicResource WorkbenchEditor}' Foreground='{DynamicResource WorkbenchText}'
+                     AutomationProperties.AutomationId='AiReviewFindings' AutomationProperties.Name='{local:Text 审查结果}' />
     </DockPanel>
 </UserControl>

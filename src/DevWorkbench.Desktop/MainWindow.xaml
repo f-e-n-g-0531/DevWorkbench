@@ -189,7 +189,6 @@
                         <MenuItem x:Name="SvnCompare" Header="{local:Text '比较修订…'}" Click="CompareSvnRevisions" />
                     </MenuItem>
                     <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem Header="{local:Text 'AI 代码审查'}" Click="OpenAiReview" />
                         <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">
                             <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconHistory}" /></MenuItem.Icon>
                         </MenuItem>

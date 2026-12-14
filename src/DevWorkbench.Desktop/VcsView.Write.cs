@@ -86,7 +86,6 @@ public partial class VcsView
         NotifyRepositoryMenuChanged();
         UpdateHunkButton();
         UpdateConflictButton();
-        UpdateImageButton();
     }
 
     private async void ChangeAmend(object sender, RoutedEventArgs e)

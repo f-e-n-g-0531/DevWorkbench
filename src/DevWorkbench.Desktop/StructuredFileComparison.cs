@@ -1,0 +1,232 @@
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace DevWorkbench.Desktop;
+
+internal static class StructuredFileComparison
+{
+    private const int MaxItems = 30_000;
+    private const long MaxXmlBytes = 24 * 1024 * 1024;
+    private const int MaxCellText = 32_767;
+
+    internal static FileComparisonRow[] Compare(FileComparisonFormat format, FileComparisonSide before,
+        FileComparisonSide after, CancellationToken token)
+    {
+        if (format == FileComparisonFormat.Word)
+            return CompareParagraphs(Read(before, WordParagraphs) ?? [], Read(after, WordParagraphs) ?? [], token);
+
+        Func<ZipArchive, Dictionary<string, string>> read = format == FileComparisonFormat.Excel
+            ? archive => ExcelCells(archive, token) : archive => ArchiveEntries(archive, token);
+        var left = Read(before, read) ?? new(StringComparer.Ordinal);
+        var right = Read(after, read) ?? new(StringComparer.Ordinal);
+        var rows = new List<FileComparisonRow>();
+        foreach (var key in left.Keys.Concat(right.Keys).Distinct(StringComparer.Ordinal))
+        {
+            token.ThrowIfCancellationRequested();
+            var oldValue = left.GetValueOrDefault(key);
+            var newValue = right.GetValueOrDefault(key);
+            if (!string.Equals(oldValue, newValue, StringComparison.Ordinal))
+                rows.Add(new(key, oldValue, newValue));
+        }
+        return rows.ToArray();
+
+        T? Read<T>(FileComparisonSide side, Func<ZipArchive, T> extract) where T : class
+        {
+            if (!side.Exists)
+                return null;
+            token.ThrowIfCancellationRequested();
+            using var data = new MemoryStream(side.Bytes, writable: false);
+            using var archive = new ZipArchive(data);
+            if (archive.Entries.Count > MaxItems)
+                throw new InvalidDataException();
+            return extract(archive);
+        }
+    }
+
+    private static Dictionary<string, string> ArchiveEntries(ZipArchive archive, CancellationToken token)
+    {
+        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in archive.Entries.OrderBy(entry => entry.FullName, StringComparer.OrdinalIgnoreCase))
+        {
+            token.ThrowIfCancellationRequested();
+            var value = entry.Name.Length == 0 ? UiText.Get("目录") :
+                $"{UiText.Format("{0:N0} 字节", entry.Length)} · CRC32 {entry.Crc32:X8}";
+            if (!entries.TryAdd(entry.FullName, value))
+                throw new InvalidDataException();
+        }
+        return entries;
+    }
+
+    private static string[] WordParagraphs(ZipArchive archive)
+    {
+        var package = new OfficePackage(archive);
+        var document = package.Read("word/document.xml");
+        var body = document.Root?.Elements().FirstOrDefault(element => element.Name.LocalName == "body")
+            ?? throw new InvalidDataException();
+        var word = body.Name.Namespace;
+        return body.Descendants(word + "p").Take(MaxItems + 1).Select(paragraph => string.Concat(paragraph
+            .Descendants().Where(element => element.Ancestors(word + "p").First() == paragraph)
+            .Select(element => element.Name == word + "t" ? element.Value
+                : element.Name == word + "tab" ? "\t"
+                : element.Name == word + "br" || element.Name == word + "cr" ? "\n" : ""))).ToArray();
+    }
+
+    private static FileComparisonRow[] CompareParagraphs(string[] before, string[] after, CancellationToken token)
+    {
+        if (Math.Max(before.Length, after.Length) > MaxItems)
+            throw new InvalidDataException();
+        var first = 0;
+        var left = before.Length;
+        var right = after.Length;
+        while (first < Math.Min(left, right) && before[first] == after[first])
+            first++;
+        while (left > first && right > first && before[left - 1] == after[right - 1])
+        {
+            left--;
+            right--;
+        }
+        var rows = new List<FileComparisonRow>();
+        var oldStart = first;
+        var newStart = first;
+        var oldCount = left - first;
+        var newCount = right - first;
+        if (oldCount > 0 && newCount > 0 && (long)oldCount * newCount <= 1_000_000)
+        {
+            var matches = new int[oldCount + 1, newCount + 1];
+            for (var a = oldCount - 1; a >= 0; a--)
+            {
+                token.ThrowIfCancellationRequested();
+                for (var b = newCount - 1; b >= 0; b--)
+                    matches[a, b] = before[first + a] == after[first + b]
+                        ? matches[a + 1, b + 1] + 1 : Math.Max(matches[a + 1, b], matches[a, b + 1]);
+            }
+            for (int a = 0, b = 0; a < oldCount && b < newCount;)
+            {
+                if (before[first + a] == after[first + b])
+                {
+                    AddChangedParagraphs(first + a, first + b);
+                    oldStart = first + ++a;
+                    newStart = first + ++b;
+                }
+                else if (matches[a + 1, b] >= matches[a, b + 1])
+                    a++;
+                else
+                    b++;
+            }
+        }
+        AddChangedParagraphs(left, right);
+        return rows.ToArray();
+
+        void AddChangedParagraphs(int oldEnd, int newEnd)
+        {
+            for (int a = oldStart, b = newStart; a < oldEnd || b < newEnd; a++, b++)
+            {
+                token.ThrowIfCancellationRequested();
+                var oldValue = a < oldEnd ? before[a] : null;
+                var newValue = b < newEnd ? after[b] : null;
+                if (oldValue == newValue)
+                    continue;
+                var position = oldValue is not null && newValue is not null && a != b
+                    ? UiText.Format("段落 {0} → {1}", a + 1, b + 1)
+                    : UiText.Format("段落 {0}", (newValue is null ? a : b) + 1);
+                rows.Add(new(position, oldValue, newValue));
+            }
+        }
+    }
+
+    private static Dictionary<string, string> ExcelCells(ZipArchive archive, CancellationToken token)
+    {
+        var package = new OfficePackage(archive);
+        var workbook = package.Read("xl/workbook.xml").Root ?? throw new InvalidDataException();
+        var excel = workbook.Name.Namespace;
+        var relationships = package.Read("xl/_rels/workbook.xml.rels").Root ?? throw new InvalidDataException();
+        var targets = new Dictionary<string, (string Kind, string Path)>(StringComparer.Ordinal);
+        foreach (var link in relationships.Elements())
+        {
+            var id = (string?)link.Attribute("Id");
+            var kind = (string?)link.Attribute("Type");
+            var target = (string?)link.Attribute("Target");
+            if (id is null || kind is null || target is null || (string?)link.Attribute("TargetMode") == "External")
+                continue;
+            var root = new Uri("https://package.invalid/xl/workbook.xml");
+            if (Uri.TryCreate(root, target, out var uri) && uri.Scheme == root.Scheme && uri.Host == root.Host
+                && uri.Query.Length == 0 && uri.Fragment.Length == 0)
+                targets[id] = (kind[(kind.LastIndexOf('/') + 1)..], Uri.UnescapeDataString(uri.AbsolutePath[1..]));
+        }
+
+        var stringsPart = targets.Values.FirstOrDefault(value => value.Kind == "sharedStrings").Path;
+        var sharedStrings = stringsPart is null ? [] : package.Read(stringsPart)
+            .Descendants(excel + "si").Select(item => ReadRichText(item, excel)).ToArray();
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        var sheets = workbook.Element(excel + "sheets") ?? throw new InvalidDataException();
+        foreach (var sheet in sheets.Elements(excel + "sheet"))
+        {
+            token.ThrowIfCancellationRequested();
+            var name = (string?)sheet.Attribute("name") ?? throw new InvalidDataException();
+            var reference = sheet.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName == "id")?.Value;
+            if (reference is null || !targets.TryGetValue(reference, out var target))
+                throw new InvalidDataException();
+            if (target.Kind != "worksheet")
+                continue;
+            if (values.Count >= MaxItems || !values.TryAdd($"'{name}'", UiText.Get("工作表")))
+                throw new InvalidDataException();
+            var data = package.Read(target.Path).Root?.Element(excel + "sheetData") ?? throw new InvalidDataException();
+            foreach (var cell in data.Elements(excel + "row").Elements(excel + "c"))
+            {
+                token.ThrowIfCancellationRequested();
+                var raw = cell.Element(excel + "v")?.Value;
+                var formula = cell.Element(excel + "f");
+                var type = (string?)cell.Attribute("t");
+                var value = type switch
+                {
+                    "s" => int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                        && (uint)index < (uint)sharedStrings.Length ? sharedStrings[index] : throw new InvalidDataException(),
+                    "inlineStr" => ReadRichText(cell.Element(excel + "is"), excel),
+                    "b" => raw == "1" ? "TRUE" : "FALSE",
+                    _ => raw
+                };
+                if (formula is not null)
+                {
+                    var expression = formula.Value;
+                    if ((string?)formula.Attribute("t") == "shared")
+                        expression = $"[{UiText.Get("共享公式")} {(string?)formula.Attribute("si")}] {expression}";
+                    value = $"={expression}" + (value is null ? "" : $"\n{value}");
+                }
+                if (value is null)
+                    continue;
+                var address = (string?)cell.Attribute("r") ?? throw new InvalidDataException();
+                if (values.Count >= MaxItems || value.Length > MaxCellText || !values.TryAdd($"'{name}'!{address}", value))
+                    throw new InvalidDataException();
+            }
+        }
+        return values;
+    }
+
+    private static string ReadRichText(XElement? element, XNamespace ns) => element is null ? "" :
+        string.Concat(element.Elements(ns + "t").Concat(element.Elements(ns + "r").Elements(ns + "t")).Select(text => text.Value));
+
+    private sealed class OfficePackage(ZipArchive archive)
+    {
+        private long _remainingBytes = MaxXmlBytes;
+
+        internal XDocument Read(string path)
+        {
+            var entry = archive.GetEntry(path) ?? throw new InvalidDataException();
+            if (entry.Length > _remainingBytes || _remainingBytes <= 0)
+                throw new InvalidDataException();
+            using var input = entry.Open();
+            using var xml = XmlReader.Create(input, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = _remainingBytes
+            });
+            var result = XDocument.Load(xml, LoadOptions.PreserveWhitespace);
+            _remainingBytes -= Math.Max(entry.Length, 1);
+            return result;
+        }
+    }
+}

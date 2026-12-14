@@ -11,8 +11,6 @@ namespace DevWorkbench.Desktop;
 
 public partial class MainWindow
 {
-    private void OpenAiReview(object sender, RoutedEventArgs e) => Navigation.SelectedItem = AiReviewTab;
-
     private void ConfigureAiReview(object sender, RoutedEventArgs e)
     {
         AiReviewSettings saved;

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Threading;
 
 namespace DevWorkbench.Desktop;
@@ -62,8 +63,7 @@ public partial class AiReviewView : UserControl
         ReviewScope.Text = scope;
         ReviewScope.ToolTip = scope;
         ReviewResult.Visibility = Visibility.Collapsed;
-        ReviewChanges.Text = "";
-        ReviewFindings.Text = "";
+        ReviewResult.Document.Blocks.Clear();
         RetryReview.IsEnabled = false;
         CancelReview.IsEnabled = true;
         SetStage(AiReviewStage.Collecting, UiText.Get("正在收集差异…"), 20);
@@ -125,12 +125,79 @@ public partial class AiReviewView : UserControl
         RetryReview.IsEnabled = canRetry && result.Report is null && _retry is not null;
         if (result.Report is not { } report)
             return;
-        ReviewChanges.Text = report.Changes;
-        ReviewFindings.Text = report.Findings.Length == 0
-            ? UiText.Get("未发现可报告的问题。")
-            : string.Join(Environment.NewLine + Environment.NewLine,
-                report.Findings.Select((item, index) => $"{index + 1}. {item}"));
+        ReviewResult.Document = BuildReportDocument(report);
         ReviewResult.Visibility = Visibility.Visible;
+        ReviewResult.ScrollToHome();
+    }
+
+    private static FlowDocument BuildReportDocument(AiReviewReport report)
+    {
+        var document = new FlowDocument
+        {
+            PagePadding = new Thickness(12, 8, 12, 16),
+            FontSize = 14
+        };
+        document.Blocks.Add(ReportHeading(UiText.Format("审查问题（{0}）", report.Findings.Length)));
+        if (report.Findings.Length == 0)
+            document.Blocks.Add(new Paragraph(new Run(UiText.Get("未发现可报告的问题。"))) { Margin = new Thickness(0, 0, 0, 16) });
+        foreach (var finding in report.Findings.OrderByDescending(finding => finding.Severity))
+            document.Blocks.Add(BuildFindingSection(finding));
+        document.Blocks.Add(ReportHeading(UiText.Get("改动内容")));
+        document.Blocks.Add(new Paragraph(new Run(report.Changes)) { Margin = new Thickness(0) });
+        return document;
+    }
+
+    private static Paragraph ReportHeading(string title) => new(new Run(title))
+    {
+        FontWeight = FontWeights.SemiBold,
+        FontSize = 17,
+        Margin = new Thickness(0, 0, 0, 9)
+    };
+
+    private static Section BuildFindingSection(AiReviewFinding finding)
+    {
+        var (label, brush) = finding.Severity switch
+        {
+            AiReviewSeverity.High => ("严重程度：高", "WorkbenchDiffRemovedText"),
+            AiReviewSeverity.Medium => ("严重程度：中", "WorkbenchWarning"),
+            AiReviewSeverity.Low => ("严重程度：低", "WorkbenchMuted"),
+            _ => ("严重程度未标注", "WorkbenchMuted")
+        };
+        var section = new Section
+        {
+            Margin = new Thickness(0, 0, 0, 12),
+            Padding = new Thickness(14, 10, 14, 10),
+            BorderThickness = new Thickness(3, 0, 0, 0)
+        };
+        section.SetResourceReference(TextElement.BackgroundProperty, "WorkbenchSidebar");
+        section.SetResourceReference(Block.BorderBrushProperty, brush);
+
+        var severity = new Run(UiText.Get(label)) { FontSize = 12, FontWeight = FontWeights.SemiBold };
+        severity.SetResourceReference(TextElement.ForegroundProperty, brush);
+        section.Blocks.Add(new Paragraph(severity) { Margin = new Thickness(0, 0, 0, 4) });
+        if (finding.LegacyText is { } legacy)
+        {
+            section.Blocks.Add(new Paragraph(new Run(legacy)) { Margin = new Thickness(0) });
+            return section;
+        }
+
+        section.Blocks.Add(ReportHeading(finding.Title));
+        AddFindingField(section, "文件位置", finding.Location);
+        AddFindingField(section, "触发条件", finding.Trigger);
+        AddFindingField(section, "实际影响", finding.Impact);
+        AddFindingField(section, "修复建议", finding.Fix);
+        return section;
+    }
+
+    private static void AddFindingField(Section section, string label, string? text)
+    {
+        if (text is null)
+            return;
+
+        var paragraph = new Paragraph { Margin = new Thickness(0, 0, 0, 5) };
+        paragraph.Inlines.Add(new Bold(new Run(UiText.Get(label))));
+        paragraph.Inlines.Add(new Run($"  {text}"));
+        section.Blocks.Add(paragraph);
     }
 
     private async Task<bool> ShowConfirmationAsync(AiReviewConfirmation confirmation, CancellationToken token)

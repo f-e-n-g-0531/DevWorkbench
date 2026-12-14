@@ -13,6 +13,23 @@ internal sealed record VcsPatch(string Content, bool IsRaw = true, (string Targe
     // Latin-1 maps command stdout one to one. The original bytes are used for Git apply and patch export.
     public byte[] GetBytes() => Encoding.Latin1.GetBytes(Content);
 
+    internal bool IsBinary
+    {
+        get
+        {
+            if (!IsRaw)
+                return Content == UiText.Get("二进制文件。");
+            foreach (var line in Content.AsSpan().EnumerateLines())
+            {
+                if (line is "GIT binary patch" || line.StartsWith("(svn:mime-type = ", StringComparison.Ordinal)
+                    || line.StartsWith("Binary files ", StringComparison.Ordinal)
+                    && line.EndsWith(" differ", StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+    }
+
     internal static string DecodeSourceLine(string line, DiffEncoding encoding)
     {
         var bytes = Encoding.Latin1.GetBytes(line);

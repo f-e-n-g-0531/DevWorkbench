@@ -771,7 +771,17 @@ public partial class VcsView : UserControl
         var comparison = pair?.Label ?? (parent is not null ? $"{parent.Label} → {commit!.Abbreviation}"
             : commit?.Abbreviation ?? file.Group);
         _rememberedFile = file;
-        keepPreview = keepPreview && _previewPatch is not null && DiffTitle.Text == file.Label;
+        if (VcsReader.CanPreviewImage(file))
+        {
+            await LoadImagePreviewAsync(repository, file, commit, parent?.Id, pair, comparison, keepPreview);
+            return;
+        }
+        var canCompare = VcsReader.CanCompareFileContents(file);
+        var format = canCompare ? VcsReader.KnownFileComparisonFormat(file.Path) : null;
+        var versions = canCompare && file.Area == ChangeArea.History
+            ? HistoryFileVersions(repository, file, commit, parent?.Id, pair) : default;
+        keepPreview = keepPreview && (_previewPatch is not null || _fileComparison is not null)
+            && DiffTitle.Text == file.Label && comparison == _diffComparison;
         if (keepPreview)
         {
             _refreshingPreview = true;
@@ -784,17 +794,35 @@ public partial class VcsView : UserControl
             DiffTitle.Text = file.Label;
         }
         var existingPatch = keepPreview && encoding == _displayedDiffEncoding && comparison == _diffComparison ? _previewPatch : null;
-        await RunAsync(async token =>
+        var previousComparison = _fileComparison;
+        await RunAsync<(VcsPatch? Patch, DecodedDiff? Preview, FileComparison? Files)>(async token =>
         {
+            if (format is { } known)
+                return (null, null, await CompareContents(known, token));
             var patch = pair is null
                 ? await VcsReader.PatchAsync(repository, file, commit, token, parent?.Id, options).ConfigureAwait(false)
                 : await VcsReader.ComparePatchAsync(repository, pair, file, token, options).ConfigureAwait(false);
-            return (Patch: patch, Preview: patch == existingPatch ? null : await DecodeDiffAsync(repository, patch, encoding, token));
+            if (canCompare && patch.IsBinary)
+                return (null, null, await CompareContents(FileComparisonFormat.Binary, token));
+            return (patch, patch == existingPatch ? null : await DecodeDiffAsync(repository, patch, encoding, token), null);
         }, result =>
         {
             _refreshingPreview = false;
             _loadedDiffOptions = options;
             DiffStatus.ToolTip = null;
+            if (result.Files is { } files)
+            {
+                if (_previewPatch is not null)
+                {
+                    ResetDiff("");
+                    DiffTitle.Text = file.Label;
+                }
+                _diffComparison = comparison;
+                ShowFileComparison(files, comparison);
+                return;
+            }
+            if (_fileComparison is not null)
+                ClearFileComparison();
             if (result.Preview is null)
             {
                 UpdateDiffTools();
@@ -803,7 +831,7 @@ public partial class VcsView : UserControl
             }
             _previewPatch = result.Patch;
             _diffComparison = comparison;
-            EncodingChoice.IsEnabled = result.Patch.IsRaw && result.Patch.Content.Length > 0;
+            EncodingChoice.IsEnabled = result.Patch is { IsRaw: true, Content.Length: > 0 };
             RenderPatch(result.Preview, encoding, keepPosition: keepPreview);
         }, message =>
         {
@@ -821,6 +849,10 @@ public partial class VcsView : UserControl
             }
             UpdateHunkButton();
         });
+
+        async Task<FileComparison> CompareContents(FileComparisonFormat kind, CancellationToken token) =>
+            await VcsReader.ReadFileComparisonAsync(repository, file, versions, pair?.ToWorkingTree == true,
+                kind, previousComparison, token).ConfigureAwait(false);
     }
 
     private async void ChangePatchEncoding(object sender, SelectionChangedEventArgs e)
@@ -907,6 +939,8 @@ public partial class VcsView : UserControl
     private void ResetDiff(string message)
     {
         _hasDiff = false;
+        ClearFileComparison();
+        ClearImagePreview();
         _refreshingPreview = false;
         _previewPatch = null;
         EncodingChoice.IsEnabled = false;

@@ -111,7 +111,7 @@ public partial class VcsView
 
     private void UpdateDiffFocusButton()
     {
-        var hasComparison = _previewFile is not null && (_hasDiff || ShowImageButton.Visibility == Visibility.Visible);
+        var hasComparison = _previewFile is not null && (_hasDiff || _imagePreview is not null || _fileComparison is not null);
         FocusDiffButton.Visibility = _diffFocused || hasComparison ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -161,7 +161,6 @@ public partial class VcsView
             (SideBySide.Template?.FindName("DG_ScrollViewer", SideBySide) as ScrollViewer)?.ScrollToLeftEnd();
         }
         UpdateHunkButton();
-        UpdateImageButton();
         UpdateHunkNavigation();
         UpdateDiffFocusButton();
         UpdateDiffTools();

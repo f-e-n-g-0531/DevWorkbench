@@ -826,9 +826,6 @@
                                                 Content="{local:Text '暂存所选行'}" Click="ApplyLines" Visibility="Collapsed" />
                                         <Button x:Name="ResolveConflictButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="{local:Text '解决冲突…'}" Click="ResolveConflict" Visibility="Collapsed" />
-                                        <Button x:Name="ShowImageButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
-                                                Tag="{StaticResource IconImage}" ContentTemplate="{StaticResource IconButtonContent}"
-                                                Content="{local:Text '图片对比…'}" Click="CompareImage" Visibility="Collapsed" />
                                         <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconCompare}" Margin="0,2,8,0"
                                                              VerticalAlignment="Top" />
                                         <StackPanel VerticalAlignment="Center">
@@ -854,6 +851,12 @@
                                         Padding="10,5">
                                     <DockPanel>
                                         <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <ComboBox x:Name="ImageMode" Width="120" Margin="0,2,0,2" SelectedIndex="0"
+                                                      Visibility="Collapsed" SelectionChanged="ChangeImageMode"
+                                                      AutomationProperties.Name="{local:Text '图片对比'}">
+                                                <ComboBoxItem Content="{local:Text '并排'}" />
+                                                <ComboBoxItem Content="{local:Text '叠加'}" />
+                                            </ComboBox>
                                             <StackPanel x:Name="HunkNavigation" Orientation="Horizontal" Margin="0,2,6,2"
                                                         Visibility="Collapsed">
                                                 <Button x:Name="PreviousHunk" Content="{local:Text '上一处'}" Click="JumpDiffHunk"
@@ -908,6 +911,11 @@
                                         </WrapPanel>
                                     </DockPanel>
                                 </Border>
+                                <Grid>
+                                <ContentControl x:Name="ImagePreviewHost" Visibility="Collapsed"
+                                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+                                <ContentControl x:Name="FileComparisonHost" Visibility="Collapsed"
+                                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
                                 <Grid x:Name="DiffTextSurface">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="*" />
@@ -1003,6 +1011,7 @@
                                     <TextBox x:Name="RawDiff" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Padding="8"
                                              BorderThickness="0" Visibility="Collapsed" AutomationProperties.Name="{local:Text '统一差异正文'}"
                                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
+                                </Grid>
                                 </Grid>
                             </DockPanel>
                         </Border>
