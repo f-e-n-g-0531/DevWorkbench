@@ -30,12 +30,16 @@ public partial class MainWindow
         var savedKey = active.ApiKey ?? "";
         var clearRequested = false;
         var loading = false;
+        var busy = false;
         var models = new ObservableCollection<AiReviewModelEditor>();
         var dialog = new WorkbenchDialog
         {
             Owner = this, Title = UiText.Get("AI 配置…"), Width = 920, Height = 760, MinWidth = 760, MinHeight = 560,
             ResizeMode = ResizeMode.CanResize, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
+        using var requestLifetime = new CancellationTokenSource();
+        var dialogToken = requestLifetime.Token;
+        dialog.Closed += (_, _) => requestLifetime.Cancel();
         var outer = new DockPanel { Margin = new Thickness(16) };
         dialog.Content = outer;
         var profileBar = new DockPanel { Margin = new Thickness(0, 0, 0, 12), LastChildFill = true };
@@ -100,7 +104,7 @@ public partial class MainWindow
         modelActions.Children.Add(fetchModels);
         modelTitle.Children.Add(new TextBlock { Text = UiText.Get("模型"), FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         panel.Children.Add(modelTitle);
-        panel.Children.Add(Hint("上下文 128000、最大输出 4096 为可编辑建议值，不代表服务商规格；获取模型可更新模型信息。图片能力仅记录，代码审查目前发送文本差异。"));
+        panel.Children.Add(Hint("上下文 128000、最大输出 4096 为可编辑建议值。图片能力仅记录，代码审查发送文本差异。"));
 
         var modelGrid = new DataGrid
         {
@@ -118,9 +122,16 @@ public partial class MainWindow
         modelGrid.Columns.Add(imageColumn);
         panel.Children.Add(modelGrid);
 
-        var defaultModel = new ComboBox { ItemsSource = models, MinWidth = 340, HorizontalAlignment = HorizontalAlignment.Stretch };
-        AutomationProperties.SetAutomationId(defaultModel, "AiReviewDefaultModel");
-        AddField("默认模型", defaultModel, "AiReviewDefaultModelLabel");
+        var defaultModel = new ComboBox
+        {
+            ItemsSource = new ListCollectionView(models),
+            IsSynchronizedWithCurrentItem = false,
+            DisplayMemberPath = nameof(AiReviewModelEditor.Label),
+            Tag = UiText.Get("选择默认模型"),
+            MaxDropDownHeight = 320,
+            MinWidth = 340, HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        AddField("默认模型", defaultModel, "AiReviewDefaultModel");
 
         var notice = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
         notice.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchWarning");
@@ -136,7 +147,7 @@ public partial class MainWindow
         buttons.Children.Add(save);
         var test = new Button { Content = UiText.Get("测试链接"), IsEnabled = false, MinWidth = 84, Margin = new Thickness(8, 0, 0, 0) };
         buttons.Children.Add(test);
-        defaultModel.SelectionChanged += (_, _) => test.IsEnabled = defaultModel.SelectedItem is AiReviewModelEditor;
+        defaultModel.SelectionChanged += (_, _) => test.IsEnabled = !busy && defaultModel.SelectedItem is AiReviewModelEditor;
         buttons.Children.Add(new Button { Content = UiText.Get("取消"), IsCancel = true, MinWidth = 84, Margin = new Thickness(8, 0, 0, 0) });
 
         profilePicker.SelectionChanged += (_, _) =>
@@ -194,45 +205,52 @@ public partial class MainWindow
         removeModel.Click += (_, _) =>
         {
             if (modelGrid.SelectedItem is AiReviewModelEditor selected)
+            {
+                var wasDefault = ReferenceEquals(defaultModel.SelectedItem, selected);
                 models.Remove(selected);
-            if (defaultModel.SelectedItem is not null && !models.Contains((AiReviewModelEditor)defaultModel.SelectedItem))
-                defaultModel.SelectedItem = models.FirstOrDefault();
+                if (wasDefault)
+                    defaultModel.SelectedItem = models.FirstOrDefault();
+            }
         };
         pasteModels.Click += (_, _) => PasteModels();
         AutomationProperties.SetAutomationId(fetchModels, "AiReviewFetchModels");
         fetchModels.Click += async (_, _) =>
         {
-            if (!TrySaveActive())
-                return;
-            fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = false;
-            notice.Text = UiText.Get("正在获取模型…");
             try
             {
-                var selectedModelId = (defaultModel.SelectedItem as AiReviewModelEditor)?.Id;
-                var fetched = await AiCodeReview.FetchModelsAsync(active, CancellationToken.None);
-                foreach (var model in fetched)
+                var service = ReadService();
+                modelGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+                modelGrid.CommitEdit(DataGridEditingUnit.Row, true);
+                SetBusy(true);
+                notice.Text = UiText.Get("正在获取模型…");
+                var fetched = await AiCodeReview.FetchModelsAsync(service, dialogToken);
+                dialogToken.ThrowIfCancellationRequested();
+                var existing = models.Select(model => model.Id.Trim()).ToHashSet(StringComparer.Ordinal);
+                var candidates = fetched.Where(model => !existing.Contains(model.Id)).ToArray();
+                if (candidates.Length == 0)
                 {
-                    var existing = models.FirstOrDefault(item => item.Id == model.Id);
-                    if (existing is null)
-                        models.Add(new(model));
-                    else
-                    {
-                        var index = models.IndexOf(existing);
-                        models[index] = new(model);
-                    }
+                    notice.Text = UiText.Get(fetched.Length == 0 ? "服务未返回模型。" : "返回的模型都已添加。");
+                    return;
                 }
-                defaultModel.SelectedItem = models.FirstOrDefault(model => model.Id == selectedModelId)
-                    ?? models.FirstOrDefault();
-                notice.Text = UiText.Format("已获取 {0} 个模型。", fetched.Length);
+                var picker = new AiReviewModelPicker(candidates) { Owner = dialog };
+                notice.Text = "";
+                if (picker.ShowDialog() != true)
+                    return;
+                var selected = picker.SelectedModels;
+                foreach (var model in selected)
+                    models.Add(new(model));
+                defaultModel.SelectedItem ??= models.FirstOrDefault();
+                notice.Text = UiText.Format("已添加 {0} 个模型。", selected.Length);
             }
             catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
             {
-                notice.Text = error.Message;
+                if (!dialogToken.IsCancellationRequested)
+                    notice.Text = error.Message;
             }
             finally
             {
-                fetchModels.IsEnabled = save.IsEnabled = true;
-                test.IsEnabled = defaultModel.SelectedItem is AiReviewModelEditor;
+                if (!dialogToken.IsCancellationRequested)
+                    SetBusy(false);
             }
         };
         AutomationProperties.SetAutomationId(test, "AiReviewTestConnection");
@@ -242,21 +260,22 @@ public partial class MainWindow
                 return;
             if (!TryPersistSettings())
                 return;
-            fetchModels.IsEnabled = test.IsEnabled = save.IsEnabled = false;
+            SetBusy(true);
             notice.Text = UiText.Get("正在测试 AI 接口…");
             try
             {
-                await AiCodeReview.TestConnectionAsync(active, CancellationToken.None);
+                await AiCodeReview.TestConnectionAsync(active, dialogToken);
                 notice.Text = UiText.Get("AI 接口测试成功。测试请求未包含仓库内容。");
             }
             catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or AiReviewTimeoutException or OperationCanceledException)
             {
-                notice.Text = error.Message;
+                if (!dialogToken.IsCancellationRequested)
+                    notice.Text = error.Message;
             }
             finally
             {
-                fetchModels.IsEnabled = save.IsEnabled = true;
-                test.IsEnabled = defaultModel.SelectedItem is AiReviewModelEditor;
+                if (!dialogToken.IsCancellationRequested)
+                    SetBusy(false);
             }
         };
         clear.Click += (_, _) =>
@@ -303,6 +322,30 @@ public partial class MainWindow
         }
         dialog.ShowDialog();
 
+        void SetBusy(bool value)
+        {
+            busy = value;
+            profileBar.IsEnabled = body.IsEnabled = save.IsEnabled = !busy;
+            test.IsEnabled = !busy && defaultModel.SelectedItem is AiReviewModelEditor;
+        }
+
+        AiReviewProfile ReadService()
+        {
+            var address = endpoint.Text.Trim();
+            if (address.Length > 0 && AiReviewSettings.ValidateAddress(address) is null)
+                throw new InvalidDataException(UiText.Get("请输入有效的 HTTPS 地址（本机地址可用 HTTP）；地址不能包含用户名、密码、查询参数或片段。"));
+            var enteredKey = key.Password;
+            if (enteredKey.Any(character => character is < (char)33 or > (char)126))
+                throw new InvalidDataException(UiText.Get("API 密钥只能包含可见 ASCII 字符，不能包含空格或换行。"));
+            return active with
+            {
+                Name = serviceName.Text.Trim(),
+                Protocol = (AiReviewProtocol)(protocol.SelectedValue ?? AiReviewProtocol.OpenAiChatCompletions),
+                Endpoint = address,
+                ApiKey = ResolveAiReviewApiKey(savedKey, enteredKey, clearRequested)
+            };
+        }
+
         bool TrySaveActive()
         {
             try
@@ -315,26 +358,21 @@ public partial class MainWindow
                 var defaultId = (defaultModel.SelectedItem as AiReviewModelEditor)?.Id.Trim() ?? "";
                 if (defaultId.Length > 0 && !modelEntries.Any(model => model.Id == defaultId))
                     throw new InvalidDataException(UiText.Get("默认模型必须属于当前服务的模型列表。"));
-                var address = endpoint.Text.Trim();
-                if (address.Length > 0 && AiReviewSettings.ValidateAddress(address) is null)
-                    throw new InvalidDataException(UiText.Get("请输入有效的 HTTPS 地址（本机地址可用 HTTP）；地址不能包含用户名、密码、查询参数或片段。"));
-                if (key.Password.Any(character => character is < (char)33 or > (char)126))
-                    throw new InvalidDataException(UiText.Get("API 密钥只能包含可见 ASCII 字符，不能包含空格或换行。"));
-                if (modelEntries.Length > 0 && (address.Length == 0 || defaultId.Length == 0))
+                var service = ReadService();
+                if (modelEntries.Length > 0 && (service.Endpoint.Length == 0 || defaultId.Length == 0))
                     throw new InvalidDataException(UiText.Get("有模型时必须填写 API 地址并选择默认模型。"));
                 var current = profiles.First(profile => profile.Id == active.Id);
-                savedKey = ResolveAiReviewApiKey(savedKey, key.Password, clearRequested);
-                active = current with
+                savedKey = service.ApiKey;
+                active = service with
                 {
-                    Name = serviceName.Text.Trim(),
-                    Protocol = (AiReviewProtocol)(protocol.SelectedValue ?? AiReviewProtocol.OpenAiChatCompletions),
-                    Endpoint = address,
-                    ApiKey = savedKey,
                     Models = modelEntries,
                     DefaultModelId = defaultId
                 };
-                var index = profiles.IndexOf(current);
-                profiles[index] = active;
+                var selection = profilePicker.SelectedItem as AiReviewProfile;
+                loading = true;
+                profiles[profiles.IndexOf(current)] = active;
+                profilePicker.SelectedItem = selection?.Id == active.Id ? active : selection;
+                loading = false;
                 notice.Text = "";
                 return true;
             }

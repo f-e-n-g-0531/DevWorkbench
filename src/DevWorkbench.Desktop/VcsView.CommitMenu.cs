@@ -23,6 +23,9 @@ internal static partial class VcsReader
             throw new InvalidDataException(UiText.Get("此提交没有可导出的文件变更。"));
         await output.WriteAsync(patch.GetBytes(), token);
     }
+
+    internal static Task<VcsPatch> SvnRevisionPatchAsync(VcsRepository repository, VcsCommit commit, CancellationToken token) =>
+        ReadPatchAsync(repository, token, "diff", "--internal-diff", "-c", commit.Id, "--", ".");
 }
 
 public partial class VcsView
@@ -33,13 +36,19 @@ public partial class VcsView
             return;
 
         var rows = SelectedHistoryRows();
-        if (rows.Length == 0 || repository.Kind != RepositoryKind.Git)
+        if (rows.Length == 0)
             return;
         var ready = !_closed && RepositoryMenuState.Ready;
-        var reviewCommits = rows.Select(item => item.Commit).ToArray();
-        var reviewParent = reviewCommits.Length == 1 ? (ComparisonParent.SelectedItem as ParentChoice)?.Id : null;
+        var commits = rows.Select(item => item.Commit).ToArray();
+        var reviewParent = repository.Kind == RepositoryKind.Git && commits.Length == 1
+            ? SelectedGitParent(commits[0]) : null;
         AddMenuItem(menu, "CommitContextAiReview", UiText.Get("AI 代码审查"),
-            () => ReviewCommits(repository, reviewCommits, reviewParent), ready);
+            () => ReviewCommits(repository, commits, reviewParent), ready);
+        if (repository.Kind == RepositoryKind.Svn)
+        {
+            PopulateSvnRevisionMenu(menu, repository, rows, commits, ready);
+            return;
+        }
         if (rows is [var row])
         {
             var commit = row.Commit;
@@ -86,10 +95,9 @@ public partial class VcsView
             AddAction("CommitContextCherryPick", GitAction.CherryPick, "拣选提交…");
             AddAction("CommitContextRevert", GitAction.Revert, "撤销提交…");
 
-            var parent = (ComparisonParent.SelectedItem as ParentChoice)?.Id;
             AddMenuItem(menu, "CommitContextSavePatch", UiText.Get("另存为补丁…"),
-                async () => await SaveGitPatchAsync(repository, UiText.Get("另存为补丁…").TrimEnd('…'), $"{commit.Abbreviation}.patch",
-                    (output, token) => VcsReader.ExportGitCommitPatchAsync(repository, commit, parent, output, token)), ready);
+                async () => await SavePatchAsync(repository, UiText.Get("另存为补丁…").TrimEnd('…'), $"{commit.Abbreviation}.patch",
+                    (output, token) => VcsReader.ExportGitCommitPatchAsync(repository, commit, reviewParent, output, token)), ready);
             menu.Items.Add(new Separator());
             AddMenuItem(menu, "CommitContextCompareWorkingTree", UiText.Get("与工作区变更比较"),
                 () => LoadWorkingTreeComparison(repository, new(commit.Id, "", ToWorkingTree: true)), ready);
@@ -107,12 +115,46 @@ public partial class VcsView
                     async () => await RebaseFromCommitAsync(repository, commit, action, currentBranch), enabled);
         }
 
-        var commits = rows.Select(row => row.Commit).ToArray();
         AddMenuItem(menu, "CommitContextCopySha", UiText.Get("复制提交 SHA"),
             () => CopyContextText(string.Join(Environment.NewLine, commits.Select(commit => commit.Id))), shortcut: "Ctrl+C");
         AddMenuItem(menu, "CommitContextCopyInfo", UiText.Get("复制提交信息"),
             async () => await CopyGitCommitInfoAsync(repository, commits), shortcut: "Ctrl+Shift+C");
     }
+
+    private string? SelectedGitParent(VcsCommit commit) =>
+        (ComparisonParent.SelectedItem as ParentChoice)?.Id is { } parent && commit.Parents?.Contains(parent) == true
+            ? parent : null;
+
+    private void PopulateSvnRevisionMenu(ContextMenu menu, VcsRepository repository, HistoryRow[] rows,
+        VcsCommit[] commits, bool ready)
+    {
+        menu.Items.Add(new Separator());
+        AddMenuItem(menu, "SvnRevisionCompare", UiText.Get("比较版本…"),
+            async () => await CompareHistoryAsync(repository, rows, comparison: null), ready);
+        if (commits is [var commit])
+        {
+            AddMenuItem(menu, "SvnRevisionUpdate", UiText.Format("更新工作副本到 {0}…", commit.Abbreviation),
+                async () => await UpdateSvnAsync(repository, commit), ready);
+            AddMenuItem(menu, "SvnRevisionSavePatch", UiText.Get("另存为补丁…"),
+                async () => await SavePatchAsync(repository, UiText.Get("另存为补丁…").TrimEnd('…'),
+                    $"{commit.Abbreviation}.patch", async (output, token) =>
+                    {
+                        var patch = await VcsReader.SvnRevisionPatchAsync(repository, commit, token);
+                        if (patch.Content.Length == 0)
+                            throw new InvalidDataException(UiText.Get("此提交没有可导出的文件变更。"));
+                        await output.WriteAsync(patch.GetBytes(), token);
+                    }), ready);
+        }
+        menu.Items.Add(new Separator());
+        AddMenuItem(menu, "SvnRevisionCopyNumber", UiText.Get("复制修订号"),
+            () => CopyContextText(string.Join(Environment.NewLine, commits.Select(commit => commit.Id))), shortcut: "Ctrl+C");
+        AddMenuItem(menu, "CommitContextCopyInfo", UiText.Get("复制提交信息"), () => CopySvnRevisionInfo(commits),
+            shortcut: "Ctrl+Shift+C");
+    }
+
+    private void CopySvnRevisionInfo(IEnumerable<VcsCommit> commits) =>
+        CopyContextText(string.Join(Environment.NewLine + Environment.NewLine, commits.Select(commit =>
+            $"{commit.Abbreviation} | {commit.Author} | {commit.Date:yyyy-MM-dd HH:mm:ss zzz}{Environment.NewLine}{commit.Message ?? commit.Subject}")));
 
     private Task CopyGitCommitInfoAsync(VcsRepository repository, VcsCommit[] commits) =>
         RunGitFileQueryAsync(repository, UiText.Get("复制提交信息"), async token =>
@@ -125,9 +167,9 @@ public partial class VcsView
             });
         }, TimeSpan.FromSeconds(25));
 
-    private bool HandleGitCommitShortcut(KeyEventArgs e)
+    private bool HandleCommitShortcut(KeyEventArgs e)
     {
-        if (!CommitList.IsKeyboardFocusWithin || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Git } repository)
+        if (!CommitList.IsKeyboardFocusWithin || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return false;
         var rows = SelectedHistoryRows();
         if (rows.Length == 0)
@@ -139,12 +181,16 @@ public partial class VcsView
                 CopyContextText(string.Join(Environment.NewLine, rows.Select(row => row.Commit.Id)));
                 break;
             case (Key.C, ModifierKeys.Control | ModifierKeys.Shift):
-                _ = CopyGitCommitInfoAsync(repository, rows.Select(row => row.Commit).ToArray());
+                var commits = rows.Select(row => row.Commit).ToArray();
+                if (repository.Kind == RepositoryKind.Svn)
+                    CopySvnRevisionInfo(commits);
+                else
+                    _ = CopyGitCommitInfoAsync(repository, commits);
                 break;
-            case (Key.B, ModifierKeys.Control | ModifierKeys.Shift) when rows is [var branch]:
+            case (Key.B, ModifierKeys.Control | ModifierKeys.Shift) when repository.Kind == RepositoryKind.Git && rows is [var branch]:
                 _ = RunGitActionAsync(GitAction.NewBranch, UiText.Get("新建分支"), targetRepository: repository, targetCommit: branch.Commit);
                 break;
-            case (Key.G, ModifierKeys.Control | ModifierKeys.Shift) when rows is [var tag]:
+            case (Key.G, ModifierKeys.Control | ModifierKeys.Shift) when repository.Kind == RepositoryKind.Git && rows is [var tag]:
                 _ = RunGitActionAsync(GitAction.NewTag, UiText.Get("新建标签"), targetRepository: repository, targetCommit: tag.Commit);
                 break;
             default:

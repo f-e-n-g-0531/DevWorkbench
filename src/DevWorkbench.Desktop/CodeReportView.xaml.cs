@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.IO;
+using System.Net.Http;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,7 +15,8 @@ public partial class CodeReportView : UserControl
     private DesktopSession? _session;
     private ReportProject[] _projects = [];
     private CancellationTokenSource? _request;
-    private string _markdown = "";
+    private CodeReportSnapshot? _snapshot;
+    private string _releaseReport = "";
 
     public CodeReportView()
     {
@@ -83,9 +85,9 @@ public partial class CodeReportView : UserControl
         Projects.ItemsSource = _projects;
     }
 
-    private void ChangeInput(object? sender, PropertyChangedEventArgs e)
+    private void ChangeInput(object? sender, EventArgs e)
     {
-        if (_markdown.Length > 0)
+        if (_snapshot is not null)
         {
             ClearPreview();
             ReportStatus.Text = UiText.Get("比较范围已更改，请重新采集。");
@@ -126,23 +128,85 @@ public partial class CodeReportView : UserControl
         }
 
         var ranges = selected.Select(project => new CodeReportRange(project.Repository, project.Path, project.Baseline!, project.Target!)).ToArray();
-        await RunAsync(token => VcsReader.BuildCodeReportAsync(ranges, token), markdown =>
+        var excludeAssets = ExcludeAssets.IsChecked == true;
+        var encoding = _session?.ReadDiffEncoding() ?? DiffEncoding.Auto;
+        await RunAsync(token => VcsReader.CollectCodeReportAsync(ranges, encoding, excludeAssets, token), snapshot =>
         {
-            const int previewLimit = 100_000;
-            _markdown = markdown;
-            Preview.Text = markdown.Length > previewLimit
-                ? markdown[..previewLimit] + "\n\n" + UiText.Get("预览已截断，导出包含完整变更清单。")
-                : markdown;
-            Preview.ScrollToHome();
-            ReportStatus.Text = UiText.Format("已采集 {0} 个项目的版本差异。", ranges.Length);
+            ClearPreview();
+            _snapshot = snapshot;
+            SetPreview(Preview, snapshot.Markdown);
+            Results.SelectedIndex = 0;
+            var evidence = snapshot.Projects.SelectMany(project => project.Files).ToArray();
+            ReportStatus.Text = UiText.Format("{0} 个项目 · {1} 条文本证据 · {2} 条未采集正文",
+                ranges.Length, evidence.Count(entry => entry.Diff is not null), evidence.Count(entry => entry.Diff is null));
         }, UiText.Get("正在采集版本差异…"));
+    }
+
+    private async void AnalyzeReport(object sender, RoutedEventArgs e)
+    {
+        if (_snapshot is not { } snapshot || _workspace is not { } workspace || _session is not { } session || _request is not null)
+            return;
+        try
+        {
+            var settings = session.ReadAiReviewSettings();
+            if (settings.ActiveProfile is not { IsConfigured: true, DefaultModel: { } model } profile)
+                throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
+            var language = UiText.Language == UiText.English ? "English" : "Simplified Chinese";
+            var prompt = CodeReportAi.Prompt(language);
+            var batches = CodeReportAi.Plan(snapshot, profile, model, prompt);
+            if (batches.Length == 0)
+                return;
+            var projects = snapshot.Projects.Select(project => project.Range.Path).ToArray();
+            var scope = UiText.Format("发布报告 · {0} 个项目、{1} 条文本证据、{2} 次请求 · {3}",
+                projects.Length, batches.Sum(batch => batch.EvidenceIds.Length), batches.Length, string.Join("、", projects));
+            var send = AiReviewConfirmation.Create(scope, settings, "") with { PayloadBytes = batches.Sum(batch => batch.RequestBytes) };
+            var confirmation = new AiReviewConfirmDialog(send,
+                UiText.Get("发送并生成报告")) { Owner = Window.GetWindow(this) };
+            if (confirmation.ShowDialog() != true || !ReferenceEquals(_snapshot, snapshot))
+                return;
+            var completed = 0;
+            var progress = new Progress<int>(count =>
+            {
+                if (ReferenceEquals(_snapshot, snapshot) && _request is not null)
+                    ReportStatus.Text = UiText.Format("已核对 {0} / {1} 批证据。", count, batches.Length);
+            });
+            await RunAsync(async token =>
+            {
+                var analyses = new CodeReportAnalysis[batches.Length];
+                await Parallel.ForEachAsync(Enumerable.Range(0, batches.Length),
+                    new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token }, async (index, requestToken) =>
+                    {
+                        var batch = batches[index];
+                        var analysis = await AiCodeReview.AnalyzeCodeReportAsync(profile, batch.Input, prompt, requestToken);
+                        CodeReportAi.Validate(analysis, batch.EvidenceIds);
+                        analyses[index] = analysis;
+                        ((IProgress<int>)progress).Report(Interlocked.Increment(ref completed));
+                    });
+                return CodeReportAi.Render(snapshot, CodeReportAi.Combine(analyses));
+            }, report =>
+            {
+                _releaseReport = report;
+                SetPreview(ReleasePreview, report);
+                Results.SelectedItem = ReleaseReportTab;
+                ReportStatus.Text = UiText.Get("发布报告已生成。");
+                try { session.SaveCodeReport(workspace.Id, report); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    ReportStatus.Text = UiText.Get("报告已生成，历史保存失败。仍可导出 Markdown。");
+                }
+            }, UiText.Get("正在生成发布报告…"));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            ReportStatus.Text = error.Message;
+        }
     }
 
     private async Task RunAsync<T>(Func<CancellationToken, Task<T>> read, Action<T> apply, string status)
     {
         if (_request is not null)
             return;
-        using var request = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        using var request = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         _request = request;
         ReportStatus.Text = status;
         UpdateControls();
@@ -158,9 +222,10 @@ public partial class CodeReportView : UserControl
         catch (OperationCanceledException)
         {
             if (ReferenceEquals(_request, request))
-                ReportStatus.Text = UiText.Get("采集已取消或超时。");
+                ReportStatus.Text = UiText.Get("操作已取消或超时。");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception or XmlException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception
+            or XmlException or HttpRequestException or AiReviewTimeoutException)
         {
             if (ReferenceEquals(_request, request))
                 ReportStatus.Text = error.Message;
@@ -177,9 +242,62 @@ public partial class CodeReportView : UserControl
 
     private void CancelRequest(object sender, RoutedEventArgs e) => _ = _request?.CancelAsync();
 
+    private void ShowReportHistory(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace || _session is not { } session)
+            return;
+        try
+        {
+            var files = session.ReadCodeReportHistory(workspace.Id);
+            if (files.Length == 0)
+            {
+                ReportStatus.Text = UiText.Get("当前工作区暂无已保存的报告。");
+                return;
+            }
+            var dialog = new WorkbenchDialog
+            {
+                Owner = Window.GetWindow(this), Title = UiText.Get("报告历史"), Width = 780, Height = 620,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
+            };
+            var content = new DockPanel { Margin = new Thickness(14) };
+            var reports = new ComboBox { ItemsSource = files.Select(file => file.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")),
+                Margin = new Thickness(0, 0, 0, 8) };
+            DockPanel.SetDock(reports, Dock.Top);
+            content.Children.Add(reports);
+            var preview = new TextBox
+            {
+                IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+            content.Children.Add(preview);
+            reports.SelectionChanged += (_, _) =>
+            {
+                if (reports.SelectedIndex < 0)
+                    return;
+                try
+                {
+                    var selected = files[reports.SelectedIndex];
+                    if (selected.Length > 16 * 1024 * 1024)
+                        throw new InvalidDataException(UiText.Get("报告文件过大，无法预览。"));
+                    SetPreview(preview, File.ReadAllText(selected.FullName));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    preview.Text = error.Message;
+                }
+            };
+            reports.SelectedIndex = 0;
+            dialog.Content = content;
+            dialog.ShowDialog();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ReportStatus.Text = error.Message;
+        }
+    }
+
     private async void ExportReport(object sender, RoutedEventArgs e)
     {
-        if (_workspace is not { } workspace || _markdown is not { Length: > 0 } markdown)
+        if (_workspace is not { } workspace || SelectedMarkdown() is not { Length: > 0 } markdown)
             return;
 
         var dialog = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.SaveFile)
@@ -207,16 +325,37 @@ public partial class CodeReportView : UserControl
     {
         var busy = _request is not null;
         Projects.IsEnabled = !busy;
+        ExcludeAssets.IsEnabled = !busy;
         ScanButton.IsEnabled = !busy && _workspace is not null;
         GenerateButton.IsEnabled = !busy && _projects.Any(project => project.Included);
         CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        ExportButton.IsEnabled = !busy && _markdown.Length > 0;
+        AnalyzeButton.IsEnabled = !busy && _snapshot?.Projects.Any(project => project.Files.Any(file => file.Diff is not null)) == true;
+        HistoryButton.IsEnabled = !busy && _workspace is not null;
+        ExportButton.IsEnabled = !busy && SelectedMarkdown().Length > 0;
     }
 
     private void ClearPreview()
     {
-        _markdown = "";
+        _snapshot = null;
+        _releaseReport = "";
         Preview.Clear();
+        ReleasePreview.Clear();
+    }
+
+    private string SelectedMarkdown() => Results.SelectedItem == ReleaseReportTab ? _releaseReport : _snapshot?.Markdown ?? "";
+
+    private void ChangeResultTab(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(e.Source, Results) && IsInitialized)
+            UpdateControls();
+    }
+
+    private static void SetPreview(TextBox target, string markdown)
+    {
+        const int limit = 100_000;
+        target.Text = markdown.Length > limit
+            ? markdown[..limit] + "\n\n" + UiText.Get("预览已截断，导出包含完整变更清单。") : markdown;
+        target.ScrollToHome();
     }
 
     private sealed class ReportProject(VcsRepository repository, string path, bool included) : INotifyPropertyChanged

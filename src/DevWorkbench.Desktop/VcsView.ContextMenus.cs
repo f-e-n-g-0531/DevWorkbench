@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
@@ -19,6 +20,9 @@ public partial class VcsView
         Attach(ChangedFiles, FileMenu);
         Attach(StagedFiles, FileMenu);
         Attach(CommitList, CommitMenu);
+        ChangedFiles.PreviewMouseDown += OpenFileOnDoubleClick;
+        StagedFiles.PreviewMouseDown += OpenFileOnDoubleClick;
+        CommitList.PreviewMouseDown += ShowCommitOnDoubleClick;
         var commitMenu = new ContextMenu();
         AddMenuItem(commitMenu, "PendingCommitAiReview", UiText.Get("AI 代码审查"), ReviewPendingCommit);
         CommitButton.ContextMenu = commitMenu;
@@ -59,6 +63,63 @@ public partial class VcsView
         }
     }
 
+    private static bool IsRowDoubleClick(FrameworkElement row, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2 || e.ChangedButton != MouseButton.Left || Keyboard.Modifiers != ModifierKeys.None)
+            return false;
+        for (var node = e.OriginalSource as DependencyObject; node is not null; node =
+            node is Visual or Visual3D ? VisualTreeHelper.GetParent(node) : (node as FrameworkContentElement)?.Parent)
+        {
+            if (ReferenceEquals(node, row))
+                return true;
+            if (node is ButtonBase or ScrollBar or TextBoxBase or TreeViewItem or ListBoxItem or DataGridRow)
+                return false;
+        }
+        return false;
+    }
+
+    private void OpenFileOnDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2 || _closed || !RepositoryMenuState.Ready || sender is not ListBox list
+            || e.OriginalSource is not DependencyObject hit
+            || ItemsControl.ContainerFromElement(list, hit) is not ListBoxItem { Content: VcsChange file } row
+            || !IsRowDoubleClick(row, e) || RepositoryTabs.SelectedItem is not VcsRepository repository)
+            return;
+
+        if (HistoryView.IsChecked == true)
+        {
+            var commit = (CommitList.SelectedItem as HistoryRow)?.Commit;
+            var parent = repository.Kind == RepositoryKind.Git && commit is not null ? SelectedGitParent(commit) : null;
+            var (before, after) = HistoryFileVersions(repository, file, commit, parent, ActiveComparison);
+            e.Handled = OpenHistoryFile(repository, file, after ?? before, CurrentDiffEncoding);
+            return;
+        }
+
+        if (file.IsSubmodule)
+        {
+            e.Handled = true;
+            OpenSubmodule(repository, file.Path);
+        }
+        else if (LocalFilePath(repository, file.Path) is { } path && File.Exists(path))
+        {
+            e.Handled = true;
+            OpenGitWorkingFile(repository, path);
+        }
+    }
+
+    private void ShowCommitOnDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2 || _closed || !RepositoryMenuState.Ready || _revisionPair is not null
+            || e.OriginalSource is not DependencyObject hit
+            || ItemsControl.ContainerFromElement(CommitList, hit) is not DataGridRow { Item: HistoryRow commit } row
+            || !IsRowDoubleClick(row, e) || CommitList.SelectedItems.Count != 1
+            || !ReferenceEquals(CommitList.SelectedItem, commit))
+            return;
+
+        e.Handled = true;
+        CommitDetails.IsChecked = true;
+    }
+
     private void FileMenu(Control owner, ContextMenu menu)
     {
         var list = (ListBox)owner;
@@ -67,9 +128,19 @@ public partial class VcsView
             return;
 
         var staged = ReferenceEquals(list, StagedFiles);
+        if (!staged && HistoryView.IsChecked == true)
+        {
+            PopulateHistoryFileMenu(menu, repository, selected);
+            return;
+        }
         AddMenuItem(menu, "FileContextAiReview", UiText.Get("AI 代码审查"),
             () => ReviewFiles(repository, selected), !_closed && RepositoryMenuState.Ready);
         menu.Items.Add(new Separator());
+        if (repository.Kind == RepositoryKind.Svn)
+        {
+            PopulateSvnWorkingFileMenu(menu, repository, selected);
+            return;
+        }
         if (!staged && HistoryView.IsChecked != true && repository.Kind == RepositoryKind.Git)
         {
             PopulateGitUnstagedMenu(menu, repository, selected);

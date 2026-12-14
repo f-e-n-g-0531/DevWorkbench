@@ -1,0 +1,30 @@
+<local:WorkbenchDialog x:Class="DevWorkbench.Desktop.AiReviewModelPicker" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DevWorkbench.Desktop"
+    Title="{local:Text '选择要添加的模型'}" Width="570" Height="470" MinWidth="410" MinHeight="310"
+    ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FocusManager.FocusedElement="{Binding ElementName=ModelQuery}">
+    <DockPanel Margin="16">
+        <TextBox x:Name="ModelQuery" DockPanel.Dock="Top" Margin="0,0,0,8" Style="{StaticResource HintTextBox}"
+                 Tag="{local:Text '搜索模型 ID 或名称'}" AutomationProperties.Name="{local:Text '搜索模型 ID 或名称'}"
+                 TextChanged="FilterModels" />
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="{local:Text '取消'}" IsCancel="True" MinWidth="68" Margin="0,0,8,0" />
+                <Button x:Name="AddSelectedModels" Content="{local:Text '添加所选模型'}" Style="{StaticResource PrimaryButton}"
+                        IsDefault="True" IsEnabled="False" MinWidth="100" Click="ConfirmModels" />
+            </StackPanel>
+            <TextBlock x:Name="SelectionCount" Foreground="{DynamicResource WorkbenchMuted}" VerticalAlignment="Center" />
+        </DockPanel>
+        <ListBox x:Name="ModelResults" VirtualizingPanel.VirtualizationMode="Recycling"
+                 HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 AutomationProperties.Name="{local:Text '候选模型'}">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <CheckBox Content="{Binding Label}" ToolTip="{Binding Label}" IsChecked="{Binding Include, Mode=TwoWay}"
+                              HorizontalContentAlignment="Stretch" />
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+    </DockPanel>
+</local:WorkbenchDialog>

@@ -6,34 +6,72 @@
         <Style x:Key="RevisionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Padding" Value="6,3" />
             <Setter Property="Margin" Value="3,3,3,3" />
-            <Setter Property="MinHeight" Value="25" />
-            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="MinHeight" Value="29" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="ContentTemplate">
                 <Setter.Value>
                     <DataTemplate>
-                        <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                        <DockPanel>
+                            <Path DockPanel.Dock="Right" Data="M0,0 L3,3 L6,0" Margin="5,0,2,0" VerticalAlignment="Center"
+                                  Stroke="{DynamicResource WorkbenchMuted}" StrokeThickness="1.3" />
+                            <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
                     </DataTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="ReportPreview" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="IsReadOnly" Value="True" />
+            <Setter Property="IsReadOnlyCaretVisible" Value="True" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+            <Setter Property="Padding" Value="12" />
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Grid Background="{TemplateBinding Background}">
+                            <ScrollViewer x:Name="PART_ContentHost" />
+                            <StackPanel x:Name="EmptyState" Visibility="Collapsed" VerticalAlignment="Center" IsHitTestVisible="False">
+                                <local:WorkbenchIcon Data="{StaticResource IconChanges}" Width="32" Height="32" Margin="0,0,0,10"
+                                                     Foreground="{DynamicResource WorkbenchMuted}" />
+                                <TextBlock Text="{TemplateBinding Tag}" HorizontalAlignment="Center" FontFamily="Segoe UI"
+                                           Foreground="{DynamicResource WorkbenchMuted}" />
+                            </StackPanel>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter TargetName="EmptyState" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
-    <Grid Margin="20,16">
+    <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <DockPanel Margin="0,0,0,8">
+        <DockPanel Margin="14,10,14,6">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button x:Name="ScanButton" Content="{local:Text '扫描项目'}" Click="ScanProjects" Margin="0,0,6,0" />
+                <Button x:Name="ScanButton" Tag="{StaticResource IconRefresh}" ContentTemplate="{StaticResource IconButtonContent}"
+                         Content="{local:Text '扫描项目'}" Click="ScanProjects" Margin="0,0,6,0" />
                 <Button x:Name="GenerateButton" Content="{local:Text '采集差异'}" Click="GenerateReport" Margin="0,0,6,0"
                         Style="{StaticResource PrimaryButton}" />
+                <Button x:Name="AnalyzeButton" Content="{local:Text '生成 AI 报告'}" Click="AnalyzeReport" Margin="0,0,6,0" />
+                <Button x:Name="HistoryButton" Tag="{StaticResource IconHistory}" ContentTemplate="{StaticResource IconButtonContent}"
+                         Content="{local:Text '报告历史'}" Click="ShowReportHistory" Margin="0,0,6,0" />
                 <Button x:Name="CancelButton" Content="{local:Text '取消'}" Click="CancelRequest" Margin="0,0,6,0" />
-                <Button x:Name="ExportButton" Content="{local:Text '导出 Markdown…'}" Click="ExportReport" />
+                <Button x:Name="ExportButton" Tag="{StaticResource IconFetch}" ContentTemplate="{StaticResource IconButtonContent}"
+                         Content="{local:Text '导出 Markdown…'}" Click="ExportReport" />
             </StackPanel>
             <TextBlock Text="{local:Text '比较范围'}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
         </DockPanel>
-        <TextBlock x:Name="ReportStatus" Grid.Row="1" Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,0,10"
+        <TextBlock x:Name="ReportStatus" Grid.Row="1" Foreground="{DynamicResource WorkbenchMuted}" Margin="14,0,14,10"
                    TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
@@ -41,14 +79,14 @@
                 <ColumnDefinition Width="8" />
                 <ColumnDefinition Width="5*" MinWidth="270" />
             </Grid.ColumnDefinitions>
-            <DockPanel>
-                <TextBlock DockPanel.Dock="Top" Text="{local:Text '勾选项目，再选择 A 基线和 B 目标。可以按分支或标签浏览 Git 提交及 SVN 修订。'}"
-                           Foreground="{DynamicResource WorkbenchMuted}" TextWrapping="Wrap" Margin="0,0,0,9" />
+            <DockPanel Background="{DynamicResource WorkbenchSidebar}">
+                <CheckBox x:Name="ExcludeAssets" DockPanel.Dock="Top" Content="{local:Text '排除资源文件和 Test 目录的差异正文'}"
+                          IsChecked="True" Click="ChangeInput" Margin="12,10" MinHeight="17" />
                 <DataGrid x:Name="Projects" AutoGenerateColumns="False" IsReadOnly="True"
                           EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                           CanUserAddRows="False" CanUserDeleteRows="False" CanUserReorderColumns="False"
                           CanUserSortColumns="False" HeadersVisibility="Column" RowHeaderWidth="0"
-                          GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource WorkbenchLine}"
+                          RowHeight="49" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource WorkbenchLine}"
                           AutomationProperties.Name="{local:Text '报告项目'}">
                     <DataGrid.Columns>
                         <DataGridTemplateColumn Header="{local:Text '选择'}" Width="52">
@@ -92,12 +130,16 @@
             </DockPanel>
             <GridSplitter Grid.Column="1" Width="8" ResizeDirection="Columns" HorizontalAlignment="Center"
                           ResizeBehavior="PreviousAndNext" Style="{StaticResource PaneSplitter}" />
-            <DockPanel Grid.Column="2">
-                <TextBlock DockPanel.Dock="Top" Text="{local:Text 'Markdown 预览'}" FontWeight="SemiBold" Margin="0,0,0,9" />
-                <TextBox x:Name="Preview" IsReadOnly="True" IsReadOnlyCaretVisible="True" TextWrapping="Wrap"
-                         VerticalScrollBarVisibility="Auto" Padding="12" AutomationProperties.Name="{local:Text 'Markdown 预览'}"
-                         FontFamily="Consolas" />
-            </DockPanel>
+            <TabControl x:Name="Results" Style="{StaticResource WorkbenchTabs}" Grid.Column="2" SelectionChanged="ChangeResultTab">
+                <TabItem Header="{local:Text '差异证据'}" Tag="{StaticResource IconCompare}">
+                    <TextBox x:Name="Preview" Style="{StaticResource ReportPreview}" Tag="{local:Text '暂无差异证据'}"
+                             AutomationProperties.Name="{local:Text 'Markdown 预览'}" />
+                </TabItem>
+                <TabItem x:Name="ReleaseReportTab" Header="{local:Text '发布报告'}" Tag="{StaticResource IconChanges}">
+                    <TextBox x:Name="ReleasePreview" Style="{StaticResource ReportPreview}" Tag="{local:Text '暂无发布报告'}"
+                             AutomationProperties.Name="{local:Text '发布报告'}" />
+                </TabItem>
+            </TabControl>
         </Grid>
     </Grid>
 </UserControl>

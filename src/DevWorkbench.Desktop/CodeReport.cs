@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using DevWorkbench.Core;
 
@@ -7,10 +8,18 @@ namespace DevWorkbench.Desktop;
 
 internal sealed record CodeReportRevision(string Id, string Label, string Scope, string Caption, string? SvnTarget = null);
 internal sealed record CodeReportRange(VcsRepository Repository, string Path, CodeReportRevision Baseline, CodeReportRevision Target);
+internal sealed record CodeReportEvidence(string Id, VcsChange File, string? Diff, string? Sha256, string Status);
+internal sealed record CodeReportProjectEvidence(CodeReportRange Range, RevisionPair Pair, CodeReportEvidence[] Files);
+internal sealed record CodeReportSnapshot(string Markdown, CodeReportProjectEvidence[] Projects);
 
 internal static partial class VcsReader
 {
-    internal static async Task<string> BuildCodeReportAsync(CodeReportRange[] ranges, CancellationToken token)
+    private static readonly HashSet<string> ReportAssetSuffixes = new(
+        "png jpg jpeg gif webp bmp ico tga dds ktx ktx2 psd tif tiff exr hdr wav mp3 ogg flac aac m4a mp4 mov webm avi fbx gltf glb dae c3 c3_model ska sea mtl material particle zip 7z rar gz tgz tar dll exe lib obj pdb map so dylib a o class jar wasm"
+            .Split(' '), StringComparer.OrdinalIgnoreCase);
+
+    internal static async Task<CodeReportSnapshot> CollectCodeReportAsync(CodeReportRange[] ranges, DiffEncoding encoding,
+        bool excludeAssets, CancellationToken token)
     {
         var report = new StringBuilder()
             .AppendLine("# " + UiText.Get("代码变更报告"))
@@ -18,6 +27,8 @@ internal static partial class VcsReader
             .AppendLine(UiText.Get("范围为两个已提交版本之间的净变更。"))
             .AppendLine();
 
+        var projects = new List<CodeReportProjectEvidence>();
+        var remainingBytes = 8 * 1024 * 1024;
         foreach (var range in ranges)
         {
             token.ThrowIfCancellationRequested();
@@ -33,8 +44,21 @@ internal static partial class VcsReader
                     ? new RevisionPair(range.Baseline.Id, range.Target.Id)
                     : await ResolveSvnComparisonAsync(repository, range.Baseline.Id, range.Target.Id, token,
                         fromTarget: range.Baseline.SvnTarget, toTarget: range.Target.SvnTarget).ConfigureAwait(false);
-                var files = await CompareFilesAsync(repository, pair, token).ConfigureAwait(false);
+                var files = (await CompareFilesAsync(repository, pair, token).ConfigureAwait(false))
+                    .OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ThenBy(file => file.Path, StringComparer.Ordinal).ToArray();
                 AppendProject(report, range, pair, files, token);
+                var evidence = new List<CodeReportEvidence>();
+                foreach (var file in files)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var id = $"P{projects.Count + 1}-E{evidence.Count + 1}";
+                    var entry = await CollectEvidenceAsync(id, repository, pair, file, encoding, excludeAssets, remainingBytes, token)
+                        .ConfigureAwait(false);
+                    evidence.Add(entry);
+                    if (entry.Diff is { } diff)
+                        remainingBytes -= Encoding.UTF8.GetByteCount(diff);
+                }
+                projects.Add(new(range, pair, evidence.ToArray()));
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
                 or System.ComponentModel.Win32Exception or System.Xml.XmlException)
@@ -42,7 +66,75 @@ internal static partial class VcsReader
                 throw new IOException(UiText.Format("无法采集项目 {0} 的差异。{1}", range.Path, error.Message), error);
             }
         }
-        return report.ToString();
+        report.AppendLine("## " + UiText.Get("差异证据")).AppendLine();
+        foreach (var project in projects)
+        {
+            report.AppendLine("### " + MarkdownText(project.Range.Path)).AppendLine();
+            foreach (var entry in project.Files)
+            {
+                report.Append(entry.Id).Append(" · ").Append(MarkdownText(entry.File.Label)).Append(" · ")
+                    .AppendLine(UiText.Get(entry.Status));
+                if (entry.Sha256 is { } sha)
+                    report.AppendLine("SHA-256 · " + sha);
+                if (entry.Diff is { } text)
+                {
+                    var fence = MarkdownFence(text);
+                    report.AppendLine().AppendLine(fence + "diff").AppendLine(text).AppendLine(fence);
+                }
+                report.AppendLine();
+            }
+        }
+        return new(report.ToString(), projects.ToArray());
+    }
+
+    private static async Task<CodeReportEvidence> CollectEvidenceAsync(string id, VcsRepository repository, RevisionPair pair,
+        VcsChange file, DiffEncoding encoding, bool excludeAssets, int remainingBytes, CancellationToken token)
+    {
+        if (excludeAssets && IsExcluded(file.Path, file.IsDirectory)
+            && (file.OldPath is null || IsExcluded(file.OldPath, file.IsDirectory)))
+            return new(id, file, null, null, "按报告范围排除");
+        if (remainingBytes == 0)
+            return new(id, file, null, null, "差异超过采集容量");
+        try
+        {
+            var patch = await ComparePatchAsync(repository, pair, file, token).ConfigureAwait(false);
+            if (!patch.IsRaw || string.IsNullOrWhiteSpace(patch.Content))
+                return new(id, file, null, null, "没有文本差异");
+            var sha = Convert.ToHexStringLower(SHA256.HashData(patch.GetBytes()));
+            if (!patch.Content.Contains("\n@@ ", StringComparison.Ordinal)
+                && !patch.Content.Contains("\nProperty changes on:", StringComparison.Ordinal))
+                return new(id, file, null, sha, "没有文本差异");
+            var text = DisplayPatch(patch, encoding, repository.Kind, out var decodingErrors);
+            if (decodingErrors)
+                return new(id, file, null, sha, "差异编码无法识别");
+            if (Encoding.UTF8.GetByteCount(text) > remainingBytes)
+                return new(id, file, null, sha, "差异超过采集容量");
+            return new(id, file, text, sha, "已采集");
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return new(id, file, null, null, "差异读取失败");
+        }
+
+        static bool IsExcluded(string path, bool directory)
+        {
+            var parts = path.Split('/');
+            var extension = Path.GetExtension(parts[^1]);
+            return !directory && extension.Length > 1 && ReportAssetSuffixes.Contains(extension[1..])
+                || parts.Take(directory ? parts.Length : parts.Length - 1).Contains("Test", StringComparer.Ordinal);
+        }
+    }
+
+    private static string MarkdownFence(string text)
+    {
+        var run = 0;
+        var longest = 2;
+        foreach (var character in text)
+        {
+            run = character == '`' ? run + 1 : 0;
+            longest = Math.Max(longest, run);
+        }
+        return new('`', longest + 1);
     }
 
     private static void AppendProject(StringBuilder report, CodeReportRange range, RevisionPair pair, VcsChange[] files,
@@ -93,7 +185,7 @@ internal static partial class VcsReader
         }
     }
 
-    private static string MarkdownText(string value)
+    internal static string MarkdownText(string value)
     {
         var escaped = new StringBuilder(value.Length);
         foreach (var character in value)

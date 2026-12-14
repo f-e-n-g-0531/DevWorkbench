@@ -16,7 +16,7 @@
                         Background="{DynamicResource WorkbenchSelected}">
                     <local:WorkbenchIcon Data="{StaticResource IconPull}" Width="21" Height="21" HorizontalAlignment="Center" />
                 </Border>
-                <TextBlock Text="{local:Text '将工作副本更新到最新修订？'}" FontSize="17" FontWeight="SemiBold"
+                <TextBlock x:Name="UpdatePrompt" Text="{local:Text '将工作副本更新到最新修订？'}" FontSize="17" FontWeight="SemiBold"
                            VerticalAlignment="Center" TextWrapping="Wrap" />
             </DockPanel>
             <Border Style="{StaticResource WorkbenchPane}" Padding="12,9">

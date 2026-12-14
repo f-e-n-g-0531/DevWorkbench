@@ -24,6 +24,17 @@ public partial class VcsView
             PopulateBranchMenu(menu, repository, reference);
         };
 
+        leaf.PreviewMouseDown += async (_, e) =>
+        {
+            if (!IsRowDoubleClick(leaf, e) || _closed || !RepositoryMenuState.Ready
+                || !Equals(RepositoryTabs.SelectedItem, repository) || !CanCheckoutBranch(reference))
+                return;
+
+            e.Handled = true;
+            await RunGitActionAsync(isRemote ? GitAction.TrackBranch : GitAction.SwitchBranch,
+                UiText.Get(isRemote ? "检出并跟踪…" : "检出…").TrimEnd('…'), reference, repository);
+        };
+
         leaf.PreviewKeyDown += async (_, e) =>
         {
             if (!RepositoryMenuState.Ready || !Equals(RepositoryTabs.SelectedItem, repository))
@@ -70,7 +81,7 @@ public partial class VcsView
             var canDelete = !reference.Current && reference.WorktreePath.Length == 0;
             var remote = tracksRemote ? $"「{reference.UpstreamRemote}」" : UiText.Get("远端");
 
-            Add(menu, GitAction.SwitchBranch, UiText.Get("检出…"), !reference.Current && reference.WorktreePath.Length == 0);
+            Add(menu, GitAction.SwitchBranch, UiText.Get("检出…"), CanCheckoutBranch(reference));
             Add(menu, GitAction.CheckoutWorktree, UiText.Get("检出为工作树…"));
             menu.Items.Add(new Separator());
             Add(menu, GitAction.FastForwardBranch, upstream.Length > 0 ? UiText.Format("快进到「{0}」…", upstream) : UiText.Get("快进到上游…"), canFastForward);
@@ -115,4 +126,7 @@ public partial class VcsView
             parent.Items.Add(item);
         }
     }
+
+    private static bool CanCheckoutBranch(VcsReference reference) =>
+        reference.Group == "远端分支" || (!reference.Current && reference.WorktreePath.Length == 0);
 }

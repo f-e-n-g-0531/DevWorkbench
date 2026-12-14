@@ -160,18 +160,23 @@ public partial class VcsView
         }, committed: true);
     }
 
-    internal async Task UpdateSvnAsync()
+    internal Task UpdateSvnAsync() =>
+        RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Svn } repository
+            ? UpdateSvnAsync(repository) : Task.CompletedTask;
+
+    private async Task UpdateSvnAsync(VcsRepository repository, VcsCommit? revision = null)
     {
-        if (_writing || _comparingVersions || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Svn } repository)
+        if (_closed || _writing || _comparingVersions || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
-        var confirmation = new SvnUpdateDialog(repository.Path) { Owner = Window.GetWindow(this) };
-        if (confirmation.ShowDialog() != true)
+        var confirmation = new SvnUpdateDialog(repository.Path, revision?.Abbreviation) { Owner = Window.GetWindow(this) };
+        if (confirmation.ShowDialog() != true || _closed || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
 
         await RunWriteAsync(repository, UiText.Get("更新工作副本"), async token =>
         {
-            await VcsReader.UpdateSvnAsync(repository, token);
-            return UiText.Get("SVN 工作副本更新完成。");
+            await VcsReader.UpdateSvnAsync(repository, token, revision?.Id);
+            return revision is null ? UiText.Get("SVN 工作副本更新完成。")
+                : UiText.Format("SVN 工作副本已更新到 {0}。", revision.Abbreviation);
         });
     }
 

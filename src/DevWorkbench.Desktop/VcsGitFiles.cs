@@ -59,10 +59,16 @@ internal static partial class VcsReader
     internal static async Task GitExternalDiffAsync(VcsRepository repository, VcsChange[] files, CancellationToken token)
     {
         await RequireGitRootAsync(repository, token);
+        var tool = await ConfiguredGitDiffToolAsync(repository, token);
+        await CheckedAsync(repository, token, ["difftool", "--no-prompt", $"--tool={tool}", "--", .. GitFilePaths(files)]);
+    }
+
+    private static async Task<string> ConfiguredGitDiffToolAsync(VcsRepository repository, CancellationToken token)
+    {
         var configured = await RunAsync(repository, token, "config", "--get", "diff.tool");
         if (configured.ExitCode != 0 || string.IsNullOrWhiteSpace(configured.Output))
             throw new InvalidDataException(UiText.Get("请先在 Git 配置中设置 diff.tool。"));
-        await CheckedAsync(repository, token, ["difftool", "--no-prompt", $"--tool={configured.Output.Trim()}", "--", .. GitFilePaths(files)]);
+        return configured.Output.Trim();
     }
 
     internal static async Task StashGitFilesAsync(VcsRepository repository, VcsChange[] files, string message, CancellationToken token)

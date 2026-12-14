@@ -75,7 +75,7 @@ public partial class VcsView
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository)
             return;
-        if (HandleGitFileShortcut(e) || HandleGitCommitShortcut(e))
+        if (HandleFileShortcut(e) || HandleCommitShortcut(e))
             return;
         if (e.Key == Key.Escape && _diffFocused && DiffLayout.IsDropDownOpen == false)
         {

@@ -25,9 +25,15 @@ public partial class VcsView
     {
         var commit = HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null;
         var parent = (ComparisonParent.SelectedItem as ParentChoice)?.Id;
-        var comparison = ActiveComparison;
-        var encoding = CurrentDiffEncoding;
+        ReviewFiles(repository, files, commit, parent, ActiveComparison, CurrentDiffEncoding);
+    }
+
+    private void ReviewFiles(VcsRepository repository, VcsChange[] files, VcsCommit? commit, string? parent,
+        RevisionPair? comparison, DiffEncoding encoding)
+    {
         var scope = UiText.Format("{0} 个所选文件 · {1}", files.Length, AiReviewWorkflow.BuildFileRangeHint(files.Select(file => file.Label)));
+        if ((comparison?.Label ?? commit?.Abbreviation) is { } revision)
+            scope = $"{scope} · {revision}";
         (Window.GetWindow(this) as MainWindow)?.StartAiReview(repository.Name, repository.KindLabel, scope,
             token => AiCodeReview.CollectAsync(repository, files, encoding, token, commit, parent, comparison));
     }
@@ -41,6 +47,17 @@ public partial class VcsView
             var patches = new List<string>();
             foreach (var commit in commits)
             {
+                if (repository.Kind == RepositoryKind.Svn)
+                {
+                    var patch = await VcsReader.SvnRevisionPatchAsync(repository, commit, token);
+                    if (string.IsNullOrWhiteSpace(patch.Content))
+                        continue;
+                    var text = VcsReader.DisplayPatch(patch, encoding, repository.Kind, out var decodingErrors);
+                    if (decodingErrors)
+                        throw new InvalidDataException(UiText.Format("无法解码 {0} 的差异，请切换比对编码后重试。", commit.Abbreviation));
+                    patches.Add($"Revision: {commit.Abbreviation}{Environment.NewLine}" + text);
+                    continue;
+                }
                 var files = await VcsReader.RevisionFilesAsync(repository, commit, token, parent);
                 if (files.Length == 0)
                     continue;

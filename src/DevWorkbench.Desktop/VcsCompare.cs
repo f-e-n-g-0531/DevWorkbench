@@ -122,7 +122,10 @@ internal static partial class VcsReader
             var path = RelativeSvnPath(entry.Value, status == "A" ? next : old)
                 ?? RelativeSvnPath(entry.Value, status == "A" ? old : next)
                 ?? throw new InvalidDataException(UiText.Get("差异文件不在比较路径内。"));
-            return new VcsChange(path, status, ChangeArea.History);
+            return new VcsChange(path, status, ChangeArea.History)
+            {
+                IsDirectory = (string?)entry.Attribute("kind") == "dir"
+            };
         }).ToArray();
     }
 
@@ -247,12 +250,17 @@ public partial class VcsView
 
     internal async void CompareHistory(object sender, RoutedEventArgs e)
     {
-        if (_writing || _comparingVersions || RepositoryTabs.SelectedItem is not VcsRepository repository)
+        if (RepositoryTabs.SelectedItem is VcsRepository repository)
+            await CompareHistoryAsync(repository, SelectedHistoryRows(), _revisionPair);
+    }
+
+    private async Task CompareHistoryAsync(VcsRepository repository, HistoryRow[] rows, RevisionPair? comparison)
+    {
+        if (_closed || _writing || _comparingVersions || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
-        var rows = SelectedHistoryRows();
         var selected = rows.FirstOrDefault()?.Commit;
-        var from = _revisionPair?.From ?? (rows.Length > 1 ? rows[^1].Commit.Id : selected?.FirstParent ?? "");
-        var to = _revisionPair is { ToWorkingTree: false } pair ? pair.To : selected?.Id ?? "";
+        var from = comparison?.From ?? (rows.Length > 1 ? rows[^1].Commit.Id : selected?.FirstParent ?? "");
+        var to = comparison is { ToWorkingTree: false } pair ? pair.To : selected?.Id ?? "";
         if (repository.Kind == RepositoryKind.Svn && from.Length == 0 && long.TryParse(to, out var revision) && revision > 0)
             from = (revision - 1).ToString(CultureInfo.InvariantCulture);
         var refs = repository.Kind == RepositoryKind.Git
@@ -260,7 +268,7 @@ public partial class VcsView
                 .Select(reference => reference.Name).Prepend("HEAD") : [];
         var choices = refs.Concat(CommitList.Items.OfType<HistoryRow>().Select(row => row.Commit.Id)).Distinct().ToArray();
         var dialog = new RevisionPickerWindow(repository, from, to, choices) { Owner = Window.GetWindow(this) };
-        if (dialog.ShowDialog() != true)
+        if (dialog.ShowDialog() != true || _closed || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
 
         var (fromRevision, toRevision) = (dialog.From, dialog.To);

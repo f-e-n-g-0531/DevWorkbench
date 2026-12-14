@@ -1,12 +1,36 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed class AiReviewModelEditor(AiReviewModel model)
+internal sealed class AiReviewModelEditor(AiReviewModel model) : INotifyPropertyChanged
 {
-    public string Id { get; set; } = model.Id;
-    public string DisplayName { get; set; } = model.DisplayName;
+    private string _id = model.Id;
+    private string _displayName = model.DisplayName;
+
+    public string Id
+    {
+        get => _id;
+        set
+        {
+            _id = value;
+            PropertyChanged?.Invoke(this, new(nameof(Label)));
+        }
+    }
+
+    public string DisplayName
+    {
+        get => _displayName;
+        set
+        {
+            _displayName = value;
+            PropertyChanged?.Invoke(this, new(nameof(Label)));
+        }
+    }
+
+    public string Label => string.IsNullOrWhiteSpace(DisplayName) ? Id : $"{DisplayName} ({Id})";
+    public event PropertyChangedEventHandler? PropertyChanged;
     public string ContextTokens { get; set; } = (model.ContextTokens ?? 128000).ToString(CultureInfo.InvariantCulture);
     public string MaxOutputTokens { get; set; } = (model.MaxOutputTokens ?? 4096).ToString(CultureInfo.InvariantCulture);
     public string ReasoningEffort { get; set; } = model.ReasoningEffort;
@@ -29,6 +53,4 @@ internal sealed class AiReviewModelEditor(AiReviewModel model)
             throw new InvalidDataException(UiText.Get("模型上下文和最大输出必须是正整数。"));
         return number;
     }
-
-    public override string ToString() => string.IsNullOrWhiteSpace(DisplayName) ? Id : $"{DisplayName} ({Id})";
 }

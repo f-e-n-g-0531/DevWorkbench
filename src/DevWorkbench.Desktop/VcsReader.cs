@@ -20,6 +20,8 @@ internal enum ChangeArea { Working, Staged, Untracked, Conflict, History }
 
 internal sealed record VcsChange(string Path, string Status, ChangeArea Area, string? OldPath = null, bool IsSubmodule = false)
 {
+    internal bool IsDirectory { get; init; }
+
     public string DisplayName
     {
         get
@@ -426,7 +428,10 @@ internal static partial class VcsReader
                     "replaced" => "R",
                     _ => "M"
                 };
-                return new VcsChange(item.Value.Replace('\\', '/'), status, ChangeArea.History);
+                return new VcsChange(item.Value.Replace('\\', '/'), status, ChangeArea.History)
+                {
+                    IsDirectory = (string?)item.Attribute("kind") == "dir"
+                };
             }).ToArray();
         }
 
@@ -596,7 +601,8 @@ internal static partial class VcsReader
 
     private static async Task<(int ExitCode, string Output, string Error)> RunAsync(VcsRepository repository,
         CancellationToken token, string[] arguments, IReadOnlyDictionary<string, string>? environment,
-        bool binary = false, bool patchBytes = false, RepositoryAuthentication? authenticationOverride = null)
+        bool binary = false, bool patchBytes = false, RepositoryAuthentication? authenticationOverride = null,
+        Stream? outputStream = null, int? outputLimit = null)
     {
         token.ThrowIfCancellationRequested();
         var git = repository.Kind == RepositoryKind.Git;
@@ -655,12 +661,41 @@ internal static partial class VcsReader
             throw new IOException(UiText.Format("找不到 {0}。请安装对应的命令行工具并将其加入 PATH。", executable), error);
         }
         using var cancellation = token.Register(Stop);
-        var output = ReadOutputAsync(process.StandardOutput, (binary ? 12 : 2) * 1024 * 1024);
+        var output = outputStream is null ? ReadOutputAsync(process.StandardOutput, (binary ? 12 : 2) * 1024 * 1024)
+            : CopyOutputAsync(outputStream);
         var errors = ReadOutputAsync(process.StandardError, 32 * 1024);
         var exit = process.WaitForExitAsync(token);
         var input = svnPassword is null ? Task.CompletedTask : SendSvnPasswordAsync(svnPassword);
         await Task.WhenAll(output, errors, exit, input);
         return (process.ExitCode, await output, await errors);
+
+        async Task<string> CopyOutputAsync(Stream destination)
+        {
+            try
+            {
+                var stdout = process.StandardOutput.BaseStream;
+                if (outputLimit is not { } limit)
+                    await stdout.CopyToAsync(destination, token);
+                else
+                {
+                    var buffer = new byte[8192];
+                    var remaining = limit;
+                    while (await stdout.ReadAsync(buffer.AsMemory(), token) is var count && count > 0)
+                    {
+                        if (count > remaining)
+                            throw new IOException(UiText.Get("命令输出超过预览上限。"));
+                        await destination.WriteAsync(buffer.AsMemory(0, count), token);
+                        remaining -= count;
+                    }
+                }
+                return "";
+            }
+            catch
+            {
+                Stop();
+                throw;
+            }
+        }
 
         async Task SendSvnPasswordAsync(string password)
         {

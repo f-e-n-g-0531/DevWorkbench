@@ -74,9 +74,9 @@ public partial class VcsView
         var menu = new ContextMenu { PlacementTarget = leaf, Style = (Style)FindResource("BranchMenu") };
         leaf.ContextMenu = menu;
         leaf.ContextMenuOpening += (_, e) => e.Handled = !IsCurrent();
-        leaf.MouseDoubleClick += (_, e) =>
+        leaf.PreviewMouseDown += (_, e) =>
         {
-            if (e.ChangedButton == MouseButton.Left && module.CanOpen && IsCurrent())
+            if (IsRowDoubleClick(leaf, e) && module.CanOpen && IsCurrent())
             {
                 e.Handled = true;
                 OpenSubmodule(repository, module.Path);

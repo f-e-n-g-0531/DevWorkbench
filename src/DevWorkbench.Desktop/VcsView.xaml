@@ -6,6 +6,47 @@
              Foreground="{DynamicResource WorkbenchText}" FontSize="12.5" UseLayoutRounding="True" SnapsToDevicePixels="True">
     <UserControl.Resources>
         <ResourceDictionary>
+        <SolidColorBrush x:Key="FileChangedFill" Color="#FFCC26" />
+        <SolidColorBrush x:Key="FileChangedText" Color="#332700" />
+        <DataTemplate x:Key="FileChangeBadge">
+            <Border x:Name="Badge" Width="15" Height="15" CornerRadius="3" VerticalAlignment="Center"
+                    Background="{DynamicResource WorkbenchPanel}">
+                <TextBlock x:Name="Glyph" Text="{Binding Status}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" />
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Status}" Value="A">
+                    <Setter TargetName="Badge" Property="Background" Value="#36C658" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="#102B16" />
+                    <Setter TargetName="Glyph" Property="Text" Value="+" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="M">
+                    <Setter TargetName="Badge" Property="Background" Value="{StaticResource FileChangedFill}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource FileChangedText}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="D">
+                    <Setter TargetName="Badge" Property="Background" Value="#F5545F" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="#31070D" />
+                    <Setter TargetName="Glyph" Property="Text" Value="−" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="R">
+                    <Setter TargetName="Badge" Property="Background" Value="{StaticResource FileChangedFill}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource FileChangedText}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="U">
+                    <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WorkbenchDiffConflict}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource WorkbenchDiffConflictText}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="!">
+                    <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WorkbenchDiffConflict}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource WorkbenchDiffConflictText}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="?">
+                    <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WorkbenchDiffUntracked}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource WorkbenchDiffUntrackedText}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
         <Style x:Key="DisclosureToggle" TargetType="ToggleButton">
             <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
             <Setter Property="Template">
@@ -54,7 +95,7 @@
                     <ControlTemplate TargetType="TreeViewItem">
                         <StackPanel>
                             <Border x:Name="ReferenceSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
-                                    Margin="0,0,1,1" Padding="1,0,3,0" MinHeight="22" CornerRadius="4" ClipToBounds="True">
+                                    Margin="0,0,1,1" Padding="1,0,3,0" MinHeight="25" CornerRadius="4" ClipToBounds="True">
                                 <DockPanel>
                                     <ToggleButton x:Name="Expander" DockPanel.Dock="Left" Width="17" Height="20" Focusable="False"
                                                   IsTabStop="False" Style="{StaticResource DisclosureToggle}" AutomationProperties.Name="{local:Text '展开或折叠'}"
@@ -321,9 +362,9 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Border x:Name="RepositoryBar" Visibility="Collapsed" Background="{DynamicResource WorkbenchChrome}"
+        <Border x:Name="RepositoryBar" Visibility="Collapsed" Background="{DynamicResource WorkbenchSidebar}"
                 BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
-        <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="12,4"
+        <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="8,5,8,3"
                  SelectionChanged="SelectRepository"
                  ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  ScrollViewer.CanContentScroll="False" AutomationProperties.Name="{local:Text '仓库标签'}">
@@ -340,20 +381,16 @@
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ListBoxItem">
-                                <Grid>
-                                    <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" CornerRadius="5"
-                                            BorderThickness="1" Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
-                                    </Border>
-                                    <Border x:Name="ActiveTabMark" Height="2" Margin="10,0" CornerRadius="1" VerticalAlignment="Bottom"
-                                            Background="{DynamicResource WorkbenchAccent}" IsHitTestVisible="False" Visibility="Collapsed" />
-                                </Grid>
+                                <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" CornerRadius="5"
+                                        BorderThickness="1" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
+                                </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
                                         <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                                     </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="ActiveTabMark" Property="Visibility" Value="Visible" />
+                                        <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
                                         <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
                                         <Setter Property="FontWeight" Value="SemiBold" />
                                     </Trigger>
@@ -465,9 +502,13 @@
                     </StackPanel>
                     </Border>
                     <DockPanel x:Name="ReferencePanel" Visibility="Collapsed">
-                        <TextBox x:Name="ReferenceFilter" DockPanel.Dock="Top" Padding="8,4" Margin="8,8,8,4"
-                                 Style="{StaticResource HintTextBox}" Tag="{local:Text '筛选引用'}"
-                                 ToolTip="{local:Text '筛选分支、标签、贮藏和子模块'}" AutomationProperties.Name="{local:Text '筛选引用'}" TextChanged="FilterReferences" />
+                        <Grid DockPanel.Dock="Top" Margin="8,8,8,4">
+                            <TextBox x:Name="ReferenceFilter" Padding="27,5,6,5"
+                                     Style="{StaticResource HintTextBox}" Tag="{local:Text '筛选引用'}"
+                                     ToolTip="{local:Text '筛选分支、标签、贮藏和子模块'}" AutomationProperties.Name="{local:Text '筛选引用'}" TextChanged="FilterReferences" />
+                            <local:WorkbenchIcon Data="{StaticResource IconSearch}" HorizontalAlignment="Left" Margin="7,0,0,0"
+                                                 Foreground="{DynamicResource WorkbenchMuted}" />
+                        </Grid>
                         <TreeView x:Name="ReferenceList" BorderThickness="0" FontSize="13" Padding="4,3"
                                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectedItemChanged="SelectReference"
                                   AutomationProperties.Name="{local:Text '提交范围'}" />
@@ -500,42 +541,49 @@
                             <ComboBoxItem Content="{local:Text '提交说明'}" />
                             <ComboBoxItem Content="{local:Text '作者'}" />
                         </ComboBox>
-                        <TextBox x:Name="HistorySearchBox" VerticalContentAlignment="Center" Padding="8,4"
-                                 Style="{StaticResource HintTextBox}" Tag="{local:Text '搜索提交历史'}"
-                                 ToolTip="{local:Text '搜索提交说明、Git 哈希或标签、SVN 修订号（Ctrl+F）'}" AutomationProperties.Name="{local:Text '提交搜索'}" />
+                        <Grid>
+                            <TextBox x:Name="HistorySearchBox" VerticalContentAlignment="Center" Padding="27,5,6,5"
+                                     Style="{StaticResource HintTextBox}" Tag="{local:Text '搜索提交历史'}"
+                                     ToolTip="{local:Text '搜索提交说明、Git 哈希或标签、SVN 修订号（Ctrl+F）'}" AutomationProperties.Name="{local:Text '提交搜索'}" />
+                            <local:WorkbenchIcon Data="{StaticResource IconSearch}" HorizontalAlignment="Left" Margin="7,0,0,0"
+                                                 Foreground="{DynamicResource WorkbenchMuted}" />
+                        </Grid>
                     </DockPanel>
                     <Button x:Name="MoreHistoryButton" DockPanel.Dock="Bottom" Click="LoadMoreHistory"
                             Content="{local:Text '载入更早记录'}" Visibility="Collapsed" Margin="6,4" Style="{StaticResource ToolbarButton}" />
                     <DataGrid x:Name="CommitList" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False"
                               EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
                               CanUserSortColumns="False" GridLinesVisibility="None" RowHeight="27" HeadersVisibility="Column"
-                              AlternationCount="2" AlternatingRowBackground="{DynamicResource WorkbenchHistoryStripe}"
+                              AlternationCount="2"
                               SelectionMode="Extended" SelectionUnit="FullRow"
                               SelectionChanged="SelectCommit" AutomationProperties.Name="{local:Text '提交历史'}">
                         <DataGrid.Columns>
-                            <DataGridTemplateColumn x:Name="GraphColumn" Header="" Width="52" CanUserResize="False">
+                            <DataGridTemplateColumn x:Name="CommitSubjectColumn" Header="{local:Text '说明'}" Width="*" MinWidth="160">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <local:CommitGraphCell Row="{Binding}" />
-                                    </DataTemplate>
-                                </DataGridTemplateColumn.CellTemplate>
-                            </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Header="{local:Text '说明'}" Width="*">
-                                <DataGridTemplateColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <DockPanel Margin="4,2">
-                                            <Border x:Name="ReferenceLabel" DockPanel.Dock="Left" MaxWidth="144" Padding="5,1"
-                                                    Margin="0,0,7,0" VerticalAlignment="Center" CornerRadius="4"
-                                                    Background="{DynamicResource WorkbenchSelected}" ToolTip="{Binding Commit.References}">
-                                                <TextBlock Text="{Binding Commit.References}" FontSize="11" TextTrimming="CharacterEllipsis"
-                                                           Foreground="{DynamicResource WorkbenchAccent}" />
-                                            </Border>
-                                            <TextBlock Text="{Binding Commit.Subject}" VerticalAlignment="Center"
-                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Commit.Subject}" />
+                                        <DockPanel ClipToBounds="True">
+                                            <local:CommitGraphCell x:Name="CommitLanes" DockPanel.Dock="Left" Row="{Binding}" Width="{Binding GraphWidth}" />
+                                            <DockPanel Margin="4,0">
+                                                <Border x:Name="ReferenceLabels" DockPanel.Dock="Left" MaxWidth="164"
+                                                        VerticalAlignment="Center" Margin="0,0,7,0" Padding="6,1" CornerRadius="3"
+                                                        BorderThickness="2,0,0,0" BorderBrush="{Binding ReferenceColor}"
+                                                        Background="{DynamicResource WorkbenchPanel}" ToolTip="{Binding Commit.References}">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding ExtraReferences}" FontSize="11"
+                                                                   Foreground="{DynamicResource WorkbenchMuted}" Margin="3,0,0,0" />
+                                                        <TextBlock Text="{Binding FirstReference}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                                    </DockPanel>
+                                                </Border>
+                                                <TextBlock Text="{Binding Commit.Subject}" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Commit.Subject}" />
+                                            </DockPanel>
                                         </DockPanel>
                                         <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Graph}" Value="{x:Null}">
+                                                <Setter TargetName="CommitLanes" Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
                                             <DataTrigger Binding="{Binding Commit.References}" Value="">
-                                                <Setter TargetName="ReferenceLabel" Property="Visibility" Value="Collapsed" />
+                                                <Setter TargetName="ReferenceLabels" Property="Visibility" Value="Collapsed" />
                                             </DataTrigger>
                                         </DataTemplate.Triggers>
                                     </DataTemplate>
@@ -660,7 +708,7 @@
                                         <Expander IsExpanded="{Binding IsExpanded, Mode=TwoWay}" Expanded="ExpandCommitFile" Loaded="LoadExpandedCommitFile">
                                             <Expander.Header>
                                                 <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding File.Status}" Foreground="{DynamicResource WorkbenchAccent}" FontWeight="SemiBold" Margin="2,0,8,0" />
+                                                    <ContentPresenter Content="{Binding File}" ContentTemplate="{StaticResource FileChangeBadge}" Margin="2,0,8,0" />
                                                     <TextBlock Text="{Binding File.Label}" ToolTip="{Binding File.Label}" TextTrimming="CharacterEllipsis" />
                                                 </StackPanel>
                                             </Expander.Header>
@@ -691,49 +739,8 @@
                                     <DataTemplate DataType="{x:Type local:VcsChange}">
                                         <DockPanel ToolTip="{Binding Label}">
                                             <Border DockPanel.Dock="Left" Width="{Binding DisplayIndent}" />
-                                            <Border DockPanel.Dock="Right" CornerRadius="3" Margin="6,0,0,0" Width="18" Height="17"
-                                                    VerticalAlignment="Center">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="{DynamicResource WorkbenchPanel}" />
-                                                        <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchLine}" />
-                                                        <Setter Property="BorderThickness" Value="1" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding Status}" Value="A">
-                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffAdded}" />
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffAddedText}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="D">
-                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffRemoved}" />
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffRemovedText}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="R">
-                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffModified}" />
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffModifiedText}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="M">
-                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffModified}" />
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffModifiedText}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="U">
-                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffConflict}" />
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffConflictText}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="!">
-                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffConflict}" />
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffConflictText}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="?">
-                                                                <Setter Property="Background" Value="{DynamicResource WorkbenchDiffUntracked}" />
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchDiffUntrackedText}" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <TextBlock Text="{Binding Status}" TextAlignment="Center"
-                                                           VerticalAlignment="Center"
-                                                           FontWeight="SemiBold" FontFamily="Consolas" FontSize="11" />
-                                            </Border>
+                                            <ContentPresenter DockPanel.Dock="Left" Content="{Binding}"
+                                                              ContentTemplate="{StaticResource FileChangeBadge}" Margin="0,0,5,0" />
                                             <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconChanges}"
                                                                  Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,6,0" />
                                             <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
@@ -750,10 +757,14 @@
                                     </DataTemplate>
                                 </Border.Resources>
                                 <DockPanel>
-                                    <TextBox x:Name="FileFilter" DockPanel.Dock="Top" Margin="8,7,8,0" Padding="8,4"
-                                             Style="{StaticResource HintTextBox}" Tag="{local:Text '筛选文件路径'}"
-                                             AutomationProperties.Name="{local:Text '筛选文件路径'}" ToolTip="{local:Text '筛选文件路径'}"
-                                             TextChanged="ChangeFileFilter" />
+                                    <Grid DockPanel.Dock="Top" Margin="8,7,8,0">
+                                        <TextBox x:Name="FileFilter" Padding="27,5,6,5"
+                                                 Style="{StaticResource HintTextBox}" Tag="{local:Text '筛选文件路径'}"
+                                                 AutomationProperties.Name="{local:Text '筛选文件路径'}" ToolTip="{local:Text '筛选文件路径'}"
+                                                 TextChanged="ChangeFileFilter" />
+                                        <local:WorkbenchIcon Data="{StaticResource IconSearch}" HorizontalAlignment="Left" Margin="7,0,0,0"
+                                                             Foreground="{DynamicResource WorkbenchMuted}" />
+                                    </Grid>
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="*" />
@@ -809,9 +820,9 @@
                                 <Border DockPanel.Dock="Top" Padding="10,6" Background="{DynamicResource WorkbenchSidebar}"
                                         BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
                                     <DockPanel>
-                                        <Button x:Name="ApplyHunkButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
+                                        <Button x:Name="ApplyHunkButton" VerticalAlignment="Center" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="{local:Text '暂存此块'}" Click="ApplyHunk" Visibility="Collapsed" />
-                                        <Button x:Name="ApplyLinesButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
+                                        <Button x:Name="ApplyLinesButton" VerticalAlignment="Center" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="{local:Text '暂存所选行'}" Click="ApplyLines" Visibility="Collapsed" />
                                         <Button x:Name="ResolveConflictButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="{local:Text '解决冲突…'}" Click="ResolveConflict" Visibility="Collapsed" />
@@ -883,10 +894,17 @@
                                                               ToolTip="{local:Text '显示完整上下文'}" Click="ReloadDiffOptions" />
                                             </StackPanel>
                                             </Border>
-                                            <ToggleButton x:Name="FocusDiffButton" Margin="6,2,0,2" Padding="8,3"
-                                                          Tag="{StaticResource IconFocus}" ContentTemplate="{StaticResource IconButtonContent}"
+                                            <ToggleButton x:Name="FocusDiffButton" Margin="6,2,0,2" Padding="6,3"
+                                                          ToolTip="{Binding Content, RelativeSource={RelativeSource Self}}"
+                                                          AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
                                                           Content="{local:Text '专注对比'}" Visibility="Collapsed"
-                                                          Checked="ChangeDiffFocus" Unchecked="ChangeDiffFocus" />
+                                                          Checked="ChangeDiffFocus" Unchecked="ChangeDiffFocus">
+                                                <ToggleButton.ContentTemplate>
+                                                    <DataTemplate>
+                                                        <local:WorkbenchIcon Data="{StaticResource IconFocus}" />
+                                                    </DataTemplate>
+                                                </ToggleButton.ContentTemplate>
+                                            </ToggleButton>
                                         </WrapPanel>
                                     </DockPanel>
                                 </Border>

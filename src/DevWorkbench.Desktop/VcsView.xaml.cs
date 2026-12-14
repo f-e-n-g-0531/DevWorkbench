@@ -418,7 +418,6 @@ public partial class VcsView : UserControl
             _historyDetailMaximized = false;
         UpdateHistoryPaneVisibility(history);
         ReferencePanel.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
-        GraphColumn.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
         SetChangedFilePanelParent(git);
         ShowHistoryDetail();
     }
@@ -559,8 +558,6 @@ public partial class VcsView : UserControl
                 : rows.Length == 0 ? UiText.Get("此范围暂无历史记录。") : UiText.Format("{0} 条近期记录 · {1}", rows.Length, context);
             if (search.Length > 0 && repository.Kind == RepositoryKind.Svn && !history.IsRevisionLookup)
                 RepositoryStatus.Text += UiText.Format(" · 最近 {0} 条范围", loadedCount);
-            GraphColumn.Visibility = repository.Kind == RepositoryKind.Git && search.Length == 0
-                ? Visibility.Visible : Visibility.Collapsed;
             if (history.HasMore && loadedCount == HistoryLimit)
                 RepositoryStatus.Text += UiText.Format(" · 已达 {0} 条显示上限", HistoryLimit);
             MoreHistoryButton.Visibility = history.HasMore && loadedCount < HistoryLimit ? Visibility.Visible : Visibility.Collapsed;
@@ -570,7 +567,7 @@ public partial class VcsView : UserControl
             if (!ReferenceEquals(rows, previousRows))
             {
                 _updating = true;
-                GraphColumn.Width = Math.Clamp((rows.FirstOrDefault()?.LaneCount ?? 1) * 12 + 12, 52, 150);
+                CommitSubjectColumn.MinWidth = 160 + rows.Select(row => row.GraphWidth).DefaultIfEmpty().Max();
                 CommitList.ItemsSource = rows;
                 var restored = branchTip is null ? rows.Where(row => selectedIds.Contains(row.Commit.Id)).ToArray() : [branchTip];
                 if (restored.Length > 1)

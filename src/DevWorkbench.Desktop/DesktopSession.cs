@@ -27,6 +27,22 @@ internal sealed class DesktopSession(HostProfile profile)
     private string ThemePath { get; } = Path.Combine(profile.DataRoot, "desktop-theme.txt");
     private string LanguagePath { get; } = Path.Combine(profile.DataRoot, "desktop-language.txt");
     private string AiReviewPath { get; } = Path.Combine(profile.DataRoot, "desktop-ai-review.dat");
+    private string CodeReportHistoryPath(Guid workspaceId) => Path.Combine(profile.DataRoot, "code-reports", workspaceId.ToString("N"));
+
+    internal void SaveCodeReport(Guid workspaceId, string markdown)
+    {
+        var directory = CodeReportHistoryPath(workspaceId);
+        Directory.CreateDirectory(directory);
+        WritePreference(Path.Combine(directory, $"release-report-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.md"), markdown);
+    }
+
+    internal FileInfo[] ReadCodeReportHistory(Guid workspaceId)
+    {
+        var directory = new DirectoryInfo(CodeReportHistoryPath(workspaceId));
+        return directory.Exists ? directory.EnumerateFiles("release-report-*.md")
+            .Where(file => !file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            .OrderByDescending(file => file.Name, StringComparer.Ordinal).Take(10).ToArray() : [];
+    }
     private static readonly JsonSerializerOptions LayoutJson = new() { RespectRequiredConstructorParameters = true };
     private const int OperationLogCapacity = 500;
     private readonly List<VcsOperationEntry> _pendingOperations = [];

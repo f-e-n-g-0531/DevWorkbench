@@ -254,15 +254,35 @@ internal static class AiCodeReview
         return await ReviewAsync(profile, patch, language, token, client);
     }
 
-    internal static async Task<AiReviewReport> ReviewAsync(AiReviewProfile profile, string patch, string language,
-        CancellationToken token, HttpClient client)
+    internal static Task<AiReviewReport> ReviewAsync(AiReviewProfile profile, string patch, string language,
+        CancellationToken token, HttpClient client) =>
+        SendAsync(profile, patch, SystemPrompt(language), (bytes, protocol) => ParseResponse(bytes, protocol), token, client);
+
+    internal static Task<CodeReportAnalysis> AnalyzeCodeReportAsync(AiReviewProfile profile, string evidence, string prompt,
+        CancellationToken token) =>
+        SendAsync(profile, evidence, prompt, (bytes, protocol) =>
+        {
+            try
+            {
+                using var response = JsonDocument.Parse(bytes);
+                var text = ReadProtocolText(response.RootElement, protocol);
+                return string.IsNullOrWhiteSpace(text) ? throw InvalidResponse() : CodeReportAi.Parse(ExtractJson(text));
+            }
+            catch (JsonException)
+            {
+                throw InvalidResponse();
+            }
+        }, token, Client);
+
+    private static async Task<T> SendAsync<T>(AiReviewProfile profile, string input, string prompt,
+        Func<byte[], AiReviewProtocol, T> parse, CancellationToken token, HttpClient client)
     {
         if (profile.RequestAddress is not { } address || !profile.IsConfigured || profile.DefaultModel is not { } model)
             throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
-        CheckInputSize(patch);
+        CheckInputSize(input);
         token.ThrowIfCancellationRequested();
 
-        var requestBody = CreateRequestBody(profile, model, patch, language);
+        var requestBody = CreateRequestBodyWithPrompt(profile, model, input, prompt);
         using var request = new HttpRequestMessage(HttpMethod.Post, address);
         ApplyAuthentication(request, profile);
         request.Content = new ByteArrayContent(requestBody);
@@ -276,7 +296,7 @@ internal static class AiCodeReview
             if (!response.IsSuccessStatusCode)
                 throw new InvalidDataException(UiText.Format("AI 接口请求失败（HTTP {0}）。", (int)response.StatusCode));
             var responseBody = await ReadResponseBytesAsync(response.Content, timeout.Token);
-            return ParseResponse(responseBody, profile.Protocol);
+            return parse(responseBody, profile.Protocol);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -292,9 +312,11 @@ internal static class AiCodeReview
         }
     }
 
-    internal static byte[] CreateRequestBody(AiReviewProfile profile, AiReviewModel model, string patch, string language)
+    internal static byte[] CreateRequestBody(AiReviewProfile profile, AiReviewModel model, string patch, string language) =>
+        CreateRequestBodyWithPrompt(profile, model, patch, SystemPrompt(language));
+
+    internal static byte[] CreateRequestBodyWithPrompt(AiReviewProfile profile, AiReviewModel model, string patch, string prompt)
     {
-        var prompt = SystemPrompt(language);
         object payload = profile.Protocol switch
         {
             AiReviewProtocol.OpenAiChatCompletions => new

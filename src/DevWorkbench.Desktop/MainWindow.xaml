@@ -10,61 +10,17 @@
         Activated="RefreshOnActivation" PreviewKeyDown="HandleWindowShortcut">
     <Window.Resources>
         <ResourceDictionary>
-            <Style x:Key="ModuleTab" TargetType="TabItem">
-                <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
-                <Setter Property="FontWeight" Value="Medium" />
-                <Setter Property="FocusVisualStyle">
-                    <Setter.Value>
-                        <Style TargetType="Control">
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="Control">
-                                        <Rectangle Margin="3,3,3,4" RadiusX="4" RadiusY="4" StrokeThickness="1"
-                                                   Stroke="{DynamicResource WorkbenchAccent}" StrokeDashArray="2 2" />
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </Setter.Value>
-                </Setter>
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="TabItem">
-                            <Grid Background="Transparent" MinHeight="32" Margin="0,0,4,0">
-                                <StackPanel Orientation="Horizontal" Margin="13,0" VerticalAlignment="Center">
-                                    <local:WorkbenchIcon x:Name="TabIcon" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
-                                                         Foreground="{TemplateBinding Foreground}" Margin="0,0,7,0" />
-                                    <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <Border x:Name="TabUnderline" Width="24" Height="2" CornerRadius="1"
-                                        Background="{DynamicResource WorkbenchAccent}" Opacity="0"
-                                        HorizontalAlignment="Center" VerticalAlignment="Bottom" />
-                            </Grid>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
-                                </Trigger>
-                                <Trigger Property="IsSelected" Value="True">
-                                    <Setter TargetName="TabIcon" Property="Foreground" Value="{DynamicResource WorkbenchAccent}" />
-                                    <Setter TargetName="TabUnderline" Property="Opacity" Value="1" />
-                                    <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
-                                </Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
-            </Style>
             <Style x:Key="WorkbenchMenuBarItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
-                <Setter Property="Padding" Value="11,6" />
-                <Setter Property="Margin" Value="0,0,2,0" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Margin" Value="0,-4,0,-4" />
             </Style>
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel Background="{DynamicResource WorkbenchEditor}">
-        <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="12,4"
+        <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="6,1"
                 BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
             <DockPanel>
-                <Menu DockPanel.Dock="Right" Background="Transparent" VerticalAlignment="Center">
+                <Menu DockPanel.Dock="Right" Background="Transparent" Padding="0" VerticalAlignment="Center">
                     <MenuItem x:Name="OpenInMenu" Style="{StaticResource WorkbenchMenuBarItem}"
                               IsEnabled="False" SubmenuOpened="LoadOpenInSolutions"
                               AutomationProperties.Name="{local:Text '打开方式'}">
@@ -86,12 +42,12 @@
                         <Separator x:Name="OpenInSolutionDivider" Visibility="Collapsed" />
                     </MenuItem>
                 </Menu>
-                <Menu x:Name="MainMenu" Background="Transparent" VerticalAlignment="Center">
+                <Menu x:Name="MainMenu" Background="Transparent" Padding="0" VerticalAlignment="Center">
                     <MenuItem x:Name="WorkspaceMenu" Style="{StaticResource WorkbenchMenuBarItem}" FontWeight="SemiBold"
                               AutomationProperties.Name="{Binding Text, ElementName=WorkspaceMenuLabel}">
                         <MenuItem.Header>
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock x:Name="HostStatusIndicator" Text="&#x25CF;" FontSize="8" Margin="0,0,6,0"
+                                <TextBlock x:Name="HostStatusIndicator" Text="&#x25CF;" FontSize="12" Margin="0,0,6,0"
                                            VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
                                            AutomationProperties.Name="{local:Text '正在连接…'}"
                                            ToolTip="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource Self}}">
@@ -109,7 +65,7 @@
                                         </Style>
                                     </TextBlock.Style>
                                 </TextBlock>
-                                <TextBlock x:Name="WorkspaceMenuLabel" Text="{local:Text '工作区'}" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+                                <TextBlock x:Name="WorkspaceMenuLabel" Text="{local:Text '工作区'}" MaxWidth="212" TextTrimming="CharacterEllipsis" />
                                 <Path Data="M 0,0 L 3,3 L 6,0" Stroke="{DynamicResource WorkbenchMuted}"
                                       StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                       Margin="8,0,0,0" VerticalAlignment="Center" />
@@ -134,21 +90,27 @@
                             <MenuItem x:Name="InitRepository" Header="{local:Text '初始化 Git 仓库…'}" Click="CreateRepository" />
                         </MenuItem>
                     </MenuItem>
-                    <Separator x:Name="GitCommonDivider" Visibility="Collapsed" />
+                    <Separator x:Name="GitCommonDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
                     <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconFetch}" /></MenuItem.Icon>
+                    </MenuItem>
                     <MenuItem x:Name="GitPull" Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPull}" /></MenuItem.Icon>
+                    </MenuItem>
                     <MenuItem x:Name="GitPush" Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction"
-                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
-                    <Separator x:Name="SvnCommonDivider" Visibility="Collapsed" />
+                              Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconPush}" /></MenuItem.Icon>
+                    </MenuItem>
+                    <Separator x:Name="SvnCommonDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
                     <MenuItem x:Name="SvnUpdate" Header="{local:Text 'SVN 更新'}" Click="UpdateSvn"
                               Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
                     <MenuItem x:Name="SvnCommit" Header="{local:Text 'SVN 提交'}" Click="CommitSvnFiles"
                               Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
                     <MenuItem x:Name="SvnAdd" Header="{local:Text 'SVN 加入版本控制'}" Click="AddSvnFiles"
                               Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}" />
-                    <Separator x:Name="AdvancedVcsDivider" Visibility="Collapsed" />
+                    <Separator x:Name="AdvancedVcsDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
                     <MenuItem x:Name="GitOperationsMenu" Header="Git" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem x:Name="GitBranchMenu" Header="{local:Text '分支'}">
                             <MenuItem x:Name="GitSwitchBranch" Header="{local:Text '切换分支…'}" Tag="SwitchBranch" Click="RunGitAction" />
@@ -220,7 +182,7 @@
                         </MenuItem>
                         <MenuItem Header="{local:Text 'GitHub 通知…'}" Click="ShowGitHubNotifications" />
                     </MenuItem>
-                    <Separator x:Name="SvnAdvancedDivider" Visibility="Collapsed" />
+                    <Separator x:Name="SvnAdvancedDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
                     <MenuItem x:Name="SvnMenu" Header="SVN" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowSvnChanges" />
                         <MenuItem Header="{local:Text '查看修订历史'}" Click="ShowSvnHistory" />
@@ -271,31 +233,15 @@
         <TextBlock x:Name="ActionNotice" DockPanel.Dock="Top" Visibility="Collapsed" Padding="14,6"
                    Background="{DynamicResource WorkbenchSidebar}" Foreground="{DynamicResource WorkbenchWarning}"
                    TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-        <TabControl x:Name="Navigation" SelectedIndex="0" SelectionChanged="Navigate" Padding="0"
-                    ItemContainerStyle="{StaticResource ModuleTab}" AutomationProperties.Name="{local:Text '工作台模块'}">
-            <TabControl.Template>
-                <ControlTemplate TargetType="TabControl">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <Border Background="{DynamicResource WorkbenchChrome}" BorderBrush="{DynamicResource WorkbenchLine}"
-                                BorderThickness="0,0,0,1" Padding="13,0">
-                            <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="1" />
-                        </Border>
-                        <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Row="1" ContentSource="SelectedContent"
-                                          KeyboardNavigation.TabIndex="2" />
-                    </Grid>
-                </ControlTemplate>
-            </TabControl.Template>
+        <TabControl x:Name="Navigation" SelectedIndex="0" SelectionChanged="Navigate"
+                    Style="{StaticResource WorkbenchTabs}" AutomationProperties.Name="{local:Text '工作台模块'}">
             <TabItem x:Name="VcsTab" Header="{local:Text '版本变更'}" Tag="{StaticResource IconBranch}">
                 <local:VcsView x:Name="Vcs" />
             </TabItem>
             <TabItem x:Name="CodeReportTab" Header="{local:Text '代码报告'}" Tag="{StaticResource IconChanges}">
                 <local:CodeReportView x:Name="CodeReport" />
             </TabItem>
-            <TabItem x:Name="AiReviewTab" Header="{local:Text 'AI 代码审查'}" Tag="{StaticResource IconChanges}">
+            <TabItem x:Name="AiReviewTab" Header="{local:Text 'AI 代码审查'}" Tag="{StaticResource IconEye}">
                 <local:AiReviewView x:Name="AiReview" />
             </TabItem>
         </TabControl>

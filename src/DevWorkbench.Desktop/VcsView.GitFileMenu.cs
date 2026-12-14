@@ -103,12 +103,12 @@ public partial class VcsView
         }
     }
 
-    private bool HandleGitFileShortcut(KeyEventArgs e)
+    private bool HandleFileShortcut(KeyEventArgs e)
     {
-        if (!ChangedFiles.IsKeyboardFocusWithin || HistoryView.IsChecked == true
-            || RepositoryTabs.SelectedItem is not VcsRepository { Kind: RepositoryKind.Git } repository)
+        if (!ChangedFiles.IsKeyboardFocusWithin || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return false;
 
+        var history = HistoryView.IsChecked == true;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var modifiers = Keyboard.Modifiers;
         var command = (key, modifiers) switch
@@ -124,11 +124,16 @@ public partial class VcsView
         var files = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
         if (command is null || files.Length == 0)
             return false;
-        if (command == "FileContextOpen" && files is [{ IsSubmodule: true }])
+        if (!history && command == "FileContextOpen" && files is [{ IsSubmodule: true }])
             command = "FileContextOpenSubmodule";
 
         var menu = new ContextMenu();
-        PopulateGitUnstagedMenu(menu, repository, files);
+        if (history)
+            PopulateHistoryFileMenu(menu, repository, files);
+        else if (repository.Kind == RepositoryKind.Svn)
+            PopulateSvnWorkingFileMenu(menu, repository, files);
+        else
+            PopulateGitUnstagedMenu(menu, repository, files);
         var item = menu.Items.OfType<MenuItem>().FirstOrDefault(item => AutomationProperties.GetAutomationId(item) == command);
         if (item?.IsEnabled != true)
             return false;
@@ -185,24 +190,28 @@ public partial class VcsView
     }
 
     private Task SaveSelectedGitPatchAsync(VcsRepository repository, VcsChange[] files) =>
-        SaveGitPatchAsync(repository, UiText.Get("保存文件补丁"),
+        SavePatchAsync(repository, UiText.Get("保存文件补丁"),
             files.Length == 1 ? files[0].DisplayName + ".patch" : "changes.patch",
             (output, token) => VcsReader.ExportGitFilePatchAsync(repository, files, output, token));
 
-    private async Task SaveGitPatchAsync(VcsRepository repository, string title, string fileName,
+    private Task SavePatchAsync(VcsRepository repository, string title, string fileName,
+        Func<Stream, CancellationToken, Task> export) =>
+        SaveRepositoryFileAsync(repository, title, fileName, UiText.Get("补丁文件 (*.patch)|*.patch|所有文件 (*.*)|*.*"), export);
+
+    private async Task SaveRepositoryFileAsync(VcsRepository repository, string title, string fileName, string filter,
         Func<Stream, CancellationToken, Task> export)
     {
         var dialog = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.SaveFile)
         {
             Title = title, FileName = fileName,
-            Filter = UiText.Get("补丁文件 (*.patch)|*.patch|所有文件 (*.*)|*.*")
+            Filter = filter
         };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true)
             return;
         var destination = dialog.FileName;
         await RunGitFileQueryAsync(repository, title, async token =>
         {
-            var temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".DevWorkbench-{Guid.NewGuid():N}.patch");
+            var temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".DevWorkbench-{Guid.NewGuid():N}.tmp");
             try
             {
                 await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
@@ -244,24 +253,30 @@ public partial class VcsView
             RepositoryStatus.Text = message;
     }
 
-    private void ShowGitWorkingFileDetails(VcsRepository repository, VcsChange file, bool blame)
+    private void ShowGitWorkingFileDetails(VcsRepository repository, VcsChange file, bool blame) =>
+        ShowFileDetails(file.Path, blame ? "逐行追踪" : "文件历史",
+            (mode, token) => VcsReader.GitWorkingFileDetailsAsync(repository, file, mode == "逐行追踪", token));
+
+    private void ShowFileDetails(string path, string initialTab, Func<string, CancellationToken, Task<string>> load)
     {
         var dialog = new WorkbenchDialog
         {
-            Owner = Window.GetWindow(this), Title = $"{UiText.Get(blame ? "逐行追踪 / 时间线…" : "文件历史…").TrimEnd('…')} · {file.Path}",
+            Owner = Window.GetWindow(this), Title = $"{UiText.Get(initialTab)} · {path}",
             Width = 860, Height = 560, MinWidth = 450, MinHeight = 300,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
         };
         var tabs = new TabControl { Margin = new Thickness(10) };
         dialog.Content = tabs;
         using var request = new CancellationTokenSource();
-        if (blame)
-            AddTab("逐行追踪", true);
-        AddTab("文件历史", false);
+        if (initialTab == "文件内容")
+            AddTab(initialTab);
+        if (initialTab != "文件历史")
+            AddTab("逐行追踪");
+        AddTab("文件历史");
         dialog.Closed += (_, _) => _ = request.CancelAsync();
         dialog.ShowDialog();
 
-        void AddTab(string name, bool trace)
+        void AddTab(string name)
         {
             var output = new TextBox
             {
@@ -278,7 +293,7 @@ public partial class VcsView
                 timeout.CancelAfter(TimeSpan.FromSeconds(25));
                 try
                 {
-                    var text = await Task.Run(() => VcsReader.GitWorkingFileDetailsAsync(repository, file, trace, timeout.Token), timeout.Token);
+                    var text = await Task.Run(() => load(name, timeout.Token), timeout.Token);
                     output.Text = text.Length > 0 ? text : UiText.Get("此范围暂无历史记录。");
                 }
                 catch (OperationCanceledException)

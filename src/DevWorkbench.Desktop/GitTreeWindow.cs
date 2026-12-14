@@ -69,6 +69,7 @@ internal sealed class GitTreeView : UserControl
         ItemsSource = new[] { UiText.Get("文件内容"), UiText.Get("逐行追踪"), UiText.Get("文件历史") }, SelectedIndex = 0, Width = 145, IsEnabled = false
     };
     private CancellationTokenSource? _request;
+    private string? _fileToSelect;
 
     internal GitTreeView(VcsRepository repository, VcsCommit commit)
     {
@@ -127,7 +128,33 @@ internal sealed class GitTreeView : UserControl
             }
             _preview.Text = files.Length == 0 ? UiText.Get("此提交的文件树为空。") : UiText.Get("选择文件以查看内容。");
             _mode.IsEnabled = files.Length > 0;
+            if (_fileToSelect is { } pathToSelect)
+                SelectFile(pathToSelect);
         });
+    }
+
+    internal void SelectFile(string path)
+    {
+        _fileToSelect = path;
+        if (!_tree.HasItems)
+            return;
+        _fileToSelect = null;
+        var segments = path.Split('/');
+        var items = _tree.Items;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var item = items.OfType<TreeViewItem>().FirstOrDefault(node => Equals(node.Header, segments[i]));
+            if (item is null)
+                return;
+            if (i == segments.Length - 1)
+            {
+                item.IsSelected = true;
+                item.BringIntoView();
+                return;
+            }
+            item.IsExpanded = true;
+            items = item.Items;
+        }
     }
 
     private async void Preview()
