@@ -12,14 +12,14 @@ public partial class VcsView
 
     private void ShowFileComparison(FileComparison result, string scope)
     {
-        var label = UiText.Get(result.Format switch
+        var label = result.Format switch
         {
             FileComparisonFormat.Archive => "压缩包对比",
             FileComparisonFormat.Word => "Word 正文对比",
             FileComparisonFormat.Excel => "Excel 单元格对比",
             _ => "十六进制对比"
-        });
-        DiffStatus.Text = $"{scope} · {label}";
+        };
+        DiffStatus.SetText(() => $"{scope} · {UiText.Get(label)}");
         if (!ReferenceEquals(_fileComparison, result))
         {
             _fileComparison = result;
@@ -103,12 +103,12 @@ public partial class VcsView
     private static Border Metadata(string caption, FileComparisonSide side)
     {
         var details = new StackPanel();
-        details.Children.Add(new TextBlock { Text = UiText.Get(caption), FontWeight = FontWeights.SemiBold });
-        details.Children.Add(new TextBlock
-        {
-            Text = side.SizeText ?? UiText.Get("此侧没有文件"),
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0)
-        });
+        var heading = new TextBlock { FontWeight = FontWeights.SemiBold };
+        heading.SetText(() => UiText.Get(caption));
+        details.Children.Add(heading);
+        var size = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
+        size.SetText(() => side.SizeText ?? UiText.Get("此侧没有文件"));
+        details.Children.Add(size);
         if (side.Hash is { } hash)
         {
             var box = new TextBox
@@ -132,6 +132,8 @@ public partial class VcsView
         style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(5, 4, 5, 4)));
         if (monospace)
             style.Setters.Add(new Setter(TextBlock.FontFamilyProperty, new FontFamily("Consolas")));
-        return new DataGridTextColumn { Header = UiText.Get(title), Binding = new Binding(property), Width = width, ElementStyle = style };
+        var column = new DataGridTextColumn { Binding = new Binding(property), Width = width, ElementStyle = style };
+        BindingOperations.SetBinding(column, DataGridColumn.HeaderProperty, UiText.Bind(() => UiText.Get(title)));
+        return column;
     }
 }

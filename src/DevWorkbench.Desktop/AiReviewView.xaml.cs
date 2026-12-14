@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -11,10 +13,105 @@ public partial class AiReviewView : UserControl
     private CancellationTokenSource? _request;
     private AiReviewRetry? _retry;
     private bool _closing;
+    private string? _workspaceRoot;
+    private CodeReportFilters? _filters;
 
     public AiReviewView() => InitializeComponent();
 
     internal bool IsRunning => _request is not null;
+
+    internal void ShowWorkspace(string? root)
+    {
+        if (_workspaceRoot == root)
+            return;
+        CancelPending();
+        _retry = null;
+        RetryReview.IsEnabled = false;
+        _workspaceRoot = root;
+        LoadFilters();
+    }
+
+    private void LoadFilters()
+    {
+        _filters = null;
+        FilterStatus.Text = "";
+        if (_workspaceRoot is { } root)
+        {
+            try
+            {
+                _filters = CodeReportFilters.Read(CodeReportFilters.ReviewLocation(root));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+            {
+                FilterStatus.Text = UiText.Format("无法读取排除规则，请重新配置。{0}", error.Message);
+            }
+        }
+        UpdateFilterControls();
+    }
+
+    private void UpdateFilterControls()
+    {
+        FilterButton.IsEnabled = !IsRunning && _workspaceRoot is not null;
+        ExcludeAssets.IsEnabled = FilterButton.IsEnabled && _filters is not null;
+        ExcludeAssets.IsChecked = _filters?.Enabled ?? true;
+    }
+
+    private void ToggleFilters(object sender, RoutedEventArgs e)
+    {
+        if (IsRunning || _workspaceRoot is not { } root || _filters is null)
+            return;
+        var next = _filters with { Enabled = ExcludeAssets.IsChecked == true };
+        try
+        {
+            CodeReportConfig.Write(root, CodeReportFilters.ReviewLocation(root), next);
+            _filters = next;
+            FilterStatus.Text = "";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            FilterStatus.Text = UiText.Format("无法保存设置。{0}", error.Message);
+            UpdateFilterControls();
+        }
+    }
+
+    private void EditFilters(object sender, RoutedEventArgs e)
+    {
+        if (IsRunning || _workspaceRoot is not { } root)
+            return;
+        var dialog = new CodeReportFilterDialog(root, _filters ?? new(), review: true) { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() != true)
+            return;
+        _filters = dialog.Filters;
+        FilterStatus.SetText(() => UiText.Get("排除规则已保存到当前工作区。"));
+        UpdateFilterControls();
+    }
+
+    internal Task RunFilteredAsync(string scope, AiReviewSettings settings,
+        Func<AiReviewBatch, CancellationToken, Task<string>> collect)
+    {
+        var root = _workspaceRoot;
+        var excluded = 0;
+        return RunAsync(scope, settings, async token =>
+        {
+            LoadFilters();
+            if (root is null || root != _workspaceRoot || _filters is null)
+                throw new InvalidDataException(UiText.Get("请检查当前工作区的 AI 审查排除规则。"));
+            var batch = new AiReviewBatch(_filters);
+            var patch = await Task.Run(() => collect(batch, token), token);
+            token.ThrowIfCancellationRequested();
+            excluded = batch.Excluded;
+            if (excluded > 0)
+            {
+                FilterStatus.SetText(() => UiText.Format("已按规则排除 {0} 项变更。", excluded));
+                if (string.IsNullOrWhiteSpace(patch))
+                    throw new InvalidDataException(UiText.Get("所选变更均已按规则排除，未发送任何内容。"));
+            }
+            return patch;
+        }, (candidate, token) => ShowConfirmationAsync(excluded == 0 ? candidate : candidate with
+        {
+            RangeHint = candidate.RangeHint + " · " + UiText.Format("已按规则排除 {0} 项变更。", excluded)
+        }, token));
+    }
 
     internal async Task RunAsync(string scope, AiReviewSettings settings, Func<CancellationToken, Task<string>> collect,
         Func<AiReviewConfirmation, CancellationToken, Task<bool>>? confirm = null)
@@ -56,6 +153,7 @@ public partial class AiReviewView : UserControl
         _closing = false;
         using var request = new CancellationTokenSource();
         _request = request;
+        UpdateFilterControls();
         if (retainForRetry)
             _retry = new(scope, settings, collect, confirm);
         else
@@ -80,6 +178,7 @@ public partial class AiReviewView : UserControl
             if (ReferenceEquals(_request, request))
             {
                 _request = null;
+                UpdateFilterControls();
                 CancelReview.IsEnabled = false;
                 if (!request.IsCancellationRequested)
                     ReviewProgress.Visibility = Visibility.Collapsed;
@@ -135,20 +234,28 @@ public partial class AiReviewView : UserControl
         var document = new FlowDocument
         {
             PagePadding = new Thickness(0, 16, 12, 16),
+            TextAlignment = TextAlignment.Left,
             LineHeight = 22,
             FontSize = 14
         };
-        document.Blocks.Add(ReportHeading(UiText.Format("审查问题（{0}）", report.Findings.Length)));
+        document.Blocks.Add(ReportHeading(TranslatedRun(() => UiText.Format("审查问题（{0}）", report.Findings.Length))));
         if (report.Findings.Length == 0)
-            document.Blocks.Add(new Paragraph(new Run(UiText.Get("未发现可报告的问题。"))) { Margin = new Thickness(0, 0, 0, 16) });
+            document.Blocks.Add(new Paragraph(TranslatedRun(() => UiText.Get("未发现可报告的问题。"))) { Margin = new Thickness(0, 0, 0, 16) });
         foreach (var finding in report.Findings.OrderByDescending(finding => finding.Severity))
             document.Blocks.Add(BuildFindingSection(finding));
-        document.Blocks.Add(ReportHeading(UiText.Get("改动内容")));
+        document.Blocks.Add(ReportHeading(TranslatedRun(() => UiText.Get("改动内容"))));
         document.Blocks.Add(new Paragraph(new Run(report.Changes)) { Margin = new Thickness(0) });
         return document;
     }
 
-    private static Paragraph ReportHeading(string title) => new(new Run(title))
+    private static Run TranslatedRun(Func<string> translate)
+    {
+        var run = new Run();
+        run.SetBinding(Run.TextProperty, UiText.Bind(translate));
+        return run;
+    }
+
+    private static Paragraph ReportHeading(Run title) => new(title)
     {
         FontWeight = FontWeights.SemiBold,
         FontSize = 17,
@@ -173,7 +280,9 @@ public partial class AiReviewView : UserControl
         section.SetResourceReference(TextElement.BackgroundProperty, "WorkbenchSidebar");
         section.SetResourceReference(Block.BorderBrushProperty, brush);
 
-        var severity = new Run(UiText.Get(label)) { FontSize = 12, FontWeight = FontWeights.SemiBold };
+        var severity = TranslatedRun(() => UiText.Get(label));
+        severity.FontSize = 12;
+        severity.FontWeight = FontWeights.SemiBold;
         severity.SetResourceReference(TextElement.ForegroundProperty, brush);
         section.Blocks.Add(new Paragraph(severity) { Margin = new Thickness(0, 0, 0, 4) });
         if (finding.LegacyText is { } legacy)
@@ -182,7 +291,7 @@ public partial class AiReviewView : UserControl
             return section;
         }
 
-        section.Blocks.Add(ReportHeading(finding.Title));
+        section.Blocks.Add(ReportHeading(new Run(finding.Title)));
         AddFindingField(section, "文件位置", finding.Location);
         AddFindingField(section, "触发条件", finding.Trigger);
         AddFindingField(section, "实际影响", finding.Impact);
@@ -196,7 +305,7 @@ public partial class AiReviewView : UserControl
             return;
 
         var paragraph = new Paragraph { Margin = new Thickness(0, 0, 0, 5) };
-        paragraph.Inlines.Add(new Bold(new Run(UiText.Get(label))));
+        paragraph.Inlines.Add(new Bold(TranslatedRun(() => UiText.Get(label))));
         paragraph.Inlines.Add(new Run($"  {text}"));
         section.Blocks.Add(paragraph);
     }

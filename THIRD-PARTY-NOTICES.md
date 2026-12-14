@@ -1,6 +1,16 @@
-# Third-party notices
+# DevWorkbench and third-party notices
 
-DevWorkbench uses the [MIT license](LICENSE). The desktop app and task host redistribute these dependencies when published.
+Copyright (c) 2026 f-e-n-g-0531
+
+DevWorkbench is licensed under the [GNU Affero General Public License, version 3 only](LICENSE)
+(`AGPL-3.0-only`). It is distributed without warranty. The [source repository](https://github.com/f-e-n-g-0531/DevWorkbench)
+includes the build scripts. For a published binary, select its matching version tag on
+[GitHub Releases](https://github.com/f-e-n-g-0531/DevWorkbench/releases) to obtain the corresponding source.
+
+## Redistributed components
+
+The Windows desktop application and its local task host include the following third-party components.
+Each retains its own license and copyright notices.
 
 | Distribution | Version | Applicable terms |
 | --- | --- | --- |

@@ -507,7 +507,7 @@ public partial class MainWindow
             AiReviewProtocol.OpenAiChatCompletions, "", "", [], "");
     }
 
-    internal void StartAiReview(string scope, Func<CancellationToken, Task<string>> collect)
+    internal void StartAiReview(string scope, Func<AiReviewBatch, CancellationToken, Task<string>> collect)
     {
         if (AiReview.IsRunning)
         {
@@ -529,10 +529,10 @@ public partial class MainWindow
         ShowNotice();
         Navigation.SelectedItem = AiReviewTab;
         AiReview.ShowPreparing(scope);
-        _ = AiReview.RunAsync(scope, settings, collect);
+        _ = AiReview.RunFilteredAsync(scope, settings, collect);
     }
 
-    internal void StartAiReview(string repository, string kind, string scope, Func<CancellationToken, Task<string>> collect)
+    internal void StartAiReview(string repository, string kind, string scope, Func<AiReviewBatch, CancellationToken, Task<string>> collect)
         => StartAiReview($"{repository} · {kind} · {scope}", collect);
 
     internal static string ResolveAiReviewApiKey(string savedApiKey, string enteredApiKey, bool clearRequested)

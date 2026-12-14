@@ -1,10 +1,11 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <SolidColorBrush x:Key="WorkbenchChrome" Color="#F7F8FA" />
+    <SolidColorBrush x:Key="WorkbenchChrome" Color="#FCFDFE" />
     <SolidColorBrush x:Key="WorkbenchEditor" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="WorkbenchSidebar" Color="#F1F3F6" />
-    <SolidColorBrush x:Key="WorkbenchPanel" Color="#E8ECF1" />
-    <SolidColorBrush x:Key="WorkbenchLine" Color="#D8DDE5" />
+    <SolidColorBrush x:Key="WorkbenchSidebar" Color="#F4F6F9" />
+    <SolidColorBrush x:Key="WorkbenchPanel" Color="#EDF0F5" />
+    <SolidColorBrush x:Key="WorkbenchLine" Color="#DDE2EA" />
+    <SolidColorBrush x:Key="WorkbenchTabSurface" Color="#E4F0FF" />
     <SolidColorBrush x:Key="WorkbenchStrongLine" Color="#9CAABA" />
     <SolidColorBrush x:Key="WorkbenchText" Color="#1B212B" />
     <SolidColorBrush x:Key="WorkbenchMuted" Color="#556272" />

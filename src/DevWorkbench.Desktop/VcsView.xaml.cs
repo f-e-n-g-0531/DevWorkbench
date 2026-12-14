@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
@@ -15,6 +16,10 @@ public partial class VcsView : UserControl
 {
     private const int HistoryPageSize = 100;
     private const int HistoryLimit = 1000;
+    private static readonly TimeSpan AutomaticRefreshInterval = TimeSpan.FromSeconds(30);
+    private long? _lastRepositoryRead;
+    private long? _lastCommitRead;
+    private long? _lastFileRead;
     private DesktopSession? _session;
     private WorkspaceRecord? _workspace;
     private CancellationTokenSource? _request;
@@ -63,6 +68,24 @@ public partial class VcsView : UserControl
         SetDiffEncoding(session.ReadDiffEncoding());
         _drafts = session.CommitDrafts;
         _session = session;
+    }
+
+    internal void RefreshLanguage()
+    {
+        FocusDiffButton.Content = UiText.Get(_diffFocused ? "退出专注" : "专注对比");
+        ExpandHistoryDetail.ToolTip = UiText.Get(_historyDetailMaximized ? "恢复提交历史" : "最大化提交详情");
+        UpdateDiffTools();
+        if (_diffFileLabel is null)
+            DiffTitle.Text = UiText.Get("文件差异");
+        if (_previewPatch is not null)
+            UpdateDiffStatus();
+        if (RepositoryTabs.SelectedItem is VcsRepository repository)
+        {
+            var git = repository.Kind == RepositoryKind.Git;
+            StageButton.Content = UiText.Get(git ? "暂存所选" : "加入版本控制");
+            CommitIdentityLabel.Text = git ? "SHA" : UiText.Get("提交 / 修订");
+            UpdateWriteControls();
+        }
     }
 
     internal string? CurrentDiffLayout => (DiffLayout.SelectedItem as ComboBoxItem)?.Tag as string;
@@ -155,8 +178,8 @@ public partial class VcsView : UserControl
 
         if (workspace is not { Availability: WorkspaceAvailability.Available })
         {
-            RepositoryStatus.Text = workspace is null ? UiText.Get("选择 Git 或 SVN 仓库所在的文件夹。")
-                : UiText.Format("{0}。请选择可用的工作区。", MainWindow.AvailabilityLabel(workspace.Availability));
+            RepositoryStatus.SetText(() => workspace is null ? UiText.Get("选择 Git 或 SVN 仓库所在的文件夹。")
+                : UiText.Format("{0}。请选择可用的工作区。", MainWindow.AvailabilityLabel(workspace.Availability)));
             return;
         }
         Discover(workspace, previous);
@@ -178,8 +201,9 @@ public partial class VcsView : UserControl
 
     private async void Discover(WorkspaceRecord workspace, VcsRepository? previous)
     {
+        _lastRepositoryRead = Stopwatch.GetTimestamp();
         if (previous is null)
-            RepositoryStatus.Text = UiText.Get("正在查找 Git / SVN 仓库…");
+            RepositoryStatus.SetText(() => UiText.Get("正在查找 Git / SVN 仓库…"));
         var openTabs = RepositoryTabs.ItemsSource as VcsRepository[] ?? [];
         var depth = _session?.ReadRepositoryScanDepth() ?? DesktopSession.DefaultRepositoryScanDepth;
         string? saved = null;
@@ -205,7 +229,7 @@ public partial class VcsView : UserControl
                 if (repositories.Length == 0)
                 {
                     SetRepositories([]);
-                    RepositoryStatus.Text = UiText.Format("在工作区扫描深度 {0} 内未找到 Git 或 SVN 仓库。", depth);
+                    RepositoryStatus.SetText(() => UiText.Format("在工作区扫描深度 {0} 内未找到 Git 或 SVN 仓库。", depth));
                     return;
                 }
                 var selection = repositories.FirstOrDefault(item => item == previous)
@@ -251,14 +275,22 @@ public partial class VcsView : UserControl
         RefreshOtherRepositoryTabs(restart: tabsChanged, force: true);
     }
 
-    internal bool TryRefreshWhenIdle()
+    private bool HasReusablePreview => !_refreshingPreview && DiffStatus.ToolTip is null &&
+        (_previewPatch is not null || _imagePreview is { Before.Error: null, After.Error: null }
+            || _fileComparison is { Before.Error: null, After.Error: null });
+
+    internal bool TryRefreshWhenIdle(bool automatic = false)
     {
         if (_closed || _writing || _openingGitAction || _comparingVersions || _request is not null)
             return false;
+        if (automatic && (_workingChangesRequest is not null || _pendingHistorySelection is not null
+            || _lastRepositoryRead is { } last && Stopwatch.GetElapsedTime(last) < AutomaticRefreshInterval))
+            return false;
         if (RepositoryTabs.SelectedItem is VcsRepository repository)
         {
+            _lastRepositoryRead = Stopwatch.GetTimestamp();
             RefreshOtherRepositoryTabs();
-            if (ActiveComparison is { ToWorkingTree: false } && _previewPatch is not null && !_refreshingPreview)
+            if (ActiveComparison is { ToWorkingTree: false } && HasReusablePreview)
                 RefreshWorkingChangesIndicator(repository);
             else
                 RefreshSelectedRepository();
@@ -322,6 +354,7 @@ public partial class VcsView : UserControl
             return;
 
         var history = HistoryView.IsChecked == true;
+        _lastRepositoryRead = Stopwatch.GetTimestamp();
         if (!refresh)
         {
             ClearLists();
@@ -337,7 +370,7 @@ public partial class VcsView : UserControl
 
         _ = _workingChangesRequest?.CancelAsync();
         if (!refresh)
-            RepositoryStatus.Text = UiText.Get("正在读取工作区变更…");
+            RepositoryStatus.SetText(() => UiText.Get("正在读取工作区变更…"));
         await RunAsync(async token =>
         {
             var status = VcsReader.WorkingAsync(repository, token);
@@ -354,8 +387,10 @@ public partial class VcsView : UserControl
             _working = result;
             SetRepositoryTabStatus(repository, result.Changes.Length > 0);
             SetWorkingChangesIndicator(result.Changes.Length);
-            RepositoryStatus.Text = result.Changes.Length == 0 ? UiText.Format("{0} · 工作目录干净", result.Context)
-                : UiText.Format("{0} · {1} 项变更", result.Context, result.Changes.Length);
+            var changeCount = result.Changes.Length;
+            var context = result.Context;
+            RepositoryStatus.SetText(() => changeCount == 0 ? UiText.Format("{0} · 工作目录干净", context)
+                : UiText.Format("{0} · {1} 项变更", context, changeCount));
             if (refresh && _visibleScopeFiles.SequenceEqual(result.Changes))
                 LoadFile(keepPreview: true);
             else
@@ -512,7 +547,7 @@ public partial class VcsView : UserControl
         if (!refresh)
         {
             ClearVersionComparison();
-            RepositoryStatus.Text = UiText.Get("正在读取历史…");
+            RepositoryStatus.SetText(() => UiText.Get("正在读取历史…"));
             MoreHistoryButton.IsEnabled = false;
         }
         var count = _historyCount;
@@ -556,14 +591,19 @@ public partial class VcsView : UserControl
             _historyStashId = history.Scope is { Group: "贮藏" } stash ? stash.Target : null;
             var activeFilters = history.Scope is { Target: null } && filtered is { Count: > 0 }
                 ? history.References.Count(item => item.IsBranch && filtered.Contains(item.Name) && hidden?.Contains(item.Name) != true) : 0;
-            var context = history.IsRevisionLookup ? UiText.Get("版本查询") : activeFilters > 0
-                ? UiText.Format("已筛选 {0} 个分支", activeFilters) : history.Scope?.Label ?? "SVN";
-            RepositoryStatus.Text = search.Length > 0 ? UiText.Format("{0} 条匹配 · {1}", rows.Length, context)
-                : rows.Length == 0 ? UiText.Get("此范围暂无历史记录。") : UiText.Format("{0} 条近期记录 · {1}", rows.Length, context);
-            if (search.Length > 0 && repository.Kind == RepositoryKind.Svn && !history.IsRevisionLookup)
-                RepositoryStatus.Text += UiText.Format(" · 最近 {0} 条范围", loadedCount);
-            if (history.HasMore && loadedCount == HistoryLimit)
-                RepositoryStatus.Text += UiText.Format(" · 已达 {0} 条显示上限", HistoryLimit);
+            RepositoryStatus.SetText(() =>
+            {
+                var context = history.IsRevisionLookup ? UiText.Get("版本查询") : activeFilters > 0
+                    ? UiText.Format("已筛选 {0} 个分支", activeFilters)
+                    : history.Scope is { Name.Length: 0 } ? UiText.Get("全部提交") : history.Scope?.Label ?? "SVN";
+                var text = search.Length > 0 ? UiText.Format("{0} 条匹配 · {1}", rows.Length, context)
+                    : rows.Length == 0 ? UiText.Get("此范围暂无历史记录。") : UiText.Format("{0} 条近期记录 · {1}", rows.Length, context);
+                if (search.Length > 0 && repository.Kind == RepositoryKind.Svn && !history.IsRevisionLookup)
+                    text += UiText.Format(" · 最近 {0} 条范围", loadedCount);
+                if (history.HasMore && loadedCount == HistoryLimit)
+                    text += UiText.Format(" · 已达 {0} 条显示上限", HistoryLimit);
+                return text;
+            });
             MoreHistoryButton.Visibility = history.HasMore && loadedCount < HistoryLimit ? Visibility.Visible : Visibility.Collapsed;
             MoreHistoryButton.IsEnabled = true;
 
@@ -590,7 +630,7 @@ public partial class VcsView : UserControl
                 CommitList.ScrollIntoView(branchTip);
 
             // A commit and its parents identify the open comparison even when refs and graph lanes change.
-            if (refresh && _previewPatch is not null && string.Equals(scope, _referenceName, StringComparison.Ordinal))
+            if (refresh && HasReusablePreview && string.Equals(scope, _referenceName, StringComparison.Ordinal))
             {
                 var current = SelectedHistoryRows();
                 if (current.Length == previousSelection.Length
@@ -653,7 +693,7 @@ public partial class VcsView : UserControl
         SetFiles([]);
         ChangeDetails.IsChecked = true;
         ShowHistoryDetail();
-        ResetDiff(UiText.Get("没有可显示的文件差异。"));
+        ResetDiff("没有可显示的文件差异。");
     }
 
     private void LoadCommit(string? preferredParent = null)
@@ -703,7 +743,7 @@ public partial class VcsView : UserControl
         {
             ClearCommitOverview(message);
             ResetDiff(message);
-        });
+        }, defer: IsRapidSelection(ref _lastCommitRead));
     }
 
     private void SelectHistoryDetail(object sender, RoutedEventArgs e)
@@ -768,7 +808,7 @@ public partial class VcsView : UserControl
         {
             ResetRead();
             SetDiffFocus(false);
-            ResetDiff(UiText.Get("没有可显示的文件差异。"));
+            ResetDiff("没有可显示的文件差异。");
             return;
         }
         var commit = file.SourceCommit ?? _fileHistoryCommit ?? (HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null);
@@ -856,7 +896,7 @@ public partial class VcsView : UserControl
                 DiffStatus.Text = message;
             }
             UpdateHunkButton();
-        });
+        }, defer: !keepPreview && IsRapidSelection(ref _lastFileRead));
 
         async Task<FileComparison> CompareContents(FileComparisonFormat kind, CancellationToken token) =>
             await VcsReader.ReadFileComparisonAsync(repository, file, versions, pair?.ToWorkingTree == true,
@@ -976,7 +1016,7 @@ public partial class VcsView : UserControl
         EncodingChoice.IsEnabled = false;
         SetDiffTitle(null);
         DiffCounts.Visibility = Visibility.Collapsed;
-        DiffStatus.Text = message;
+        DiffStatus.SetText(() => UiText.Get(message));
         DiffStatus.ToolTip = null;
         _pairedDiff = [];
         _inlineDiff = [];
@@ -992,13 +1032,24 @@ public partial class VcsView : UserControl
         _ = pending?.CancelAsync();
     }
 
-    private async Task RunAsync<T>(Func<CancellationToken, Task<T>> read, Action<T> show, Action<string> error)
+    private static bool IsRapidSelection(ref long? lastRead)
+    {
+        var previous = lastRead;
+        lastRead = Stopwatch.GetTimestamp();
+        return previous is { } last && Stopwatch.GetElapsedTime(last) < TimeSpan.FromMilliseconds(180);
+    }
+
+    private async Task RunAsync<T>(Func<CancellationToken, Task<T>> read, Action<T> show, Action<string> error,
+        bool defer = false)
     {
         ResetRead();
         using var request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         _request = request;
         try
         {
+            // Keep the first click immediate. Superseded selections can cancel before a process starts.
+            if (defer)
+                await Task.Delay(110, request.Token);
             var result = await Task.Run(() => read(request.Token), request.Token);
             if (!_closed && ReferenceEquals(_request, request) && !request.IsCancellationRequested)
                 show(result);

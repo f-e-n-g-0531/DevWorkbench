@@ -33,6 +33,7 @@ public partial class VcsView
     private SidebarSubmodule[] _sidebarSubmodules = [];
     private VcsRepository? _referenceRepository;
     private readonly Dictionary<string, TreeViewItem> _referenceLeaves = new(StringComparer.Ordinal);
+    private readonly Dictionary<TreeViewItem, IGrouping<string, VcsReference>> _deferredReferenceGroups = new();
     private readonly Dictionary<string, Dictionary<string, bool>> _referenceExpansion = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _referenceFilterTimer = new(DispatcherPriority.Background)
     {
@@ -289,6 +290,12 @@ public partial class VcsView
         if (ReferenceList.SelectedItem is TreeViewItem current && current.Tag is VcsReference reference
             && reference.Name != name)
             current.IsSelected = false;
+        if (revealSelection && name is not null && !_referenceLeaves.ContainsKey(name))
+        {
+            var section = _deferredReferenceGroups.FirstOrDefault(pair => pair.Value.Any(item => item.Name == name)).Key;
+            if (section is not null)
+                section.IsExpanded = true;
+        }
         if (name is not null && _referenceLeaves.TryGetValue(name, out var leaf))
         {
             leaf.IsSelected = true;
@@ -307,6 +314,7 @@ public partial class VcsView
         _updating = true;
         ReferenceList.Items.Clear();
         _referenceLeaves.Clear();
+        _deferredReferenceGroups.Clear();
         if (_referenceRepository is { } repository)
         {
             var state = GetBranchHistory(repository);
@@ -317,8 +325,43 @@ public partial class VcsView
                 .OrderBy(group => group.Key switch { "已固定分支" => 0, "本地分支" => 1, "远端分支" => 2, "标签" => 3, _ => 4 });
             foreach (var group in groups)
             {
-                var items = group.Key.Length == 0 ? ReferenceList.Items
-                    : AddFolder(ReferenceList.Items, repository, group.Key, "", UiText.Get(group.Key), filter.Length > 0).Items;
+                var section = group.Key.Length == 0 ? null
+                    : AddFolder(ReferenceList.Items, repository, group.Key, "", UiText.Get(group.Key), filter.Length > 0);
+                if (section is { IsExpanded: false })
+                {
+                    // Keep the expander visible without creating hidden rows and their context menus.
+                    section.Items.Add(new TreeViewItem());
+                    _deferredReferenceGroups.Add(section, group);
+                    section.Expanded += PopulateOnExpansion;
+                }
+                else
+                    Populate(group, section?.Items ?? ReferenceList.Items);
+            }
+            AddSidebarSubmodules(repository, filter);
+            if (HistoryView.IsChecked == true && (_selectedBranchName ?? _referenceName) is { } name
+                && _referenceLeaves.TryGetValue(name, out var selected))
+                selected.IsSelected = true;
+
+            void PopulateOnExpansion(object sender, RoutedEventArgs e)
+            {
+                if (sender is not TreeViewItem section || !ReferenceEquals(section, e.OriginalSource)
+                    || !_deferredReferenceGroups.Remove(section, out var group))
+                    return;
+                section.Expanded -= PopulateOnExpansion;
+                section.Items.Clear();
+                Populate(group, section.Items);
+                if (HistoryView.IsChecked == true && (_selectedBranchName ?? _referenceName) is { } target
+                    && _referenceLeaves.TryGetValue(target, out var leaf))
+                {
+                    var wasUpdating = _updating;
+                    _updating = true;
+                    leaf.IsSelected = true;
+                    _updating = wasUpdating;
+                }
+            }
+
+            void Populate(IGrouping<string, VcsReference> group, ItemCollection items)
+            {
                 var folders = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
                 IEnumerable<VcsReference> entries = group.Key == "贮藏" ? group
                     : group.OrderBy(reference => reference.Label, StringComparer.OrdinalIgnoreCase).ThenBy(reference => reference.Label, StringComparer.Ordinal);
@@ -358,10 +401,6 @@ public partial class VcsView
                     _referenceLeaves.Add(reference.Name, leaf);
                 }
             }
-            AddSidebarSubmodules(repository, filter);
-            if (HistoryView.IsChecked == true && (_selectedBranchName ?? _referenceName) is { } name
-                && _referenceLeaves.TryGetValue(name, out var selected))
-                selected.IsSelected = true;
         }
         _updating = false;
     }
@@ -386,6 +425,7 @@ public partial class VcsView
         folder.Collapsed += SaveExpansion;
         if (path.Length == 0)
         {
+            folder.SetBinding(HeaderedItemsControl.HeaderProperty, UiText.Bind(() => UiText.Get(group)));
             items.Add(folder);
         }
         else
@@ -456,7 +496,7 @@ public partial class VcsView
         CommitInfo.Text = details.Message;
         _commitPreviewRequest = new CancellationTokenSource();
         CommitChangedFiles.ItemsSource = files.Select(file => new CommitFilePreview(repository, commit, file, parent)).ToArray();
-        ExpandCommitFiles.Content = UiText.Get("全部展开");
+        SetCommitExpansionState(false);
         ExpandCommitFiles.Visibility = files.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 }

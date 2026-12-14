@@ -1,0 +1,32 @@
+<UserControl x:Class="DevWorkbench.Desktop.CodeReportReader" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:DevWorkbench.Desktop">
+    <DockPanel Background="{DynamicResource WorkbenchEditor}">
+        <StackPanel x:Name="Pages" DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Center"
+                    Margin="0,4" Visibility="Collapsed">
+            <Button x:Name="Previous" Click="PreviousPage" Style="{StaticResource ToolbarButton}"
+                    Content="{StaticResource IconPreviousChange}" ContentTemplate="{StaticResource IconOnlyContent}"
+                    ToolTip="{local:Text '上一页'}" AutomationProperties.Name="{local:Text '上一页'}" />
+            <TextBlock x:Name="Position" VerticalAlignment="Center" Margin="10,0" Foreground="{DynamicResource WorkbenchMuted}" />
+            <Button x:Name="Next" Click="NextPage" Style="{StaticResource ToolbarButton}"
+                    Content="{StaticResource IconNextChange}" ContentTemplate="{StaticResource IconOnlyContent}"
+                    ToolTip="{local:Text '下一页'}" AutomationProperties.Name="{local:Text '下一页'}" />
+        </StackPanel>
+        <Grid>
+            <StackPanel x:Name="EmptyState" VerticalAlignment="Center" IsHitTestVisible="False">
+                <Border Style="{StaticResource EmptyIconSurface}">
+                    <local:WorkbenchIcon Data="{StaticResource IconChanges}" Width="25" Height="25" />
+                </Border>
+                <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                           HorizontalAlignment="Center" FontSize="14" FontWeight="SemiBold"
+                           Foreground="{DynamicResource WorkbenchMuted}" />
+            </StackPanel>
+            <TextBox x:Name="Raw" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas"
+                     Padding="12" VerticalScrollBarVisibility="Auto" BorderThickness="0" />
+            <RichTextBox x:Name="Formatted" Visibility="Collapsed" IsReadOnly="True" IsDocumentEnabled="False"
+                         Background="Transparent" Foreground="{DynamicResource WorkbenchText}" BorderThickness="0"
+                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" />
+        </Grid>
+    </DockPanel>
+</UserControl>

@@ -1,22 +1,10 @@
 # 工作区和任务宿主接入
 
-## 构建与验证
+[返回首页](../README.md) · [构建与验收](build-and-release.md) · [客户端实现](../src/DevWorkbench.Client/TaskHostClient.cs)
 
-在 Windows 使用 x64 .NET 10 SDK，在仓库根目录运行以下 PowerShell 命令。
+桌面通过本机命名管道连接任务宿主，使用它登记工作区、恢复最近记录和检查连接。生产宿主当前返回空的 `TaskKinds`。下文的任务、证据和快照 API 供开发者接入处理器时使用。桌面代码报告的实际保存位置见[桌面使用指南](desktop.md)。
 
-```powershell
-dotnet restore DevWorkbench.slnx
-dotnet build DevWorkbench.slnx -c Release --no-restore
-./scripts/Publish-Windows.ps1 -OutputDirectory artifacts/publish/win-x64
-dotnet run --project tests/DevWorkbench.Acceptance -c Release --no-build -- `
-  artifacts/publish/win-x64/host/DevWorkbench.TaskHost.exe `
-  tests/DevWorkbench.TestHost/bin/Release/net10.0-windows/DevWorkbench.TestHost.exe `
-  artifacts/acceptance
-```
-
-验收程序返回退出码 0 表示通过，并将每轮独立的 SQLite、正文和证据留在输出目录供复核。测试启动两个实际可执行程序并经 Windows 命名管道访问数据。生产宿主当前公布空的 `TaskKinds`。只有独立的 `DevWorkbench.TestHost.exe` 在传入显式 `--data-root` 时注册 `test.controlled`，测试工程的发布已禁用。
-
-核心验收共有 8 组，覆盖通过客户端启动和关闭发布版宿主、并发启动和单实例、真实目录身份、任务和证据、正常及强制重启、共享快照和完整性检查。阶段二的环境、桌面冒烟和验收范围见[桌面交付文档](desktop.md)。
+验收使用独立的 `DevWorkbench.TestHost.exe`。它在显式传入 `--data-root` 时注册 `test.controlled`，不会随桌面发行。验收目录保留每轮独立的 SQLite、正文和证据。
 
 ## WPF 消费方式
 
@@ -35,15 +23,19 @@ WorkspaceRecord[] recent = await client.ListRecentWorkspacesAsync(token);
 
 | 交互 | 客户端 API |
 | --- | --- |
-| 选目录及切换 | `OpenWorkspaceAsync(path)` 返回工作区 ID 和路径。WPF 切换当前视图并以该 ID 查询任务。 |
+| 选目录及切换 | `OpenWorkspaceAsync(path)` 返回工作区 ID 和路径，桌面按 ID 恢复该工作区的选择。 |
 | 重开 | 保存当前 `WorkspaceRecord.Id`，启动时调用 `ReopenWorkspaceAsync(id)`，或列出 `ListRecentWorkspacesAsync()` 的最近 20 项。显示 `Available`、`Missing`、`Replaced` 或 `Inaccessible`，从已保存 ID 读取历史任务。 |
 | 新任务 | 先在客户端生成 GUID 并暂存 `SubmitTaskRequest`，调用 `SubmitTaskAsync(request)`。使用 `HostInfo.TaskKinds` 判断宿主已注册的任务类型。 |
-| 刷新状态 | `GetTaskAsync(id)` 查原任务。审核分组依据 `WorkspaceId`。调用方可用 `ListTasksAsync(workspaceId, beforeSequence, limit)` 倒序取任务，下一页传上一页末条 `Sequence`。按窗口可见性轮询，终态停止对单项的轮询。 |
+| 刷新状态 | `GetTaskAsync(id)` 查询任务。用 `ListTasksAsync(workspaceId, beforeSequence, limit)` 按工作区倒序取任务，下一页传上一页末条 `Sequence`。任务进入终态后停止轮询。 |
 | 取消及证据 | `CancelTaskAsync(id)` 返回当前记录。使用 `ListEvidenceAsync(taskId, afterId, limit)` 找证据，下一页传末条证据 ID。使用 `ReadEvidenceAsync(id, stream)` 校验并写入目标流。 |
 
-按 ID 查询不存在的记录时返回 `null`。工作区身份基于 Windows 文件系统的卷、目录文件 ID 和创建时间，支持目录 junction 等路径别名。将已登记目录移动后，显式打开新路径会沿用其 ID。原路径出现另一真实目录时，旧 ID 会显示 `Replaced`。检查工作区可用性时需能列举目录。Windows 有时允许通过父目录读取文件属性，即使目标目录拒绝列举。此时既有工作区返回 `Inaccessible` 并保留其 ID。
+## 工作区身份和存储
+
+工作区身份基于 Windows 文件系统的卷、目录文件 ID 和创建时间，支持目录 junction 等路径别名。移动目录后，若这些标识保持不变，显式打开新路径会沿用原 ID。原路径出现另一真实目录时，旧 ID 会显示 `Replaced`。如果只能读取目录属性，无法列举其中的内容，既有工作区返回 `Inaccessible` 并保留 ID。
 
 宿主默认写入当前用户的 `%LOCALAPPDATA%\DevWorkbench`，也可通过 `HostProfile(dataRoot)` 或宿主 `--data-root` 指向同用户专用的稳定本地目录。存储目录包含 `workbench.sqlite3`、SQLite WAL 相关文件、进程独占的 `.host.lock` 及 `files`。文件名是内部 ID。客户端按快照或证据 ID 读取，任务和工作区通过客户端修改。命名管道拒绝远程连接，ACL 授权当前 Windows 用户 SID，客户端发送请求前检查管道所有者。重复启动同一目录的宿主会退出并返回码 2。
+
+## 连接、重试和恢复
 
 - **启动和重连**。首次连接调用 `ConnectOrStartAsync`。宿主获取目录锁、初始化 SQLite 并恢复记录后开始应答 `PingAsync`。每项请求单独建立管道，连接可在多线程并发使用。界面在 I/O 异常或超时后可用同一客户端实例再次调用 `ConnectOrStartAsync`，再根据原 ID 刷新。新的 `InstanceId` 表示宿主已更换。
 - **任务请求丢失响应**。按原 GUID 查询。若需重新提交同一请求，沿用原 GUID、工作区、类型、快照 ID 和完全相同的 `InputJson`。原请求已提交时返回其现存记录，参数变动返回 `task_conflict`。新 GUID 表示全新任务。页面的取消令牌只取消 IPC 等待，任务取消走 `CancelTaskAsync`。

@@ -37,7 +37,7 @@ internal sealed class ImageComparisonView : Grid
         _tools.Children.Add(CreateButton("−", "缩小图片", () => ChangeZoom(.8)));
         _tools.Children.Add(CreateButton("+", "放大图片", () => ChangeZoom(1.25)));
         _tools.Children.Add(CreateButton("1:1", "按预览像素查看", ActualSize));
-        _tools.Children.Add(CreateButton(UiText.Get("适应窗口"), "适应窗口", Fit));
+        _tools.Children.Add(CreateButton("适应窗口", "适应窗口", Fit));
         _tools.Children.Add(_zoomLabel);
         var layout = new DockPanel();
         DockPanel.SetDock(_tools, Dock.Top);
@@ -152,7 +152,7 @@ internal sealed class ImageComparisonView : Grid
     {
         var panel = new DockPanel();
         var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-        _locateButton = CreateButton(UiText.Get("定位差异"), "定位差异", LocateDifference);
+        _locateButton = CreateButton("定位差异", "定位差异", LocateDifference);
         _differenceLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
         _differenceLabel.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
         bar.Children.Add(_locateButton);
@@ -186,7 +186,7 @@ internal sealed class ImageComparisonView : Grid
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or NotSupportedException)
         {
             if (!request.IsCancellationRequested && _differenceLabel is not null)
-                _differenceLabel.Text = UiText.Get("无法计算图片差异。");
+                _differenceLabel.SetText(() => UiText.Get("无法计算图片差异。"));
         }
         finally
         {
@@ -200,24 +200,24 @@ internal sealed class ImageComparisonView : Grid
         if (_differenceLabel is null || _locateButton is null)
             return;
         _locateButton.IsEnabled = _difference is { Changed: > 0 };
-        _differenceLabel.Text = _difference switch
+        _differenceLabel.SetText(() => _difference switch
         {
             null => UiText.Get("正在比较像素…"),
             { Changed: 0, Sampled: true } => UiText.Get("预览像素相同"),
             { Changed: 0 } => UiText.Get("像素相同"),
             { Sampled: true } diff => UiText.Format("{0:N0} 个预览像素变化", diff.Changed),
             { } diff => UiText.Format("{0:N0} 个像素变化", diff.Changed)
-        };
+        });
     }
 
     private Viewport CreateViewport(ImagePreviewSide? side = null)
     {
         var viewport = new Viewport(this, side)
         {
-            ClipToBounds = true, Cursor = Cursors.Hand, Focusable = true,
-            ToolTip = UiText.Get("滚轮缩放，按住左键拖动")
+            ClipToBounds = true, Cursor = Cursors.Hand, Focusable = true
         };
-        AutomationProperties.SetName(viewport, UiText.Get("图片对比"));
+        viewport.SetBinding(ToolTipProperty, UiText.Bind(() => UiText.Get("滚轮缩放，按住左键拖动")));
+        viewport.SetBinding(AutomationProperties.NameProperty, UiText.Bind(() => UiText.Get("图片对比")));
         _viewports.Add(viewport);
         viewport.SizeChanged += (_, _) => RefreshViewports();
         viewport.MouseWheel += (_, args) =>
@@ -347,9 +347,10 @@ internal sealed class ImageComparisonView : Grid
 
     private static Button CreateButton(string caption, string description, Action clicked)
     {
-        var button = new Button { Content = caption, MinWidth = 27, Padding = new Thickness(7, 1, 7, 1),
-            Margin = new Thickness(0, 0, 4, 0), ToolTip = UiText.Get(description) };
-        AutomationProperties.SetName(button, UiText.Get(description));
+        var button = new Button { MinWidth = 27, Padding = new Thickness(7, 1, 7, 1), Margin = new Thickness(0, 0, 4, 0) };
+        button.SetBinding(ContentControl.ContentProperty, UiText.Bind(() => UiText.Get(caption)));
+        button.SetBinding(ToolTipProperty, UiText.Bind(() => UiText.Get(description)));
+        button.SetBinding(AutomationProperties.NameProperty, UiText.Bind(() => UiText.Get(description)));
         button.Click += (_, _) => clicked();
         return button;
     }
@@ -358,9 +359,10 @@ internal sealed class ImageComparisonView : Grid
     {
         var message = new TextBlock
         {
-            Text = side.Error ?? UiText.Get("此侧没有文件"), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10)
         };
+        message.SetText(() => side.Error ?? UiText.Get("此侧没有文件"));
         message.SetResourceReference(TextBlock.ForegroundProperty, side.Error is null ? "WorkbenchMuted" : "WorkbenchWarning");
         return new ScrollViewer { Content = message, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
@@ -368,9 +370,9 @@ internal sealed class ImageComparisonView : Grid
     private static TextBlock Header(string label, ImagePreviewSide side)
     {
         var header = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
-        header.Text = side.Bitmap is null ? UiText.Get(label) : $"{UiText.Get(label)}  {side.Width} × {side.Height}";
+        header.SetText(() => side.Bitmap is null ? UiText.Get(label) : $"{UiText.Get(label)}  {side.Width} × {side.Height}");
         if (side.Reduced)
-            header.ToolTip = UiText.Get("大图已缩小预览。");
+            header.SetBinding(ToolTipProperty, UiText.Bind(() => UiText.Get("大图已缩小预览。")));
         header.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
         DockPanel.SetDock(header, Dock.Top);
         return header;

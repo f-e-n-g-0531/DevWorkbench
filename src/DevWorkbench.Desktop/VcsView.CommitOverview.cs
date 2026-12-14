@@ -119,14 +119,22 @@ public partial class VcsView
         }
     }
 
+    private bool _commitFilesExpanded;
+
+    private void SetCommitExpansionState(bool expanded)
+    {
+        _commitFilesExpanded = expanded;
+        ExpandCommitFiles.SetBinding(ContentControl.ContentProperty, UiText.Bind(() => UiText.Get(expanded ? "全部折叠" : "全部展开")));
+    }
+
     private void SetCommitFilesExpanded(object sender, RoutedEventArgs e)
     {
         if (CommitChangedFiles.ItemsSource is not CommitFilePreview[] files)
             return;
-        var expand = Equals(ExpandCommitFiles.Content, UiText.Get("全部展开"));
+        var expand = !_commitFilesExpanded;
         foreach (var file in files)
             file.IsExpanded = expand;
-        ExpandCommitFiles.Content = UiText.Get(expand ? "全部折叠" : "全部展开");
+        SetCommitExpansionState(expand);
     }
 
     private void OpenCommitFile(object sender, RoutedEventArgs e)

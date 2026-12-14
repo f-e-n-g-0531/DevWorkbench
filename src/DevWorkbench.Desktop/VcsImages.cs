@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Media.Imaging;
 using DevWorkbench.Core;
@@ -29,6 +31,7 @@ internal static partial class VcsReader
         ImagePreviewPair? previous, CancellationToken token)
     {
         var (before, after, readWorkingFile) = ComparisonSources(repository, file, history, toWorkingTree);
+        string? lfsObjects = null;
         var left = await ReadSideAsync(before, false, previous?.Before);
         var right = await ReadSideAsync(after, readWorkingFile, previous?.After);
         return previous is not null && left == previous.Before && right == previous.After ? previous : new(left, right);
@@ -50,8 +53,33 @@ internal static partial class VcsReader
                     await ExportHistoryFileAsync(repository, version!, bytes, token, previewLimit: limit);
 
                 token.ThrowIfCancellationRequested();
+                var lfs = repository.Kind == RepositoryKind.Git ? ParseImagePointer(bytes) : null;
+                if (lfs is { } pointer)
+                {
+                    if (pointer.Size > limit)
+                        throw new InvalidDataException(UiText.Format("图片超过 {0} MiB 预览上限。", limit / (1024 * 1024)));
+                    if (cached?.Bitmap is not null && pointer.Oid.Equals(cached.Digest, StringComparison.OrdinalIgnoreCase))
+                        return cached;
+                    lfsObjects ??= await LfsObjectsDirectoryAsync(repository, token);
+                    var oid = pointer.Oid;
+                    var objectPath = Path.Combine(oid[..2], oid[2..4], oid);
+                    bytes.SetLength(0);
+                    try
+                    {
+                        await using var input = OpenPreviewFile(lfsObjects, objectPath);
+                        if (input.Length != pointer.Size)
+                            throw new InvalidDataException(UiText.Get("本地 Git LFS 图片大小与指针不符。"));
+                        await CopyImageAsync(input, bytes, limit, token);
+                    }
+                    catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        throw new InvalidDataException(UiText.Format("本地缺少 Git LFS 图片对象 {0}。", oid[..12]), error);
+                    }
+                }
                 var content = bytes.GetBuffer().AsMemory(0, (int)bytes.Length);
                 var digest = Convert.ToHexString(SHA256.HashData(content.Span));
+                if (lfs is { } expected && !expected.Oid.Equals(digest, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException(UiText.Get("本地 Git LFS 图片校验失败。"));
                 if (cached?.Digest == digest)
                     return cached;
                 if (dds || content.Span.StartsWith("DDS "u8))
@@ -66,9 +94,37 @@ internal static partial class VcsReader
         }
     }
 
+    private static (string Oid, long Size)? ParseImagePointer(MemoryStream bytes)
+    {
+        if (bytes.Length > 1024) return null;
+        var data = bytes.GetBuffer().AsSpan(0, (int)bytes.Length);
+        if (!data.StartsWith("version https://git-lfs.github.com/spec/v1"u8)) return null;
+        var lines = Encoding.ASCII.GetString(data).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        const string prefix = "oid sha256:";
+        if (lines.Length != 3 || lines[0] != "version https://git-lfs.github.com/spec/v1"
+            || !lines[1].StartsWith(prefix, StringComparison.Ordinal)
+            || lines[1][prefix.Length..] is not { Length: 64 } oid || !oid.All(char.IsAsciiHexDigit)
+            || !lines[2].StartsWith("size ", StringComparison.Ordinal)
+            || !long.TryParse(lines[2].AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out var size))
+            throw new InvalidDataException(UiText.Get("Git LFS 图片指针无效。"));
+        return (oid.ToLowerInvariant(), size);
+    }
+
+    private static async Task<string> LfsObjectsDirectoryAsync(VcsRepository repository, CancellationToken token)
+    {
+        var common = (await CheckedAsync(repository, token, "rev-parse", "--path-format=absolute", "--git-common-dir")).TrimEnd('\r', '\n');
+        var storage = (await CheckedAsync(repository, token, "config", "--path", "--default", "lfs", "--get", "lfs.storage")).TrimEnd('\r', '\n');
+        return Path.Combine(Path.GetFullPath(storage, common), "objects");
+    }
+
     private static async Task ReadWorkingImageAsync(VcsRepository repository, string name, Stream output, int limit, CancellationToken token)
     {
         await using var input = OpenWorkingPreview(repository, name);
+        await CopyImageAsync(input, output, limit, token);
+    }
+
+    private static async Task CopyImageAsync(FileStream input, Stream output, int limit, CancellationToken token)
+    {
         if (input.Length > limit)
             throw new InvalidDataException(UiText.Format("图片超过 {0} MiB 预览上限。", limit / (1024 * 1024)));
         var buffer = new byte[32 * 1024];
@@ -80,9 +136,12 @@ internal static partial class VcsReader
         }
     }
 
-    private static FileStream OpenWorkingPreview(VcsRepository repository, string name)
+    private static FileStream OpenWorkingPreview(VcsRepository repository, string name) =>
+        OpenPreviewFile(repository.Path, name);
+
+    private static FileStream OpenPreviewFile(string directory, string name)
     {
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repository.Path));
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         var path = Path.GetFullPath(name, root);
         var relative = Path.GetRelativePath(root, path);
         if (Path.IsPathRooted(relative) || relative is "." or ".."
@@ -159,7 +218,7 @@ public partial class VcsView
                 DiffStatus.ToolTip = message;
             else
                 DiffStatus.Text = message;
-        });
+        }, defer: !keepPreview && IsRapidSelection(ref _lastFileRead));
     }
 
     private void SelectImageSurface(bool visible)

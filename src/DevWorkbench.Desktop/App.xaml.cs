@@ -27,14 +27,6 @@ public partial class App : Application
             Resources.MergedDictionaries.Remove(_lightPalette);
     }
 
-    internal void OpenMainWindow(DesktopSession session, string language, int selectedModule = 0)
-    {
-        UiText.SetLanguage(language);
-        MainWindow = new MainWindow(session, selectedModule);
-        MainWindow.Show();
-        ShutdownMode = ShutdownMode.OnMainWindowClose;
-    }
-
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -56,7 +48,10 @@ public partial class App : Application
             };
             var session = new DesktopSession(new HostProfile(dataRoot));
             SetTheme(session.ReadTheme());
-            OpenMainWindow(session, session.ReadLanguage());
+            UiText.SetLanguage(session.ReadLanguage());
+            MainWindow = new MainWindow(session);
+            MainWindow.Show();
+            ShutdownMode = ShutdownMode.OnMainWindowClose;
             DesktopUpdateInstaller.CleanWorkerAfterRestart();
         }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException)

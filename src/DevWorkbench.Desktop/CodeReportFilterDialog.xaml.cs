@@ -6,16 +6,20 @@ namespace DevWorkbench.Desktop;
 internal sealed partial class CodeReportFilterDialog : WorkbenchDialog
 {
     private readonly string _root;
+    private readonly string _location;
     internal CodeReportFilters Filters { get; private set; }
 
-    internal CodeReportFilterDialog(string root, CodeReportFilters filters)
+    internal CodeReportFilterDialog(string root, CodeReportFilters filters, bool review = false)
     {
         InitializeComponent();
         _root = root;
         Filters = filters;
         Extensions.Text = string.Join(", ", filters.Extensions);
         Directories.Text = string.Join(Environment.NewLine, filters.Directories);
-        Location.Text = CodeReportFilters.Location(root);
+        _location = review ? CodeReportFilters.ReviewLocation(root) : CodeReportFilters.Location(root);
+        Location.Text = _location;
+        if (review)
+            Title = UiText.Get("AI 代码审查排除规则");
     }
 
     private void ResetExtensions(object sender, RoutedEventArgs e) =>
@@ -29,7 +33,7 @@ internal sealed partial class CodeReportFilterDialog : WorkbenchDialog
         try
         {
             var next = CodeReportFilters.Parse(Filters.Enabled, Extensions.Text, Directories.Text);
-            next.Save(_root);
+            CodeReportConfig.Write(_root, _location, next);
             Filters = next;
             DialogResult = true;
         }

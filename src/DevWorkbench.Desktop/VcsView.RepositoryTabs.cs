@@ -10,7 +10,7 @@ namespace DevWorkbench.Desktop;
 
 public partial class VcsView
 {
-    private static readonly TimeSpan RepositoryTabRefreshInterval = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan RepositoryTabRefreshInterval = TimeSpan.FromMinutes(1);
     private readonly HashSet<VcsRepository> _repositoriesWithChanges = [];
     private CancellationTokenSource? _repositoryTabStatusRequest;
     private long? _lastRepositoryTabRefresh;

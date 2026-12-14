@@ -45,12 +45,15 @@ internal sealed record CodeReportFilters
     }
 
     internal static string Location(string root) => Path.Combine(root, ".devworkbench", "code-report-filters.json");
+    internal static string ReviewLocation(string root) => Path.Combine(root, ".devworkbench", "ai-review-filters.json");
 
-    internal static CodeReportFilters Load(string root)
+    internal static CodeReportFilters Load(string root) => Read(Location(root));
+
+    internal static CodeReportFilters Read(string file)
     {
         try
         {
-            var settings = JsonSerializer.Deserialize<CodeReportFilters>(File.ReadAllText(Location(root)));
+            var settings = JsonSerializer.Deserialize<CodeReportFilters>(File.ReadAllText(file));
             if (settings is not { Extensions: not null, Directories: not null })
                 throw new InvalidDataException(UiText.Get("过滤配置无效。"));
             return Parse(settings.Enabled, string.Join(',', settings.Extensions), string.Join('\n', settings.Directories));

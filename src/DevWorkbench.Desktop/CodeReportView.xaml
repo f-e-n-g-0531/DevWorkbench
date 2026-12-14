@@ -22,35 +22,6 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="ReportPreview" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
-            <Setter Property="IsReadOnly" Value="True" />
-            <Setter Property="IsReadOnlyCaretVisible" Value="True" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
-            <Setter Property="Padding" Value="12" />
-            <Setter Property="FontFamily" Value="Consolas" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="TextBox">
-                        <Grid Background="{TemplateBinding Background}">
-                            <ScrollViewer x:Name="PART_ContentHost" />
-                            <StackPanel x:Name="EmptyState" Visibility="Collapsed" VerticalAlignment="Center" IsHitTestVisible="False">
-                                <Border Style="{StaticResource EmptyIconSurface}">
-                                    <local:WorkbenchIcon Data="{StaticResource IconChanges}" Width="25" Height="25" />
-                                </Border>
-                                <TextBlock Text="{TemplateBinding Tag}" HorizontalAlignment="Center" FontFamily="Segoe UI"
-                                           FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WorkbenchMuted}" />
-                            </StackPanel>
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="Text" Value="">
-                                <Setter TargetName="EmptyState" Property="Visibility" Value="Visible" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
     </UserControl.Resources>
     <Grid Background="{DynamicResource WorkbenchChrome}">
         <Grid.RowDefinitions>
@@ -81,9 +52,9 @@
         <Border Grid.Row="2" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,1,0,0">
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="6*" MinWidth="438" />
+                <ColumnDefinition Width="5*" MinWidth="438" />
                 <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="5*" MinWidth="270" />
+                <ColumnDefinition Width="7*" MinWidth="270" />
             </Grid.ColumnDefinitions>
             <DockPanel Background="{DynamicResource WorkbenchEditor}">
                 <DockPanel DockPanel.Dock="Top" Margin="12,0,8,0" Height="37">
@@ -104,15 +75,15 @@
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <CheckBox IsChecked="{Binding Included, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                              AutomationProperties.Name="{Binding Path}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                              AutomationProperties.Name="{Binding DisplayName}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
                         <DataGridTemplateColumn Header="{local:Text '项目'}" Width="*" MinWidth="92">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <StackPanel Margin="6,3" VerticalAlignment="Center" ToolTip="{Binding Path}">
-                                        <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                                    <StackPanel Margin="6,3" VerticalAlignment="Center" ToolTip="{Binding DisplayName}">
+                                        <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
                                         <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                                             <local:WorkbenchIcon Data="{StaticResource IconRepository}" Width="12" Height="12" Margin="0,0,4,0"
                                                                  Foreground="{DynamicResource WorkbenchMuted}" />
@@ -147,11 +118,11 @@
                           ResizeBehavior="PreviousAndNext" Style="{StaticResource PaneSplitter}" />
             <TabControl x:Name="Results" Style="{StaticResource WorkbenchTabs}" Grid.Column="2" SelectionChanged="ChangeResultTab">
                 <TabItem Header="{local:Text '差异证据'}" Tag="{StaticResource IconCompare}">
-                    <TextBox x:Name="Preview" Style="{StaticResource ReportPreview}" Tag="{local:Text '暂无差异证据'}"
+                    <local:CodeReportReader x:Name="Preview" Tag="{local:Text '暂无差异证据'}"
                              AutomationProperties.Name="{local:Text 'Markdown 预览'}" />
                 </TabItem>
                 <TabItem x:Name="ReleaseReportTab" Header="{local:Text '发布报告'}" Tag="{StaticResource IconChanges}">
-                    <TextBox x:Name="ReleasePreview" Style="{StaticResource ReportPreview}" Tag="{local:Text '暂无发布报告'}"
+                    <local:CodeReportReader x:Name="ReleasePreview" Tag="{local:Text '暂无发布报告'}"
                              AutomationProperties.Name="{local:Text '发布报告'}" />
                 </TabItem>
             </TabControl>

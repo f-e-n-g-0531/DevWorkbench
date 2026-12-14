@@ -249,7 +249,7 @@ public partial class VcsView
                     changes.AddRange(files.Select(file => file with { SourceCommit = row.Commit }));
                 }
                 return changes.ToArray();
-            }, files => ShowFiles(files), ResetDiff);
+            }, files => ShowFiles(files), ResetDiff, defer: IsRapidSelection(ref _lastCommitRead));
             return;
         }
         await RunAsync(async token =>
@@ -262,7 +262,7 @@ public partial class VcsView
             _historySelectionPair = result.Pair;
             UpdateComparisonLayout();
             ShowFiles(result.Files);
-        }, ResetDiff);
+        }, ResetDiff, defer: IsRapidSelection(ref _lastCommitRead));
     }
 
     internal async void CompareHistory(object sender, RoutedEventArgs e)

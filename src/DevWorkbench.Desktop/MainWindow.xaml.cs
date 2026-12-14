@@ -13,15 +13,16 @@ namespace DevWorkbench.Desktop;
 
 public partial class MainWindow : Window
 {
-    private static readonly TimeSpan ActivationRefreshDelay = TimeSpan.FromMilliseconds(750);
-    private static readonly TimeSpan MinimumActivationRefreshInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MinimumTimeAway = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan ActivationRefreshDelay = TimeSpan.FromSeconds(1.5);
     private VcsOperationLogWindow? _vcsOperationLog;
     private readonly DesktopSession _session;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _operations = new(1);
     private readonly DispatcherTimer _poll = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
-    private readonly DispatcherTimer _activationRefresh = new(DispatcherPriority.Background);
-    private long? _lastRepositoryRefresh;
+    private readonly DispatcherTimer _activationRefresh = new(DispatcherPriority.Background) { Interval = ActivationRefreshDelay };
+    private long? _applicationDeactivatedAt;
+    private bool _refreshingWorkspace;
     private HostInfo? _host;
     private WorkspaceRecord? _workspace;
     private long _workspaceVersion;
@@ -29,12 +30,11 @@ public partial class MainWindow : Window
     private bool _connecting;
     private bool _closing;
     private bool _allowClose;
-    private string? _nextLanguage;
     private bool _closed;
     private bool _creatingRepository;
     private bool _restoreMaximized;
 
-    internal MainWindow(DesktopSession session, int selectedModule = 0)
+    internal MainWindow(DesktopSession session)
     {
         _session = session;
         Language = System.Windows.Markup.XmlLanguage.GetLanguage(UiText.Language);
@@ -50,13 +50,14 @@ public partial class MainWindow : Window
         if (layout is { IsValid: true, Maximized: true })
             WindowState = WindowState.Maximized;
         Vcs.Attach(session);
-        Navigation.SelectedIndex = selectedModule;
+        Navigation.SelectedIndex = 0;
         SyncSettings();
         Vcs.RepositoryMenuChanged += UpdateRepositoryMenus;
         UpdateRepositoryMenus();
         UpdateControls();
         _poll.Tick += Poll;
         _activationRefresh.Tick += RefreshWhenActive;
+        Application.Current.Deactivated += ApplicationDeactivated;
     }
 
     private TaskHostClient Client => _session.Client;
@@ -105,7 +106,6 @@ public partial class MainWindow : Window
             catch (Exception error) when (error is IOException or TimeoutException or Win32Exception
                 or TaskHostException or OperationCanceledException or UnauthorizedAccessException or InvalidOperationException)
             {
-                _nextLanguage = null;
                 _closing = false;
                 IsEnabled = true;
                 UpdateControls();
@@ -118,34 +118,8 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (_nextLanguage is { } language)
-            {
-                try
-                {
-                    _session.RememberLanguage(language);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    _nextLanguage = null;
-                    _closing = false;
-                    IsEnabled = true;
-                    await ConnectAsync();
-                    ShowNotice(UiText.Format("无法保存语言设置。{0}", error.Message));
-                    return;
-                }
-
-                var app = (App)Application.Current;
-                var selectedModule = Navigation.SelectedIndex;
-                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                _allowClose = true;
-                Close();
-                app.OpenMainWindow(_session, language, selectedModule);
-            }
-            else
-            {
-                _allowClose = true;
-                Close();
-            }
+            _allowClose = true;
+            Close();
             return;
         }
 
@@ -183,6 +157,7 @@ public partial class MainWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closed = true;
+        Application.Current.Deactivated -= ApplicationDeactivated;
         _poll.Stop();
         _activationRefresh.Stop();
         Vcs.Close();
@@ -277,20 +252,24 @@ public partial class MainWindow : Window
 
     private void ChangeLanguage(object sender, RoutedEventArgs e)
     {
-        SyncSettings();
         if (sender is not MenuItem { Tag: string language } || language == UiText.Language)
-            return;
-        if (!CanRestartForUpdate)
         {
-            ShowNotice(UiText.Get("版本控制操作仍在进行。"));
+            SyncSettings();
             return;
         }
-        if (WorkbenchMessage.Show(this, UiText.Get("切换语言会重新打开主窗口。是否继续？"), UiText.Get("语言"),
-                MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
-            return;
 
-        _nextLanguage = language;
-        Close();
+        SaveSetting(() =>
+        {
+            _session.RememberLanguage(language);
+            UiText.SetLanguage(language);
+            Language = System.Windows.Markup.XmlLanguage.GetLanguage(language);
+            if (_vcsOperationLog is not null)
+                _vcsOperationLog.Language = Language;
+            UpdateWorkspaceLabel();
+            ShowConnectionState(_connecting ? null : _host is not null);
+            Vcs.RefreshLanguage();
+            CodeReport.RefreshLanguage();
+        });
     }
 
     private void ChangeRepositoryScanDepth(object sender, RoutedEventArgs e)
@@ -547,6 +526,7 @@ public partial class MainWindow : Window
         _switching = true;
         ShowNotice();
         Vcs.ShowWorkspace(null);
+        AiReview.ShowWorkspace(null);
         CodeReport.ShowWorkspace(null, _session);
         UpdateControls();
 
@@ -596,46 +576,54 @@ public partial class MainWindow : Window
             await RefreshWorkspaceAsync();
     }
 
+    private void ApplicationDeactivated(object? sender, EventArgs e) =>
+        _applicationDeactivatedAt = Stopwatch.GetTimestamp();
+
     private void RefreshOnActivation(object? sender, EventArgs e)
     {
         _activationRefresh.Stop();
-        if (!CanRefreshOnActivation)
+        var leftAt = _applicationDeactivatedAt;
+        _applicationDeactivatedAt = null;
+        if (leftAt is not { } start || Stopwatch.GetElapsedTime(start) < MinimumTimeAway || !CanRefreshOnActivation)
             return;
 
-        var remaining = _lastRepositoryRefresh is { } last
-            ? MinimumActivationRefreshInterval - Stopwatch.GetElapsedTime(last) : TimeSpan.Zero;
-        _activationRefresh.Interval = remaining > ActivationRefreshDelay ? remaining : ActivationRefreshDelay;
         _activationRefresh.Start();
     }
 
     private bool CanRefreshOnActivation => !_closed && !_closing && IsActive && IsVisible && WindowState != WindowState.Minimized
-        && _host is not null && !_connecting && !_switching && !_creatingRepository
+        && _host is not null && !_connecting && !_switching && !_creatingRepository && !_refreshingWorkspace
         && _workspace is { Availability: WorkspaceAvailability.Available }
         && ReferenceEquals(Navigation.SelectedItem, VcsTab);
 
     private void RefreshWhenActive(object? sender, EventArgs e)
     {
         _activationRefresh.Stop();
-        if (CanRefreshOnActivation && Vcs.TryRefreshWhenIdle())
-            _lastRepositoryRefresh = Stopwatch.GetTimestamp();
+        if (CanRefreshOnActivation)
+            Vcs.TryRefreshWhenIdle(automatic: true);
     }
 
     private async Task RefreshWorkspaceAsync()
     {
+        if (_refreshingWorkspace)
+            return;
+        _refreshingWorkspace = true;
         _activationRefresh.Stop();
         ShowNotice();
         var version = _workspaceVersion;
-        await RunAsync(async token =>
+        try
         {
-            await CheckHostAsync(version, token);
-            await LoadRecentAsync(version, token);
-            if (IsCurrent(version) && ReferenceEquals(Navigation.SelectedItem, VcsTab))
+            await RunAsync(async token =>
             {
-                _activationRefresh.Stop();
-                _lastRepositoryRefresh = Stopwatch.GetTimestamp();
-                Vcs.ShowWorkspace(_workspace, refresh: true);
-            }
-        }, version);
+                await CheckHostAsync(version, token);
+                await LoadRecentAsync(version, token);
+                if (IsCurrent(version) && ReferenceEquals(Navigation.SelectedItem, VcsTab))
+                    Vcs.ShowWorkspace(_workspace, refresh: true);
+            }, version);
+        }
+        finally
+        {
+            _refreshingWorkspace = false;
+        }
     }
 
     private async void Poll(object? sender, EventArgs e)
@@ -755,12 +743,18 @@ public partial class MainWindow : Window
         });
     }
 
-    private void ShowWorkspace()
+    private void UpdateWorkspaceLabel()
     {
         WorkspaceMenu.ToolTip = _workspace?.Path;
         WorkspaceMenuLabel.Text = _workspace is { } workspace
             ? UiText.Format("工作区 · {0}", WorkspaceDisplayName(workspace.Path))
             : UiText.Get("工作区");
+    }
+
+    private void ShowWorkspace()
+    {
+        UpdateWorkspaceLabel();
+        AiReview.ShowWorkspace(_workspace is { Availability: WorkspaceAvailability.Available } ? _workspace.Path : null);
         if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
             Vcs.ShowWorkspace(_workspace);
         else if (ReferenceEquals(Navigation.SelectedItem, CodeReportTab))

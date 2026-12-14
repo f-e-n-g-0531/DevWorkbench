@@ -141,20 +141,10 @@ internal static partial class VcsReader
         report.AppendLine(UiText.Format("{0} 条变更路径", files.Length)).AppendLine();
         report.Append("| ").Append(UiText.Get("状态")).Append(" | ").Append(UiText.Get("路径")).AppendLine(" |")
             .AppendLine("| --- | --- |");
-        foreach (var file in files.OrderBy(change => change.Path, StringComparer.OrdinalIgnoreCase).ThenBy(change => change.Path, StringComparer.Ordinal))
+        foreach (var file in files)
         {
             token.ThrowIfCancellationRequested();
-            var status = file.Status switch
-            {
-                "A" => UiText.Get("新增"),
-                "D" => UiText.Get("删除"),
-                "R" when file.OldPath is not null => UiText.Get("重命名"),
-                "R" => UiText.Get("替换"),
-                "C" => UiText.Get("复制"),
-                "M" => UiText.Get("修改"),
-                _ => file.Status
-            };
-            report.Append("| ").Append(MarkdownText(status)).Append(" | ").Append(MarkdownText(file.Label)).AppendLine(" |");
+            report.Append("| ").Append(MarkdownText(ReportChangeName(file))).Append(" | ").Append(MarkdownText(file.Label)).AppendLine(" |");
         }
         report.AppendLine();
 
@@ -172,6 +162,17 @@ internal static partial class VcsReader
             }
         }
     }
+
+    internal static string ReportChangeName(VcsChange file) => file.Status switch
+    {
+        "A" => UiText.Get("新增"),
+        "D" => UiText.Get("删除"),
+        "R" when file.OldPath is not null => UiText.Get("重命名"),
+        "R" => UiText.Get("替换"),
+        "C" => UiText.Get("复制"),
+        "M" => UiText.Get("修改"),
+        _ => file.Status
+    };
 
     internal static string MarkdownText(string value)
     {

@@ -6,32 +6,30 @@
              Foreground="{DynamicResource WorkbenchText}" FontSize="12.5" UseLayoutRounding="True" SnapsToDevicePixels="True">
     <UserControl.Resources>
         <ResourceDictionary>
-        <SolidColorBrush x:Key="FileChangedFill" Color="#FFCC26" />
-        <SolidColorBrush x:Key="FileChangedText" Color="#332700" />
         <DataTemplate x:Key="FileChangeBadge">
-            <Border x:Name="Badge" Width="15" Height="15" CornerRadius="3" VerticalAlignment="Center"
+            <Border x:Name="Badge" Width="17" Height="17" CornerRadius="4" VerticalAlignment="Center"
                     Background="{DynamicResource WorkbenchPanel}">
                 <TextBlock x:Name="Glyph" Text="{Binding Status}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                           FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" />
+                           FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" />
             </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Status}" Value="A">
-                    <Setter TargetName="Badge" Property="Background" Value="#36C658" />
-                    <Setter TargetName="Glyph" Property="Foreground" Value="#102B16" />
+                    <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WorkbenchDiffAdded}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource WorkbenchSuccess}" />
                     <Setter TargetName="Glyph" Property="Text" Value="+" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Status}" Value="M">
-                    <Setter TargetName="Badge" Property="Background" Value="{StaticResource FileChangedFill}" />
-                    <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource FileChangedText}" />
+                    <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WorkbenchDiffModified}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource WorkbenchDiffModifiedText}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Status}" Value="D">
-                    <Setter TargetName="Badge" Property="Background" Value="#F5545F" />
-                    <Setter TargetName="Glyph" Property="Foreground" Value="#31070D" />
+                    <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WorkbenchDiffRemoved}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource WorkbenchDanger}" />
                     <Setter TargetName="Glyph" Property="Text" Value="−" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Status}" Value="R">
-                    <Setter TargetName="Badge" Property="Background" Value="{StaticResource FileChangedFill}" />
-                    <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource FileChangedText}" />
+                    <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WorkbenchDiffModified}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource WorkbenchDiffModifiedText}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Status}" Value="U">
                     <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WorkbenchDiffConflict}" />
@@ -174,7 +172,6 @@
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="ReferenceSurface" Property="Background" Value="{DynamicResource WorkbenchReferenceSelected}" />
                                 <Setter Property="Foreground" Value="{DynamicResource WorkbenchReferenceSelectedText}" />
-                                <Setter TargetName="ReferenceIcon" Property="Foreground" Value="{DynamicResource WorkbenchReferenceSelectedText}" />
                             </Trigger>
                             <DataTrigger Binding="{Binding ContextMenu.IsOpen, RelativeSource={RelativeSource Self}}" Value="True">
                                 <Setter TargetName="ReferenceSurface" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
@@ -406,8 +403,7 @@
                                         <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchHover}" />
                                     </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchEditor}" />
-                                        <Setter TargetName="Tab" Property="BorderBrush" Value="{DynamicResource WorkbenchStrongLine}" />
+                                        <Setter TargetName="Tab" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
                                         <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
                                         <Setter Property="FontWeight" Value="SemiBold" />
                                     </Trigger>
@@ -444,8 +440,9 @@
                                 </Style>
                             </Ellipse.Style>
                         </Ellipse>
-                        <TextBlock Text="{Binding KindLabel}" FontSize="11" FontWeight="Normal" Margin="6,0,0,0"
-                                   Foreground="{DynamicResource WorkbenchMuted}" VerticalAlignment="Center" />
+                        <Border Background="{DynamicResource WorkbenchEditor}" Margin="7,0,0,0" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding KindLabel}" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource WorkbenchMuted}" />
+                        </Border>
                     </StackPanel>
                     <DataTemplate.Triggers>
                         <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
@@ -501,10 +498,10 @@
                         <RadioButton x:Name="WorkingView" Style="{StaticResource SidebarChoice}"
                                      GroupName="VcsMainView" IsChecked="True" Checked="SelectView">
                             <DockPanel>
-                                <Border x:Name="WorkingCountBadge" DockPanel.Dock="Right" Background="{DynamicResource WorkbenchDiffConflict}"
+                                <Border x:Name="WorkingCountBadge" DockPanel.Dock="Right" Background="{DynamicResource WorkbenchEditor}"
                                         CornerRadius="7" MinWidth="21" Padding="5,0" Visibility="Collapsed">
                                     <TextBlock x:Name="WorkingCount" FontSize="12" FontWeight="SemiBold" TextAlignment="Center"
-                                               Foreground="{DynamicResource WorkbenchWarning}" VerticalAlignment="Center" />
+                                               Foreground="{DynamicResource WorkbenchAccent}" VerticalAlignment="Center" />
                                 </Border>
                                 <local:WorkbenchIcon Data="{StaticResource IconChanges}" Margin="0,0,9,0" />
                                 <TextBlock Text="{local:Text '工作区变更'}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
@@ -612,7 +609,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTextColumn Header="{local:Text '作者'}" Binding="{Binding Commit.Author}" Width="108"
+                            <DataGridTextColumn Header="{local:Text '作者'}" Binding="{Binding Commit.Author}" Width="132"
                                                 ElementStyle="{StaticResource CommitMetadata}" />
                             <DataGridTextColumn Header="{local:Text '提交 / 修订'}" Binding="{Binding Commit.Abbreviation}" Width="103"
                                                 FontFamily="Consolas" ElementStyle="{StaticResource CommitMetadata}" />
@@ -759,11 +756,20 @@
                         </Grid.ColumnDefinitions>
                             <Border x:Name="ChangedFilePanel" Background="{DynamicResource WorkbenchEditor}">
                                 <Border.Resources>
+                                    <Style x:Key="ChangeListRow" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                        <Setter Property="Padding" Value="6,4,2,4" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, RelativeSource={RelativeSource AncestorType=ScrollViewer}}"
+                                                         Value="Visible">
+                                                <Setter Property="Margin" Value="0,0,13,0" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
                                     <DataTemplate DataType="{x:Type local:VcsChange}">
                                         <DockPanel ToolTip="{Binding Label}">
                                             <Border DockPanel.Dock="Left" Width="{Binding DisplayIndent}" />
                                             <ContentPresenter DockPanel.Dock="Right" Content="{Binding}"
-                                                              ContentTemplate="{StaticResource FileChangeBadge}" Margin="6,0,2,0" />
+                                                              ContentTemplate="{StaticResource FileChangeBadge}" Margin="5,0,5,0" />
                                             <TextBlock DockPanel.Dock="Right" Text="{Binding SourceCommit.Abbreviation}"
                                                        FontFamily="Consolas" FontSize="11" VerticalAlignment="Center"
                                                        Foreground="{DynamicResource WorkbenchMuted}" ToolTip="{Binding SourceCommit.Subject}" />
@@ -821,6 +827,7 @@
                                         </DockPanel>
                                         </Border>
                                         <ListBox x:Name="ChangedFiles" Background="Transparent" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
+                                                 ItemContainerStyle="{StaticResource ChangeListRow}"
                                                  VirtualizingPanel.VirtualizationMode="Recycling"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.IsVirtualizingWhenGrouping="True"
                                                  SelectionMode="Extended"
@@ -847,6 +854,7 @@
                                             </DockPanel>
                                         </Border>
                                         <ListBox x:Name="StagedFiles" Background="Transparent" BorderThickness="0" FontSize="13" HorizontalContentAlignment="Stretch"
+                                                 ItemContainerStyle="{StaticResource ChangeListRow}"
                                                  VirtualizingPanel.VirtualizationMode="Recycling"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionMode="Extended"
                                                  SelectionChanged="SelectFile"
@@ -917,12 +925,12 @@
                                             </ComboBox>
                                             <StackPanel x:Name="HunkNavigation" Orientation="Horizontal" Margin="0,2,6,2"
                                                         Visibility="Collapsed">
-                                                <Button x:Name="PreviousHunk" Content="{local:Text '上一处'}" Click="JumpDiffHunk"
-                                                        MinHeight="23" Padding="5,1" Margin="3,0" />
+                                                <Button x:Name="PreviousHunk" Content="{StaticResource IconPreviousChange}" Click="JumpDiffHunk"
+                                                        ToolTip="{local:Text '上一处'}" Style="{StaticResource DiffToolButton}" />
                                                 <TextBlock x:Name="HunkPosition" VerticalAlignment="Center" Margin="4,0"
                                                            Foreground="{DynamicResource WorkbenchMuted}" />
-                                                <Button x:Name="NextHunk" Content="{local:Text '下一处'}" Click="JumpDiffHunk"
-                                                        MinHeight="23" Padding="5,1" Margin="3,0,0,0" />
+                                                <Button x:Name="NextHunk" Content="{StaticResource IconNextChange}" Click="JumpDiffHunk"
+                                                        ToolTip="{local:Text '下一处'}" Style="{StaticResource DiffToolButton}" />
                                             </StackPanel>
                                             <ComboBox x:Name="EncodingChoice" Width="102" Margin="0,2,6,2"
                                                       SelectedIndex="0" IsEnabled="False" Style="{StaticResource CompactComboBox}"

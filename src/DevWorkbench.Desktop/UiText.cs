@@ -1,5 +1,8 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
+using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Markup;
 
 namespace DevWorkbench.Desktop;
@@ -13,9 +16,12 @@ internal static class UiText
     private static Dictionary<string, string>? _translations;
     internal static string Language { get; private set; } = Chinese;
     private static CultureInfo Culture { get; set; } = CultureInfo.GetCultureInfo(Chinese);
+    private static readonly LanguageSource Source = new();
 
     internal static void SetLanguage(string language)
     {
+        if (language == Language)
+            return;
         if (language == English && _translations is null)
         {
             using var stream = typeof(UiText).Assembly.GetManifestResourceStream("DevWorkbench.English.json")!;
@@ -23,6 +29,7 @@ internal static class UiText
         }
         Language = language;
         Culture = CultureInfo.GetCultureInfo(language);
+        Source.NotifyChanged();
     }
 
     internal static string Get(string text) =>
@@ -30,10 +37,35 @@ internal static class UiText
 
     internal static string Format(string text, params object?[] args) =>
         string.Format(Culture, Get(text), args);
+
+    internal static void SetText(this TextBlock block, Func<string> translate) =>
+        block.SetBinding(TextBlock.TextProperty, Bind(translate));
+
+    internal static Binding Bind(Func<string> translate) => new(nameof(LanguageSource.Current))
+    {
+        Source = Source,
+        Mode = BindingMode.OneWay,
+        Converter = new TranslationConverter(translate)
+    };
+
+    private sealed class LanguageSource : INotifyPropertyChanged
+    {
+        public string Current => Language;
+        public event PropertyChangedEventHandler? PropertyChanged;
+        internal void NotifyChanged() => PropertyChanged?.Invoke(this, new(nameof(Current)));
+    }
+
+    private sealed class TranslationConverter(Func<string> translate) : IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => translate();
+        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+            throw new NotSupportedException();
+    }
 }
 
 [MarkupExtensionReturnType(typeof(string))]
 public sealed class TextExtension(string source) : MarkupExtension
 {
-    public override object ProvideValue(IServiceProvider serviceProvider) => UiText.Get(source);
+    public override object ProvideValue(IServiceProvider serviceProvider) =>
+        UiText.Bind(() => UiText.Get(source)).ProvideValue(serviceProvider);
 }
