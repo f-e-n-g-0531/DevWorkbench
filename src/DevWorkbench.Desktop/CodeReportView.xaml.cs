@@ -239,12 +239,15 @@ public partial class CodeReportView : UserControl
                 throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
             var language = UiText.Language == UiText.English ? "English" : "Simplified Chinese";
             var prompt = CodeReportAi.Prompt(language);
-            var batches = CodeReportAi.Plan(snapshot, profile, model, prompt);
-            if (batches.Length == 0)
+            CodeReportBatch[] batches = [];
+            await RunAsync(token => Task.FromResult(CodeReportAi.Plan(snapshot, profile, model, prompt, token)),
+                result => batches = result, UiText.Get("正在按模型容量拆分差异…"));
+            if (batches.Length == 0 || !ReferenceEquals(_snapshot, snapshot))
                 return;
             var projects = snapshot.Projects.Select(project => project.Range.Path).ToArray();
+            var evidenceCount = batches.SelectMany(batch => batch.EvidenceIds).Distinct(StringComparer.Ordinal).Count();
             var scope = UiText.Format("发布报告 · {0} 个项目、{1} 条文本证据、{2} 次请求 · {3}",
-                projects.Length, batches.Sum(batch => batch.EvidenceIds.Length), batches.Length, string.Join("、", projects));
+                projects.Length, evidenceCount, batches.Length, string.Join("、", projects));
             var send = AiReviewConfirmation.Create(scope, settings, "") with { PayloadBytes = batches.Sum(batch => batch.RequestBytes) };
             var confirmation = new AiReviewConfirmDialog(send,
                 UiText.Get("发送并生成报告")) { Owner = Window.GetWindow(this) };
@@ -280,7 +283,7 @@ public partial class CodeReportView : UserControl
                 {
                     ReportStatus.Text = UiText.Get("报告已生成，历史保存失败。仍可导出 Markdown。");
                 }
-            }, UiText.Get("正在生成发布报告…"));
+            }, UiText.Get("正在生成发布报告…"), perRequestTimeout: true);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -288,11 +291,12 @@ public partial class CodeReportView : UserControl
         }
     }
 
-    private async Task RunAsync<T>(Func<CancellationToken, Task<T>> read, Action<T> apply, string status)
+    private async Task RunAsync<T>(Func<CancellationToken, Task<T>> read, Action<T> apply, string status,
+        bool perRequestTimeout = false)
     {
         if (_request is not null)
             return;
-        using var request = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        using var request = new CancellationTokenSource(perRequestTimeout ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(5));
         _request = request;
         ReportStatus.Text = status;
         UpdateControls();

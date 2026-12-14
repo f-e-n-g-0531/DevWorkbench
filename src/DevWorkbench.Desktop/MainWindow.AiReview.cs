@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 
 namespace DevWorkbench.Desktop;
 
@@ -93,7 +94,8 @@ public partial class MainWindow
         DockPanel.SetDock(modelActions, Dock.Right);
         modelTitle.Children.Add(modelActions);
         var addModel = new Button { Content = UiText.Get("添加模型"), MinWidth = 84, Margin = new Thickness(6, 0, 0, 0) };
-        var removeModel = new Button { Content = UiText.Get("删除模型"), MinWidth = 84, Margin = new Thickness(6, 0, 0, 0) };
+        var removeModel = new Button { Content = UiText.Get("删除模型"), IsEnabled = false, MinWidth = 114, Margin = new Thickness(6, 0, 0, 0) };
+        AutomationProperties.SetAutomationId(removeModel, "AiReviewRemoveModels");
         var pasteModels = new Button { Content = UiText.Get("批量粘贴"), MinWidth = 84, Margin = new Thickness(6, 0, 0, 0) };
         var fetchModels = new Button { Content = UiText.Get("获取模型"), MinWidth = 84, Margin = new Thickness(6, 0, 0, 0) };
         modelActions.Children.Add(addModel);
@@ -108,9 +110,10 @@ public partial class MainWindow
         {
             ItemsSource = models, AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false,
             CanUserResizeRows = false, HeadersVisibility = DataGridHeadersVisibility.Column,
-            SelectionMode = DataGridSelectionMode.Single, SelectionUnit = DataGridSelectionUnit.FullRow,
+            SelectionMode = DataGridSelectionMode.Extended, SelectionUnit = DataGridSelectionUnit.FullRow,
             MinHeight = 110, MaxHeight = 230, Margin = new Thickness(0, 8, 0, 12)
         };
+        AutomationProperties.SetAutomationId(modelGrid, "AiReviewModelList");
         AddColumn("模型 ID", "Id", new DataGridLength(2, DataGridLengthUnitType.Star));
         AddColumn("显示名称", "DisplayName", new DataGridLength(1.5, DataGridLengthUnitType.Star));
         AddColumn("上下文", "ContextTokens", 90);
@@ -200,16 +203,37 @@ public partial class MainWindow
             if (models.Count == 1)
                 defaultModel.SelectedItem = models[0];
         };
-        removeModel.Click += (_, _) =>
+        modelGrid.SelectionChanged += (_, _) =>
         {
-            if (modelGrid.SelectedItem is AiReviewModelEditor selected)
-            {
-                var wasDefault = ReferenceEquals(defaultModel.SelectedItem, selected);
-                models.Remove(selected);
-                if (wasDefault)
-                    defaultModel.SelectedItem = models.FirstOrDefault();
-            }
+            var count = modelGrid.SelectedItems.Count;
+            removeModel.IsEnabled = count > 0;
+            removeModel.Content = count > 1 ? UiText.Format("删除所选 ({0})", count) : UiText.Get("删除模型");
         };
+        removeModel.Click += (_, _) => RemoveSelectedModels();
+        modelGrid.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Delete || Keyboard.Modifiers != ModifierKeys.None || !removeModel.IsEnabled
+                || e.OriginalSource is not (DataGridCell { IsEditing: false } or DataGrid))
+                return;
+            e.Handled = true;
+            RemoveSelectedModels();
+        };
+
+        void RemoveSelectedModels()
+        {
+            if (busy || !modelGrid.CommitEdit(DataGridEditingUnit.Cell, true)
+                || !modelGrid.CommitEdit(DataGridEditingUnit.Row, true))
+                return;
+            var selected = modelGrid.SelectedItems.OfType<AiReviewModelEditor>().ToHashSet();
+            var replaceDefault = defaultModel.SelectedItem is AiReviewModelEditor current && selected.Contains(current);
+            modelGrid.UnselectAll();
+            for (var i = models.Count - 1; i >= 0; i--)
+                if (selected.Contains(models[i]))
+                    models.RemoveAt(i);
+            if (replaceDefault)
+                defaultModel.SelectedItem = models.FirstOrDefault();
+        }
+
         pasteModels.Click += (_, _) => PasteModels();
         AutomationProperties.SetAutomationId(fetchModels, "AiReviewFetchModels");
         fetchModels.Click += async (_, _) =>

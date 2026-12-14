@@ -993,7 +993,8 @@
   "报告已生成，历史保存失败。仍可导出 Markdown。": "Report generated. History could not be saved. Markdown export is available.",
   "当前工作区暂无已保存的报告。": "This workspace has no saved reports.",
   "报告文件过大，无法预览。": "The report is too large to preview.",
-  "文件 {0} 的差异超过单次分析容量，请选择更大上下文的模型。": "The diff for {0} exceeds the single-request capacity. Choose a model with a larger context.",
+  "正在按模型容量拆分差异…": "Splitting diffs to fit the model context…",
+  "模型可用输入空间不足，无法发送 {0} 的最小片段。请调低最大输出或增加上下文。": "Not even the smallest fragment of {0} fits. Reduce the output limit or increase the context size.",
   "本次文本证据未支持此章节的结论。": "The collected text evidence did not support any findings in this section.",
   "AI 返回的报告缺少章节或引用了未发送的证据。": "The AI report is missing sections or references evidence that was not sent.",
   "操作已取消或超时。": "The operation was canceled or timed out.",
@@ -1016,6 +1017,8 @@
   "模型列表响应格式无效。": "The model list response is invalid.",
   "获取模型失败（HTTP {0}）。": "Could not fetch models (HTTP {0}).",
   "已添加 {0} 个模型。": "Added {0} models.",
+  "删除模型": "Remove Model",
+  "删除所选 ({0})": "Remove ({0})",
   "正在获取模型…": "Fetching models…",
   "正在测试 AI 接口…": "Testing the AI connection…",
   "AI 接口测试成功。测试请求未包含仓库内容。": "AI connection test succeeded. No repository content was sent."
