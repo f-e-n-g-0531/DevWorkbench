@@ -107,8 +107,14 @@ internal static class AiCodeReview
 {
     internal const int MaximumResponseBytes = 1024 * 1024;
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(90);
+    internal static readonly TimeSpan ReportTimeout = TimeSpan.FromMinutes(5);
 
     private static readonly HttpClient Client = CreateClient(CreateHandler());
+    private static readonly HttpClient ReportClient = new(CreateHandler())
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+        MaxResponseContentBufferSize = MaximumResponseBytes
+    };
     private static readonly JsonSerializerOptions RequestJson = new(JsonSerializerOptions.Web)
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -279,10 +285,10 @@ internal static class AiCodeReview
             {
                 throw InvalidResponse();
             }
-        }, token, Client);
+        }, token, ReportClient, ReportTimeout);
 
     private static async Task<T> SendAsync<T>(AiReviewProfile profile, string input, string prompt,
-        Func<byte[], AiReviewProtocol, T> parse, CancellationToken token, HttpClient client)
+        Func<byte[], AiReviewProtocol, T> parse, CancellationToken token, HttpClient client, TimeSpan? reportTimeout = null)
     {
         if (profile.RequestAddress is not { } address || !profile.IsConfigured || profile.DefaultModel is not { } model)
             throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
@@ -296,10 +302,12 @@ internal static class AiCodeReview
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(RequestTimeout);
+        timeout.CancelAfter(reportTimeout ?? RequestTimeout);
         try
         {
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (reportTimeout.HasValue && (int)response.StatusCode is 408 or 504)
+                throw new AiReviewTimeoutException(UiText.Format("报告服务返回超时（HTTP {0}）。", (int)response.StatusCode));
             if (!response.IsSuccessStatusCode)
                 throw new InvalidDataException(UiText.Format("AI 接口请求失败（HTTP {0}）。", (int)response.StatusCode));
             var responseBody = await ReadResponseBytesAsync(response.Content, timeout.Token);
@@ -307,6 +315,8 @@ internal static class AiCodeReview
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
+            if (reportTimeout is { } limit)
+                throw new AiReviewTimeoutException(UiText.Format("生成报告的单批请求超过 {0} 分钟。", limit.TotalMinutes));
             throw new AiReviewTimeoutException(UiText.Get("AI 接口请求超时，请缩小审查范围后重试。"));
         }
         catch (HttpRequestException)

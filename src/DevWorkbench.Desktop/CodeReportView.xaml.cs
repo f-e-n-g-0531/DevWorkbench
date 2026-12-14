@@ -18,6 +18,7 @@ public partial class CodeReportView : UserControl
     private Dictionary<string, CodeReportSelection> _selections = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _request;
     private CodeReportSnapshot? _snapshot;
+    private CodeReportRun? _pendingReport;
     private string _evidence = "";
     private CodeReportFilters _filters = new();
     private bool _invalidFilters;
@@ -314,46 +315,47 @@ public partial class CodeReportView : UserControl
                 throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
             var language = UiText.Language == UiText.English ? "English" : "Simplified Chinese";
             var prompt = CodeReportAi.Prompt(language);
-            CodeReportBatch[] batches = [];
-            await RunAsync(token => Task.FromResult(CodeReportAi.Plan(snapshot, profile, model, prompt, token)),
-                result => batches = result, UiText.Get("正在按模型容量拆分差异…"));
-            if (batches.Length == 0 || !ReferenceEquals(_snapshot, snapshot))
+            var key = new CodeReportRunKey(profile.Id, profile.RequestAddress!, profile.Protocol, model, prompt);
+            var run = _pendingReport;
+            if (run?.Key != key)
+            {
+                run = null;
+                await RunAsync(token => Task.FromResult(new CodeReportRun(key, CodeReportAi.Plan(snapshot, profile, model, prompt, token))),
+                    result => run = result, UiText.Get("正在按模型容量拆分差异…"));
+            }
+            if (run is null || run.Total == 0 || !ReferenceEquals(_snapshot, snapshot))
                 return;
             var projects = snapshot.Projects.Select(project => project.Range.Path).ToArray();
+            var batches = run.Remaining.ToArray();
             var evidenceCount = batches.SelectMany(batch => batch.EvidenceIds).Distinct(StringComparer.Ordinal).Count();
             var scope = UiText.Format("发布报告 · {0} 个项目、{1} 条文本证据、{2} 次请求 · {3}",
                 projects.Length, evidenceCount, batches.Length, string.Join("、", projects));
+            if (run.Completed > 0)
+                scope += " · " + UiText.Format("已完成 {0}/{1} 批，本次仅发送剩余内容。", run.Completed, run.Total);
             var send = AiReviewConfirmation.Create(scope, settings, "") with { PayloadBytes = batches.Sum(batch => batch.RequestBytes) };
             var confirmation = new AiReviewConfirmDialog(send,
                 UiText.Get("发送并生成报告")) { Owner = Window.GetWindow(this) };
             if (confirmation.ShowDialog() != true || !ReferenceEquals(_snapshot, snapshot))
                 return;
-            var completed = 0;
+            _pendingReport = run;
             var reports = new WorkspaceCodeReports(workspace, session);
             var filters = _filters;
             var progress = new Progress<int>(count =>
             {
-                if (ReferenceEquals(_snapshot, snapshot) && _request is not null)
-                    ReportStatus.Text = UiText.Format("已核对 {0} / {1} 批证据。", count, batches.Length);
+                if (ReferenceEquals(_pendingReport, run) && _request is not null)
+                    ReportStatus.Text = UiText.Format("正在分析第 {0}/{1} 批差异…", count, run.Total);
             });
             await RunAsync(async token =>
             {
-                var analyses = new CodeReportAnalysis[batches.Length];
-                await Parallel.ForEachAsync(Enumerable.Range(0, batches.Length),
-                    new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token }, async (index, requestToken) =>
-                    {
-                        var batch = batches[index];
-                        var analysis = await AiCodeReview.AnalyzeCodeReportAsync(profile, batch.Input, prompt, requestToken);
-                        CodeReportAi.Validate(analysis, batch.EvidenceIds);
-                        analyses[index] = analysis;
-                        ((IProgress<int>)progress).Report(Interlocked.Increment(ref completed));
-                    });
-                var report = CodeReportAi.Render(snapshot, CodeReportAi.Combine(analyses));
+                var analysis = await run.AnalyzeAsync((batch, requestToken) =>
+                    AiCodeReview.AnalyzeCodeReportAsync(profile, batch.Input, prompt, requestToken), progress, token);
+                var report = CodeReportAi.Render(snapshot, analysis);
                 token.ThrowIfCancellationRequested();
                 return (report, warning: SaveReport(reports, snapshot, filters, report));
             }, result =>
             {
                 var (report, warning) = result;
+                _pendingReport = null;
                 _releaseReport = report;
                 ReleasePreview.ShowReport(report);
                 Results.SelectedItem = ReleaseReportTab;
@@ -498,6 +500,7 @@ public partial class CodeReportView : UserControl
     private void ClearPreview()
     {
         _snapshot = null;
+        _pendingReport = null;
         _evidence = "";
         _releaseReport = "";
         Preview.ShowReport("");

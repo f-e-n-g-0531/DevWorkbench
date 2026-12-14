@@ -9,6 +9,45 @@ internal sealed record CodeReportAnalysis(CodeReportFinding[] Interfaces, CodeRe
     CodeReportFinding[] Pending, CodeReportFinding[] Changes);
 internal sealed record CodeReportBatch(string Input, string[] EvidenceIds, int RequestBytes);
 
+internal sealed record CodeReportRunKey(string ProfileId, Uri Address, AiReviewProtocol Protocol,
+    AiReviewModel Model, string Prompt);
+
+internal sealed class CodeReportRun(CodeReportRunKey key, CodeReportBatch[] batches)
+{
+    private readonly List<CodeReportAnalysis> _completed = [];
+    internal CodeReportRunKey Key => key;
+    internal int Completed => _completed.Count;
+    internal int Total => batches.Length;
+    internal IEnumerable<CodeReportBatch> Remaining => batches.Skip(Completed);
+
+    internal async Task<CodeReportAnalysis> AnalyzeAsync(
+        Func<CodeReportBatch, CancellationToken, Task<CodeReportAnalysis>> send,
+        IProgress<int> progress, CancellationToken token)
+    {
+        while (Completed < Total)
+        {
+            token.ThrowIfCancellationRequested();
+            var batch = batches[Completed];
+            progress.Report(Completed + 1);
+            try
+            {
+                var analysis = await send(batch, token).ConfigureAwait(false);
+                CodeReportAi.Validate(analysis, batch.EvidenceIds);
+                _completed.Add(analysis);
+            }
+            catch (Exception error) when (error is AiReviewTimeoutException or InvalidDataException)
+            {
+                token.ThrowIfCancellationRequested();
+                throw new InvalidDataException(UiText.Format(
+                    "第 {0}/{1} 批失败。{2} 已完成 {3} 批，再次生成将从本批继续。",
+                    Completed + 1, Total, error.Message, Completed), error);
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        return CodeReportAi.Combine(_completed.ToArray());
+    }
+}
+
 internal static class CodeReportAi
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -28,7 +67,7 @@ internal static class CodeReportAi
     internal static CodeReportBatch[] Plan(CodeReportSnapshot snapshot, AiReviewProfile profile, AiReviewModel model, string prompt,
         CancellationToken token = default)
     {
-        var available = (long)(model.ContextTokens ?? 64_000) - (model.MaxOutputTokens ?? 4096) - 1024;
+        var available = Math.Min(24 * 1024L, (long)(model.ContextTokens ?? 64_000) - (model.MaxOutputTokens ?? 4096) - 1024);
         var overhead = RequestBytes("[]");
         var batches = new List<CodeReportBatch>();
         var entries = new List<string>();
@@ -105,7 +144,7 @@ internal static class CodeReportAi
 
         void Add(string entry, int size, string id)
         {
-            if (entries.Count > 0 && (long)bytes + size - overhead + 1 > available)
+            if (entries.Count >= 12 || (entries.Count > 0 && (long)bytes + size - overhead + 1 > available))
                 FinishBatch();
             bytes += size - overhead + (entries.Count > 0 ? 1 : 0);
             entries.Add(entry);
