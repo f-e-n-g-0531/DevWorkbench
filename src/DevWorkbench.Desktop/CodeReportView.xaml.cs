@@ -360,7 +360,7 @@ public partial class CodeReportView : UserControl
                 ReleasePreview.ShowReport(report);
                 Results.SelectedItem = ReleaseReportTab;
                 ReportStatus.SetText(() => warning ?? UiText.Get("发布报告已生成。"));
-            }, UiText.Get("正在生成发布报告…"), perRequestTimeout: true);
+            }, UiText.Get("正在生成发布报告…"));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -368,12 +368,11 @@ public partial class CodeReportView : UserControl
         }
     }
 
-    private async Task RunAsync<T>(Func<CancellationToken, Task<T>> read, Action<T> apply, string status,
-        bool perRequestTimeout = false)
+    private async Task RunAsync<T>(Func<CancellationToken, Task<T>> read, Action<T> apply, string status)
     {
         if (_request is not null)
             return;
-        using var request = new CancellationTokenSource(perRequestTimeout ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(5));
+        using var request = new CancellationTokenSource();
         _request = request;
         ReportStatus.Text = status;
         UpdateControls();
@@ -389,7 +388,7 @@ public partial class CodeReportView : UserControl
         catch (OperationCanceledException)
         {
             if (ReferenceEquals(_request, request))
-                ReportStatus.SetText(() => UiText.Get("操作已取消或超时。"));
+                ReportStatus.SetText(() => UiText.Get("操作已取消。"));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception
             or XmlException or HttpRequestException or AiReviewTimeoutException)

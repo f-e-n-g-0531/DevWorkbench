@@ -67,7 +67,7 @@ internal static class CodeReportAi
     internal static CodeReportBatch[] Plan(CodeReportSnapshot snapshot, AiReviewProfile profile, AiReviewModel model, string prompt,
         CancellationToken token = default)
     {
-        var available = Math.Min(24 * 1024L, (long)(model.ContextTokens ?? 64_000) - (model.MaxOutputTokens ?? 4096) - 1024);
+        var available = (long)(model.ContextTokens ?? 64_000) - (model.MaxOutputTokens ?? 4096) - 1024;
         var overhead = RequestBytes("[]");
         var batches = new List<CodeReportBatch>();
         var entries = new List<string>();
@@ -144,7 +144,7 @@ internal static class CodeReportAi
 
         void Add(string entry, int size, string id)
         {
-            if (entries.Count >= 12 || (entries.Count > 0 && (long)bytes + size - overhead + 1 > available))
+            if (entries.Count > 0 && (long)bytes + size - overhead + 1 > available)
                 FinishBatch();
             bytes += size - overhead + (entries.Count > 0 ? 1 : 0);
             entries.Add(entry);
