@@ -93,11 +93,14 @@
                     <ControlTemplate TargetType="TreeViewItem">
                         <StackPanel>
                             <Border x:Name="ReferenceSurface" Background="Transparent"
-                                    Margin="0,0,1,1" Padding="2,1,4,1" MinHeight="25" CornerRadius="4" ClipToBounds="True">
+                                    Padding="2,0,4,0" MinHeight="22" CornerRadius="3" ClipToBounds="True">
                                 <DockPanel>
-                                    <ToggleButton x:Name="Expander" DockPanel.Dock="Left" Width="17" Height="20" Focusable="False"
+                                    <ToggleButton x:Name="Expander" DockPanel.Dock="Left" Width="17" Height="18" Focusable="False"
                                                   IsTabStop="False" Style="{StaticResource DisclosureToggle}" AutomationProperties.Name="{local:Text '展开或折叠'}"
                                                   IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" />
+                                    <TextBlock x:Name="UpstreamCounts" DockPanel.Dock="Right" Text="{Binding UpstreamCounts}"
+                                               FontWeight="Normal" VerticalAlignment="Center" Margin="5,0,0,0"
+                                               Visibility="Collapsed" />
                                     <StackPanel x:Name="BranchTools" DockPanel.Dock="Right" Orientation="Horizontal" Margin="2,0,0,0" Visibility="Collapsed">
                                         <Button x:Name="PinBranch" Style="{StaticResource BranchRowButton}" Click="ToggleBranchHistory"
                                                 ToolTip="{Binding PinHint}">
@@ -139,6 +142,9 @@
                             <DataTrigger Binding="{Binding IsRemoteRoot}" Value="True">
                                 <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconRemote}" />
                             </DataTrigger>
+                            <DataTrigger Binding="{Binding HasUpstreamDifference}" Value="True">
+                                <Setter TargetName="UpstreamCounts" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding Tag.Group, RelativeSource={RelativeSource Self}}" Value="标签">
                                 <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconTag}" />
                             </DataTrigger>
@@ -162,9 +168,8 @@
                                     <Condition Binding="{Binding Tag.Current, RelativeSource={RelativeSource Self}}" Value="True" />
                                     <Condition Binding="{Binding Tag.Group, RelativeSource={RelativeSource Self}}" Value="本地分支" />
                                 </MultiDataTrigger.Conditions>
-                                <Setter Property="Foreground" Value="{DynamicResource WorkbenchSuccess}" />
                                 <Setter TargetName="ReferenceIcon" Property="Data" Value="{StaticResource IconCheck}" />
-                                <Setter TargetName="ReferenceIcon" Property="Foreground" Value="{DynamicResource WorkbenchSuccess}" />
+                                <Setter TargetName="ReferenceIcon" Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}" />
                             </MultiDataTrigger>
                             <Trigger SourceName="ReferenceSurface" Property="IsMouseOver" Value="True">
                                 <Setter TargetName="ReferenceSurface" Property="Background" Value="{DynamicResource WorkbenchHover}" />
@@ -518,14 +523,14 @@
                     </StackPanel>
                     </Border>
                     <DockPanel x:Name="ReferencePanel" Visibility="Collapsed">
-                        <Grid DockPanel.Dock="Top" Margin="8,8,8,4">
-                            <TextBox x:Name="ReferenceFilter" Padding="27,5,6,5"
-                                     Style="{StaticResource HintTextBox}" Tag="{local:Text '筛选引用'}"
+                        <Grid DockPanel.Dock="Top" Margin="5,5,5,2">
+                            <TextBox x:Name="ReferenceFilter" Padding="21,2,5,2" MinHeight="23"
+                                     Style="{StaticResource HintTextBox}" Tag="{local:Text '筛选'}"
                                      ToolTip="{local:Text '筛选分支、标签、贮藏和子模块'}" AutomationProperties.Name="{local:Text '筛选引用'}" TextChanged="FilterReferences" />
-                            <local:WorkbenchIcon Data="{StaticResource IconSearch}" HorizontalAlignment="Left" Margin="7,0,0,0"
+                            <local:WorkbenchIcon Data="{StaticResource IconSearch}" Width="13" Height="13" HorizontalAlignment="Left" Margin="5,0,0,0"
                                                  Foreground="{DynamicResource WorkbenchMuted}" />
                         </Grid>
-                        <TreeView x:Name="ReferenceList" BorderThickness="0" FontSize="13" Padding="4,3"
+                        <TreeView x:Name="ReferenceList" BorderThickness="0" FontSize="13" Padding="4,2"
                                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectedItemChanged="SelectReference"
                                   AutomationProperties.Name="{local:Text '提交范围'}" />
                     </DockPanel>

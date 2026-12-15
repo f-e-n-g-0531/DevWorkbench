@@ -18,11 +18,26 @@ public partial class VcsView
         internal HashSet<string> Filtered { get; } = new(StringComparer.Ordinal);
     }
 
-    private sealed record BranchRowState(bool Pinned, bool Filtered, bool Hidden, string Label)
+    private sealed record BranchRowState(bool Pinned, bool Filtered, bool Hidden, VcsReference Branch)
     {
-        public string PinHint => UiText.Format(Pinned ? "取消固定「{0}」" : "固定「{0}」", Label);
-        public string FilterHint => UiText.Format(Filtered ? "移除分支筛选「{0}」" : "按分支「{0}」筛选提交", Label);
-        public string VisibilityHint => UiText.Format(Hidden ? "在提交列表中显示「{0}」" : "在提交列表中隐藏「{0}」", Label);
+        public string PinHint => UiText.Format(Pinned ? "取消固定「{0}」" : "固定「{0}」", Branch.Label);
+        public string FilterHint => UiText.Format(Filtered ? "移除分支筛选「{0}」" : "按分支「{0}」筛选提交", Branch.Label);
+        public string VisibilityHint => UiText.Format(Hidden ? "在提交列表中显示「{0}」" : "在提交列表中隐藏「{0}」", Branch.Label);
+        public bool HasUpstreamDifference => Branch.UpstreamDistance != default;
+        public string UpstreamCounts => Branch.UpstreamDistance switch
+        {
+            (0, 0) => "",
+            (var ahead, 0) => $"{ahead}↑",
+            (0, var behind) => $"{behind}↓",
+            (var ahead, var behind) => $"{ahead}↑ {behind}↓"
+        };
+
+        public string UpstreamHint => Branch.UpstreamDistance switch
+        {
+            (var ahead, 0) => UiText.Format("领先上游 {0} 个提交", ahead),
+            (0, var behind) => UiText.Format("落后上游 {0} 个提交", behind),
+            (var ahead, var behind) => UiText.Format("领先上游 {0} 个提交，落后 {1} 个提交", ahead, behind)
+        };
     }
 
     private readonly Dictionary<string, BranchHistoryState> _branchHistory = new(StringComparer.OrdinalIgnoreCase);
@@ -38,9 +53,17 @@ public partial class VcsView
         return state;
     }
 
-    private static void UpdateBranchRow(TreeViewItem leaf, VcsReference reference, BranchHistoryState state) =>
-        leaf.DataContext = new BranchRowState(state.Preferences.Pinned.Contains(reference.Name),
-            state.Filtered.Contains(reference.Name), state.Preferences.Hidden.Contains(reference.Name), reference.Label);
+    private static void UpdateBranchRow(TreeViewItem leaf, VcsReference reference, BranchHistoryState state)
+    {
+        var row = new BranchRowState(state.Preferences.Pinned.Contains(reference.Name),
+            state.Filtered.Contains(reference.Name), state.Preferences.Hidden.Contains(reference.Name), reference);
+        leaf.DataContext = row;
+        if (row.HasUpstreamDifference)
+        {
+            leaf.SetBinding(ToolTipProperty, UiText.Bind(() => $"{reference.Label}\n{row.UpstreamHint}"));
+            leaf.SetBinding(System.Windows.Automation.AutomationProperties.HelpTextProperty, UiText.Bind(() => row.UpstreamHint));
+        }
+    }
 
     private void ToggleBranchHistory(object sender, RoutedEventArgs e)
     {

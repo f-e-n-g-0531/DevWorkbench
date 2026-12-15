@@ -416,7 +416,6 @@ public partial class VcsView
         var folder = new TreeViewItem
         {
             Header = title, IsExpanded = filtering || expanded,
-            FontWeight = path.Length == 0 ? FontWeights.SemiBold : FontWeights.Normal,
             DataContext = new ReferenceFolderRow(path.Length == 0,
                 group == "远端分支" && path.Length > 0 && path.IndexOf('/') == path.Length - 1)
         };
@@ -425,7 +424,13 @@ public partial class VcsView
         folder.Collapsed += SaveExpansion;
         if (path.Length == 0)
         {
-            folder.SetBinding(HeaderedItemsControl.HeaderProperty, UiText.Bind(() => UiText.Get(group)));
+            var sectionTitle = group switch
+            {
+                "本地分支" => "分支列表",
+                "远端分支" => "远端仓库",
+                _ => group
+            };
+            folder.SetBinding(HeaderedItemsControl.HeaderProperty, UiText.Bind(() => UiText.Get(sectionTitle)));
             items.Add(folder);
         }
         else

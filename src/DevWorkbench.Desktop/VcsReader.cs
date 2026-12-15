@@ -52,6 +52,7 @@ internal sealed record VcsCommit(string Id, string Abbreviation, string Subject,
 internal sealed record VcsReference(string Name, string Label, string Group, string? Target = null, bool Current = false,
     string Upstream = "", string UpstreamRemote = "", string WorktreePath = "")
 {
+    public (int Ahead, int Behind) UpstreamDistance { get; init; }
     public string Display => Current ? $"✓ {Label}" : Label;
     public bool IsBranch => Group is "本地分支" or "远端分支";
 }
@@ -249,7 +250,7 @@ internal static partial class VcsReader
         }
 
         const string historyFormat = "%H%x00%P%x00%aN%x00%aI%x00%s";
-        var refs = GitReferencesAsync(repository, token);
+        var refs = GitReferencesAsync(repository, token, includeUpstreamDistance: true);
         var stash = CheckedAsync(repository, token, "stash", "list", "-n", "100", "-z", $"--format=%gd%x00{historyFormat}");
         await Task.WhenAll(refs, stash).ConfigureAwait(false);
         var branches = await refs;
@@ -355,16 +356,21 @@ internal static partial class VcsReader
             ? tags.FirstOrDefault(item => item.Label == $"v{search}")?.Target : null;
     }
 
-    private static async Task<VcsReference[]> GitReferencesAsync(VcsRepository repository, CancellationToken token)
+    private static async Task<VcsReference[]> GitReferencesAsync(VcsRepository repository, CancellationToken token,
+        bool includeUpstreamDistance = false)
     {
-        var output = await CheckedAsync(repository, token, "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(HEAD)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(worktreepath)",
-            "refs/heads", "refs/remotes", "refs/tags").ConfigureAwait(false);
+        const string format = "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(HEAD)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(worktreepath)";
+        // The tracking atom uses translated words. Request its stable C-locale output for parsing.
+        var trackingFormat = includeUpstreamDistance ? format + "%00%(upstream:track,nobracket)" : format;
+        var output = await CheckedAsync(repository, token,
+            ["for-each-ref", trackingFormat, "refs/heads", "refs/remotes", "refs/tags"],
+            includeUpstreamDistance ? new Dictionary<string, string> { ["LC_ALL"] = "C", ["GIT_NO_LAZY_FETCH"] = "1" } : null)
+            .ConfigureAwait(false);
         var references = new List<VcsReference> { new("", UiText.Get("全部提交"), "") };
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var fields = line.TrimEnd('\r').Split('\0');
-            if (fields.Length != 10 || fields[6].Length > 0)
+            if (fields.Length != (includeUpstreamDistance ? 11 : 10) || fields[6].Length > 0)
                 continue;
             var target = fields[2] == "commit" ? fields[1] : fields[4] == "commit" ? fields[3] : null;
             if (target is null)
@@ -376,7 +382,10 @@ internal static partial class VcsReader
                 "remotes" => "远端分支",
                 _ => "标签"
             };
-            references.Add(new(fields[0], path[2], group, target, fields[5] == "*", fields[7], fields[8], fields[9]));
+            references.Add(new(fields[0], path[2], group, target, fields[5] == "*", fields[7], fields[8], fields[9])
+            {
+                UpstreamDistance = includeUpstreamDistance ? ParseUpstreamDistance(fields[10]) : default
+            });
         }
         if (!references.Any(item => item.Current))
         {
@@ -385,6 +394,20 @@ internal static partial class VcsReader
                 references.Insert(1, new("HEAD", UiText.Get("分离的 HEAD"), "", head.Output.Trim(), Current: true));
         }
         return references.ToArray();
+    }
+
+    private static (int Ahead, int Behind) ParseUpstreamDistance(string tracking)
+    {
+        var ahead = 0;
+        var behind = 0;
+        foreach (var part in tracking.Split(", ", StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part.StartsWith("ahead ", StringComparison.Ordinal))
+                int.TryParse(part.AsSpan("ahead ".Length), NumberStyles.None, CultureInfo.InvariantCulture, out ahead);
+            else if (part.StartsWith("behind ", StringComparison.Ordinal))
+                int.TryParse(part.AsSpan("behind ".Length), NumberStyles.None, CultureInfo.InvariantCulture, out behind);
+        }
+        return (ahead, behind);
     }
 
     internal static async Task<CommitOverviewData> CommitDetailsAsync(VcsRepository repository, VcsCommit commit, CancellationToken token)
@@ -402,7 +425,7 @@ internal static partial class VcsReader
 
     internal static async Task<VcsReference[]> BrowseReferencesAsync(VcsRepository repository, CancellationToken token)
     {
-        var references = GitReferencesAsync(repository, token);
+        var references = GitReferencesAsync(repository, token, includeUpstreamDistance: true);
         var stored = CheckedAsync(repository, token, "stash", "list", "-n", "100", "-z", "--format=%gd%x00%H");
         await Task.WhenAll(references, stored);
         var stashes = (await stored).TrimEnd('\0').Split('\0').Chunk(2).Where(parts => parts.Length == 2)
