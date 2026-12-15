@@ -92,8 +92,8 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="TreeViewItem">
                         <StackPanel>
-                            <Border x:Name="ReferenceSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
-                                    Margin="0,0,1,1" Padding="1,0,3,0" MinHeight="25" CornerRadius="4" ClipToBounds="True">
+                            <Border x:Name="ReferenceSurface" Background="Transparent"
+                                    Margin="0,0,1,1" Padding="2,1,4,1" MinHeight="25" CornerRadius="4" ClipToBounds="True">
                                 <DockPanel>
                                     <ToggleButton x:Name="Expander" DockPanel.Dock="Left" Width="17" Height="20" Focusable="False"
                                                   IsTabStop="False" Style="{StaticResource DisclosureToggle}" AutomationProperties.Name="{local:Text '展开或折叠'}"
@@ -203,9 +203,6 @@
                                 <Setter TargetName="PART_Header" Property="Opacity" Value="0.58" />
                                 <Setter TargetName="HideBranchIcon" Property="Data" Value="{StaticResource IconEyeOff}" />
                             </DataTrigger>
-                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                <Setter TargetName="ReferenceSurface" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
-                            </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
                             </Trigger>
