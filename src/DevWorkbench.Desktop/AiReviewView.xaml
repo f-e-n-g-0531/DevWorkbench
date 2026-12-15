@@ -95,8 +95,20 @@
         <RichTextBox x:Name='ReviewResult' Visibility='Collapsed' IsReadOnly='True' MaxWidth='1060'
                      VerticalScrollBarVisibility='Auto' HorizontalScrollBarVisibility='Disabled'
                      Margin='0,14,0,0' BorderThickness='0,1,0,0' BorderBrush='{DynamicResource WorkbenchLine}'
-                     Background='{DynamicResource WorkbenchEditor}' Foreground='{DynamicResource WorkbenchText}'
-                     AutomationProperties.AutomationId='AiReviewFindings' AutomationProperties.Name='{local:Text 审查结果}' />
+                     Background='Transparent' Foreground='{DynamicResource WorkbenchText}'
+                     Padding='0,14,10,0' FocusVisualStyle='{x:Null}'
+                     AutomationProperties.AutomationId='AiReviewFindings' AutomationProperties.Name='{local:Text 审查结果}'>
+            <RichTextBox.Template>
+                <ControlTemplate TargetType='RichTextBox'>
+                    <Border Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}'
+                            BorderThickness='{TemplateBinding BorderThickness}'>
+                        <ScrollViewer x:Name='PART_ContentHost' Focusable='False' Background='Transparent'
+                                      VerticalScrollBarVisibility='{TemplateBinding VerticalScrollBarVisibility}'
+                                      HorizontalScrollBarVisibility='{TemplateBinding HorizontalScrollBarVisibility}' />
+                    </Border>
+                </ControlTemplate>
+            </RichTextBox.Template>
+        </RichTextBox>
     </DockPanel>
     </DockPanel>
 </UserControl>

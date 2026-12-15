@@ -15,7 +15,21 @@ internal sealed class WorkspaceCodeReports(WorkspaceRecord workspace, DesktopSes
     private string Current => Path.Combine(_root, "current.md");
     private string State => Path.Combine(_root, "current.json");
 
-    private sealed record ReportState(string Scope, string EvidenceHash, string? ReportHash);
+    private sealed record ReportState(string Scope, string EvidenceHash, string? ReportHash, string? InputHash = null);
+    internal sealed record SavedReport(string Evidence, string Report, CodeReportSnapshot? Snapshot, string? Warning);
+
+    internal static string InputHash(IEnumerable<CodeReportRange> ranges, CodeReportFilters filters, DiffEncoding encoding)
+    {
+        var targets = ranges.Where(range => range.Repository.Kind == RepositoryKind.Svn)
+            .OrderBy(range => range.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(range => new
+            {
+                range.Path,
+                A = CodeReportSelection.Normalize(range.Baseline, false)?.SvnTarget,
+                B = CodeReportSelection.Normalize(range.Target, false)?.SvnTarget
+            });
+        return Hash(JsonSerializer.Serialize(new { scope = Scope(ranges, filters), encoding, targets }));
+    }
 
     internal static string Scope(IEnumerable<CodeReportRange> ranges, CodeReportFilters filters)
     {
@@ -77,29 +91,53 @@ internal sealed class WorkspaceCodeReports(WorkspaceRecord workspace, DesktopSes
         return File.ReadAllText(file.FullName);
     }
 
-    internal (string Evidence, string Report) Restore(string scope)
+    internal SavedReport? Restore(IReadOnlyList<CodeReportRange> ranges, CodeReportFilters filters,
+        DiffEncoding encoding, CancellationToken token)
     {
         CheckFolders(false);
-        if (!File.Exists(State)) return ("", "");
+        if (!File.Exists(State)) return null;
         var state = JsonSerializer.Deserialize<ReportState>(Read(new FileInfo(State)));
-        if (state?.Scope != scope) return ("", "");
+        if (state is null || state.Scope != Scope(ranges, filters)
+            || (state.InputHash is not null && state.InputHash != InputHash(ranges, filters, encoding)))
+            return null;
         var evidence = Read(new FileInfo(Evidence));
-        var report = state.ReportHash is null ? "" : Read(new FileInfo(Current));
-        if (Hash(evidence) != state.EvidenceHash || (state.ReportHash is not null && Hash(report) != state.ReportHash))
+        if (Hash(evidence) != state.EvidenceHash)
             throw new InvalidDataException(UiText.Get("无法读取报告文件。"));
-        return (evidence, report);
+        var report = "";
+        string? warning = null;
+        if (state.ReportHash is not null)
+        {
+            try
+            {
+                var saved = Read(new FileInfo(Current));
+                if (Hash(saved) != state.ReportHash)
+                    throw new InvalidDataException(UiText.Get("无法读取报告文件。"));
+                report = saved;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                warning = UiText.Format("无法恢复工作区报告。{0}", error.Message);
+            }
+        }
+        CodeReportSnapshot? snapshot = null;
+        try { snapshot = new CodeReportEvidenceReader(evidence).Read(ranges, encoding, token); }
+        catch (InvalidDataException) { warning = UiText.Get("已恢复预览，差异格式不兼容，请重新采集。"); }
+        return new(evidence, report, snapshot, warning);
     }
 
-    internal void Save(string scope, string evidence, string? report)
+    internal void Save(CodeReportSnapshot snapshot, CodeReportFilters filters, string? report)
     {
+        var ranges = snapshot.Projects.Select(project => project.Range).ToArray();
+        var state = new ReportState(Scope(ranges, filters), Hash(snapshot.Markdown),
+            report is null ? null : Hash(report), InputHash(ranges, filters, snapshot.Encoding));
         CheckFolders(true);
         if (report is not null)
         {
             Write(Path.Combine(History, $"release-report-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.md"), report);
             Write(Current, report);
         }
-        Write(Evidence, evidence);
-        Write(State, JsonSerializer.Serialize(new ReportState(scope, Hash(evidence), report is null ? null : Hash(report))));
+        Write(Evidence, snapshot.Markdown);
+        Write(State, JsonSerializer.Serialize(state));
     }
 
     private static void Write(string path, string text)

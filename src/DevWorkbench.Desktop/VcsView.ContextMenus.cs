@@ -63,9 +63,11 @@ public partial class VcsView
         }
     }
 
-    private static bool IsRowDoubleClick(FrameworkElement row, MouseButtonEventArgs e)
+    private static bool IsRowDoubleClick(FrameworkElement row, MouseButtonEventArgs e) => IsRowClick(row, e, 2);
+
+    private static bool IsRowClick(FrameworkElement row, MouseButtonEventArgs e, int count)
     {
-        if (e.ClickCount != 2 || e.ChangedButton != MouseButton.Left || Keyboard.Modifiers != ModifierKeys.None)
+        if (e.ClickCount != count || e.ChangedButton != MouseButton.Left || Keyboard.Modifiers != ModifierKeys.None)
             return false;
         for (var node = e.OriginalSource as DependencyObject; node is not null; node =
             node is Visual or Visual3D ? VisualTreeHelper.GetParent(node) : (node as FrameworkContentElement)?.Parent)

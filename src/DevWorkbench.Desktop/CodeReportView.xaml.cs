@@ -17,7 +17,10 @@ public partial class CodeReportView : UserControl
     private ReportProject[] _projects = [];
     private Dictionary<string, CodeReportSelection> _selections = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _request;
+    private int? _scanDepth;
+    private bool _rescanPending;
     private CodeReportSnapshot? _snapshot;
+    private string? _snapshotInput;
     private CodeReportRun? _pendingReport;
     private string _evidence = "";
     private CodeReportFilters _filters = new();
@@ -27,6 +30,7 @@ public partial class CodeReportView : UserControl
     public CodeReportView()
     {
         InitializeComponent();
+        GenerateButton.SetBinding(Button.ContentProperty, UiText.Bind(() => UiText.Get(_snapshot is null ? "采集差异" : "查看差异")));
         ReportStatus.SetText(() => UiText.Get("请先打开工作区。"));
         UpdateControls();
     }
@@ -41,7 +45,16 @@ public partial class CodeReportView : UserControl
     {
         workspace = workspace is { Availability: WorkspaceAvailability.Available } ? workspace : null;
         if (_workspace?.Id == workspace?.Id && _workspace?.Path == workspace?.Path)
+        {
+            CheckEncoding(session);
+            if (workspace is not null)
+            {
+                _rescanPending = _scanDepth != session.ReadRepositoryScanDepth(workspace.Id);
+                if (_rescanPending && _request is null)
+                    _ = ScanAsync();
+            }
             return;
+        }
 
         Close();
         _workspace = workspace;
@@ -65,6 +78,8 @@ public partial class CodeReportView : UserControl
     {
         _ = _request?.CancelAsync();
         _request = null;
+        _scanDepth = null;
+        _rescanPending = false;
     }
 
     private async void ScanProjects(object sender, RoutedEventArgs e) => await ScanAsync();
@@ -74,7 +89,10 @@ public partial class CodeReportView : UserControl
         if (_workspace is not { } workspace || _session is not { } session)
             return Task.CompletedTask;
 
-        var depth = session.ReadRepositoryScanDepth();
+        var depth = session.ReadRepositoryScanDepth(workspace.Id);
+        _scanDepth = depth;
+        _rescanPending = false;
+        var encoding = session.ReadDiffEncoding();
         var restore = _projects.Length == 0;
         var reports = new WorkspaceCodeReports(workspace, session);
         return RunAsync(token =>
@@ -95,16 +113,22 @@ public partial class CodeReportView : UserControl
                 throw new InvalidDataException(UiText.Format("无法读取代码报告项目配置。{0}", error.Message), error);
             }
             string? reportWarning = null;
-            (string Evidence, string Report) savedReport = ("", "");
+            WorkspaceCodeReports.SavedReport? savedReport = null;
             if (restore)
             {
                 var ranges = new List<CodeReportRange>();
                 foreach (var repository in repositories)
                 {
                     var path = Path.GetRelativePath(workspace.Path, repository.Path);
-                    if (selections.TryGetValue(CodeReportSelection.Key(repository.Kind, path), out var selection)
-                        && selection is { Included: true, Baseline: { } baseline, Target: { } target })
-                        ranges.Add(new(repository, path, baseline, target));
+                    if (!selections.TryGetValue(CodeReportSelection.Key(repository.Kind, path), out var selection))
+                        continue;
+                    if (!selection.Included) continue;
+                    if (selection is not { Baseline: { } baseline, Target: { } target })
+                    {
+                        ranges.Clear();
+                        break;
+                    }
+                    ranges.Add(new(repository, path, baseline, target));
                 }
                 try
                 {
@@ -117,7 +141,7 @@ public partial class CodeReportView : UserControl
                 try
                 {
                     if (warning is null && ranges.Count > 0)
-                        savedReport = reports.Restore(WorkspaceCodeReports.Scope(ranges, filters));
+                        savedReport = reports.Restore(ranges, filters, encoding, token);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
                 {
@@ -148,16 +172,12 @@ public partial class CodeReportView : UserControl
                         : new ReportProject(repository, path, repositories.Length == 1);
                 })
                 .ToArray();
-            if (!_projects.SequenceEqual(projects))
-                ClearPreview();
             SetProjects(projects);
-            if (savedReport.Evidence.Length > 0)
+            if (_snapshot is not null && !MatchesSnapshot())
+                ClearPreview();
+            if (savedReport is not null)
             {
-                (_evidence, _releaseReport) = savedReport;
-                Preview.ShowReport(_evidence, raw: true);
-                ReleasePreview.ShowReport(_releaseReport);
-                Results.SelectedIndex = _releaseReport.Length > 0 ? 1 : 0;
-                ReportStatus.SetText(() => reportWarning ?? UiText.Get("已恢复工作区报告。重新分析前请采集差异。"));
+                ShowSavedReport(savedReport, reportWarning);
                 return;
             }
             var count = projects.Length;
@@ -165,6 +185,30 @@ public partial class CodeReportView : UserControl
                 ? UiText.Format("在工作区扫描深度 {0} 内未找到 Git 或 SVN 仓库。", depth)
                 : UiText.Format("找到 {0} 个项目。", count)));
         }, UiText.Get("正在扫描报告项目…"));
+    }
+
+    private void ShowSavedReport(WorkspaceCodeReports.SavedReport saved, string? warning = null, bool showEvidence = false)
+    {
+        _snapshot = saved.Snapshot;
+        _snapshotInput = _snapshot is null ? null
+            : WorkspaceCodeReports.InputHash(_snapshot.Projects.Select(project => project.Range), _filters, _snapshot.Encoding);
+        _pendingReport = null;
+        _evidence = saved.Evidence;
+        _releaseReport = saved.Report;
+        Preview.ShowReport(_evidence, raw: true);
+        ReleasePreview.ShowReport(_releaseReport);
+        Results.SelectedIndex = !showEvidence && _releaseReport.Length > 0 ? 1 : 0;
+        ReportStatus.SetText(() => warning ?? saved.Warning ?? UiText.Get("已恢复工作区差异。"));
+    }
+
+    private void CheckEncoding(DesktopSession session)
+    {
+        if (_request is null && _snapshot is { } snapshot && snapshot.Encoding != session.ReadDiffEncoding())
+        {
+            ClearPreview();
+            ReportStatus.SetText(() => UiText.Get("差异编码已更改，请重新采集。"));
+            UpdateControls();
+        }
     }
 
     private void SetProjects(ReportProject[] projects)
@@ -181,7 +225,7 @@ public partial class CodeReportView : UserControl
     {
         if (e is PropertyChangedEventArgs { PropertyName: null })
             return;
-        if (_evidence.Length > 0)
+        if (_evidence.Length > 0 && !MatchesSnapshot())
         {
             ClearPreview();
             ReportStatus.SetText(() => UiText.Get("比较范围已更改，请重新采集。"));
@@ -203,6 +247,16 @@ public partial class CodeReportView : UserControl
         {
             ReportStatus.Text = UiText.Format("代码报告项目选择未保存。{0}", error.Message);
         }
+    }
+
+    private bool MatchesSnapshot()
+    {
+        if (_snapshot is null) return false;
+        var selected = _projects.Where(project => project.Included).ToArray();
+        if (selected.Any(project => project.Baseline is null || project.Target is null)) return false;
+        var ranges = selected.Select(project => new CodeReportRange(project.Repository, project.Path,
+            project.Baseline!, project.Target!)).ToArray();
+        return WorkspaceCodeReports.InputHash(ranges, _filters, _snapshot.Encoding) == _snapshotInput;
     }
 
     private void EditFilters(object sender, RoutedEventArgs e)
@@ -254,7 +308,13 @@ public partial class CodeReportView : UserControl
 
     private async void GenerateReport(object sender, RoutedEventArgs e)
     {
-        if (_workspace is not { } workspace || _session is not { } session) return;
+        if (_workspace is not { } workspace || _session is not { } session || _request is not null) return;
+        CheckEncoding(session);
+        if (_snapshot is not null)
+        {
+            Results.SelectedIndex = 0;
+            return;
+        }
         var selected = _projects.Where(project => project.Included).ToArray();
         if (selected.Length == 0)
             return;
@@ -272,21 +332,24 @@ public partial class CodeReportView : UserControl
         var reports = new WorkspaceCodeReports(workspace, session);
         await RunAsync(async token =>
         {
+            try
+            {
+                var saved = reports.Restore(ranges, filters, encoding, token);
+                if (saved?.Snapshot is not null)
+                    return saved;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+            {
+                // A missing or damaged workspace copy can be replaced by this explicit collection.
+            }
+            token.ThrowIfCancellationRequested();
             var snapshot = await VcsReader.CollectCodeReportAsync(ranges, encoding, filters, token);
             token.ThrowIfCancellationRequested();
-            return (snapshot, warning: SaveReport(reports, snapshot, filters, null));
-        }, result =>
-        {
-            var (snapshot, warning) = result;
-            ClearPreview();
-            _snapshot = snapshot;
-            _evidence = snapshot.Markdown;
-            Preview.ShowReport(_evidence, raw: true);
-            Results.SelectedIndex = 0;
             var evidence = snapshot.Projects.SelectMany(project => project.Files).ToArray();
-            ReportStatus.Text = warning ?? UiText.Format("{0} 个项目 · {1} 条文本证据 · {2} 条未采集正文",
+            var message = SaveReport(reports, snapshot, filters, null) ?? UiText.Format("{0} 个项目 · {1} 条文本证据 · {2} 条未采集正文",
                 ranges.Length, evidence.Count(entry => entry.Diff is not null), evidence.Count(entry => entry.Diff is null));
-        }, UiText.Get("正在采集版本差异…"));
+            return new WorkspaceCodeReports.SavedReport(snapshot.Markdown, "", snapshot, message);
+        }, result => ShowSavedReport(result, showEvidence: true), UiText.Get("正在采集版本差异…"));
     }
 
     private static string? SaveReport(WorkspaceCodeReports reports, CodeReportSnapshot snapshot,
@@ -294,8 +357,7 @@ public partial class CodeReportView : UserControl
     {
         try
         {
-            var scope = WorkspaceCodeReports.Scope(snapshot.Projects.Select(project => project.Range), filters);
-            reports.Save(scope, snapshot.Markdown, report);
+            reports.Save(snapshot, filters, report);
             return null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -306,6 +368,7 @@ public partial class CodeReportView : UserControl
 
     private async void AnalyzeReport(object sender, RoutedEventArgs e)
     {
+        if (_session is not null) CheckEncoding(_session);
         if (_snapshot is not { } snapshot || _workspace is not { } workspace || _session is not { } session || _request is not null)
             return;
         try
@@ -402,6 +465,8 @@ public partial class CodeReportView : UserControl
             {
                 _request = null;
                 UpdateControls();
+                if (_rescanPending)
+                    _ = ScanAsync();
             }
         }
     }
@@ -426,20 +491,45 @@ public partial class CodeReportView : UserControl
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
             };
             var content = new DockPanel { Margin = new Thickness(14) };
-            var reports = new ComboBox { ItemsSource = files.Select(file => file.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")),
-                Margin = new Thickness(0, 0, 0, 8) };
-            DockPanel.SetDock(reports, Dock.Top);
-            content.Children.Add(reports);
+            var toolbar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            DockPanel.SetDock(toolbar, Dock.Top);
+            content.Children.Add(toolbar);
+            var save = new Button { Content = UiText.Get("另存为…"), Margin = new Thickness(8, 0, 0, 0), MinWidth = 92 };
+            DockPanel.SetDock(save, Dock.Right);
+            toolbar.Children.Add(save);
+            var reports = new ComboBox { ItemsSource = files.Select(file => file.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")) };
+            toolbar.Children.Add(reports);
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+            status.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
+            DockPanel.SetDock(status, Dock.Bottom);
+            content.Children.Add(status);
             var preview = new CodeReportReader();
             content.Children.Add(preview);
+            string markdown = "";
+            save.Click += async (_, _) =>
+            {
+                if (reports.SelectedIndex < 0 || markdown.Length == 0) return;
+                var selected = files[reports.SelectedIndex];
+                save.IsEnabled = reports.IsEnabled = false;
+                try
+                {
+                    status.Text = await SaveMarkdownAsync(dialog, markdown, $"release-report-{selected.LastWriteTime:yyyyMMdd-HHmmssfff}.md");
+                }
+                finally { save.IsEnabled = reports.IsEnabled = true; }
+            };
             reports.SelectionChanged += (_, _) =>
             {
+                save.IsEnabled = false;
+                markdown = "";
+                status.Text = "";
                 if (reports.SelectedIndex < 0)
                     return;
                 try
                 {
                     var selected = files[reports.SelectedIndex];
-                    preview.ShowReport(WorkspaceCodeReports.Read(selected));
+                    markdown = WorkspaceCodeReports.Read(selected);
+                    preview.ShowReport(markdown);
+                    save.IsEnabled = markdown.Length > 0;
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
                 {
@@ -461,24 +551,29 @@ public partial class CodeReportView : UserControl
         if (_workspace is not { } workspace || SelectedMarkdown() is not { Length: > 0 } markdown)
             return;
 
+        var message = await SaveMarkdownAsync(Window.GetWindow(this), markdown, $"code-report-{DateTime.Now:yyyy-MM-dd}.md");
+        if (_workspace?.Id == workspace.Id && message.Length > 0)
+            ReportStatus.Text = message;
+    }
+
+    private static async Task<string> SaveMarkdownAsync(Window owner, string markdown, string fileName)
+    {
         var dialog = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.SaveFile)
         {
             Filter = UiText.Get("Markdown 文件 (*.md)|*.md"),
             DefaultExt = ".md",
-            FileName = $"code-report-{DateTime.Now:yyyy-MM-dd}.md"
+            FileName = fileName
         };
-        if (dialog.ShowDialog(Window.GetWindow(this)) != true)
-            return;
+        if (dialog.ShowDialog(owner) != true)
+            return "";
         try
         {
             await File.WriteAllTextAsync(dialog.FileName, markdown, Encoding.UTF8);
-            if (_workspace?.Id == workspace.Id)
-                ReportStatus.Text = UiText.Format("已导出 {0}", Path.GetFileName(dialog.FileName));
+            return UiText.Format("已导出 {0}", Path.GetFileName(dialog.FileName));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            if (_workspace?.Id == workspace.Id)
-                ReportStatus.Text = UiText.Format("无法导出报告。{0}", error.Message);
+            return UiText.Format("无法导出报告。{0}", error.Message);
         }
     }
 
@@ -490,6 +585,7 @@ public partial class CodeReportView : UserControl
         ExcludeAssets.IsEnabled = FilterButton.IsEnabled && !_invalidFilters;
         ScanButton.IsEnabled = !busy && _workspace is not null;
         GenerateButton.IsEnabled = !busy && !_invalidFilters && _projects.Any(project => project.Included);
+        GenerateButton.GetBindingExpression(Button.ContentProperty)?.UpdateTarget();
         CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         AnalyzeButton.IsEnabled = !busy && _snapshot?.Projects.Any(project => project.Files.Any(file => file.Diff is not null)) == true;
         HistoryButton.IsEnabled = !busy && _workspace is not null;
@@ -499,6 +595,7 @@ public partial class CodeReportView : UserControl
     private void ClearPreview()
     {
         _snapshot = null;
+        _snapshotInput = null;
         _pendingReport = null;
         _evidence = "";
         _releaseReport = "";

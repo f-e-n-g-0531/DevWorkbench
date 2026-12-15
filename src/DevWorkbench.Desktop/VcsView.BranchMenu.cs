@@ -26,8 +26,16 @@ public partial class VcsView
 
         leaf.PreviewMouseDown += async (_, e) =>
         {
-            if (!IsRowDoubleClick(leaf, e) || _closed || !RepositoryMenuState.Ready
-                || !Equals(RepositoryTabs.SelectedItem, repository) || !CanCheckoutBranch(reference))
+            if (_closed || _updating || !RepositoryMenuState.Ready || !Equals(RepositoryTabs.SelectedItem, repository))
+                return;
+
+            // TreeView raises SelectedItemChanged only when moving to a different branch.
+            if (leaf.IsSelected && IsRowClick(leaf, e, 1))
+            {
+                LocateBranch(reference.Name, reference.Target);
+                return;
+            }
+            if (!IsRowDoubleClick(leaf, e) || !CanCheckoutBranch(reference))
                 return;
 
             e.Handled = true;

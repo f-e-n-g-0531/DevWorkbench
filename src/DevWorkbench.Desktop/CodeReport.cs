@@ -10,7 +10,7 @@ internal sealed record CodeReportRevision(string Id, string Label, string Scope,
 internal sealed record CodeReportRange(VcsRepository Repository, string Path, CodeReportRevision Baseline, CodeReportRevision Target);
 internal sealed record CodeReportEvidence(string Id, VcsChange File, string? Diff, string? Sha256, string Status);
 internal sealed record CodeReportProjectEvidence(CodeReportRange Range, RevisionPair Pair, CodeReportEvidence[] Files);
-internal sealed record CodeReportSnapshot(string Markdown, CodeReportProjectEvidence[] Projects);
+internal sealed record CodeReportSnapshot(string Markdown, CodeReportProjectEvidence[] Projects, DiffEncoding Encoding = DiffEncoding.Auto);
 
 internal static partial class VcsReader
 {
@@ -80,7 +80,7 @@ internal static partial class VcsReader
                 report.AppendLine();
             }
         }
-        return new(report.ToString(), projects.ToArray());
+        return new(report.ToString(), projects.ToArray(), encoding);
     }
 
     private static async Task<CodeReportEvidence> CollectEvidenceAsync(string id, VcsRepository repository, RevisionPair pair,

@@ -205,7 +205,7 @@ public partial class VcsView : UserControl
         if (previous is null)
             RepositoryStatus.SetText(() => UiText.Get("正在查找 Git / SVN 仓库…"));
         var openTabs = RepositoryTabs.ItemsSource as VcsRepository[] ?? [];
-        var depth = _session?.ReadRepositoryScanDepth() ?? DesktopSession.DefaultRepositoryScanDepth;
+        var depth = _session?.ReadRepositoryScanDepth(workspace.Id) ?? DesktopSession.DefaultRepositoryScanDepth;
         string? saved = null;
         try
         {
@@ -492,17 +492,23 @@ public partial class VcsView : UserControl
     private void LocateBranch(string name, string? target = null, bool revealReference = false)
     {
         _selectedBranchName = name;
-        if (!revealReference && HistoryView.IsChecked == true && string.IsNullOrEmpty(_referenceName)
+        if (_historyDetailMaximized)
+        {
+            _historyDetailMaximized = false;
+            UpdateHistoryPaneVisibility(true);
+        }
+        var searching = _historySearch.Length != 0;
+        if (searching)
+            ResetHistorySearch();
+        if (!revealReference && !searching && HistoryView.IsChecked == true && string.IsNullOrEmpty(_referenceName)
             && _request is null && ActiveComparison is null
             && CommitList.ItemsSource is HistoryRow[] rows && rows.FirstOrDefault(row => row.Commit.Id == target) is { } tip)
         {
-            CommitList.SelectedItems.Clear();
-            CommitList.SelectedItem = tip;
-            CommitList.ScrollIntoView(tip);
+            SelectBranchTip(tip);
             return;
         }
 
-        if (!string.IsNullOrEmpty(_referenceName))
+        if (searching || !string.IsNullOrEmpty(_referenceName))
             _historyCount = HistoryPageSize;
         _referenceName = null;
         _rememberedCommit = null;
@@ -511,6 +517,17 @@ public partial class VcsView : UserControl
         HistoryView.IsChecked = true;
         _updating = false;
         LoadRepository(branchToLocate: name, revealReference: revealReference);
+    }
+
+    private void SelectBranchTip(HistoryRow tip)
+    {
+        if (CommitList.SelectedItems.Count != 1 || !ReferenceEquals(CommitList.SelectedItem, tip))
+        {
+            CommitList.SelectedItems.Clear();
+            CommitList.SelectedItem = tip;
+        }
+        CommitList.CurrentItem = tip;
+        CommitList.ScrollIntoView(tip);
     }
 
     private void ShowReferenceHistory(string referenceName, string? stashId = null)
@@ -575,6 +592,14 @@ public partial class VcsView : UserControl
                     .ConfigureAwait(false);
                 branch = history.References.FirstOrDefault(item => item.Name == branchToLocate);
             }
+            // A filtered or older tip may be outside the all-commits window. Keep saved filters intact.
+            if (branch?.Target is { } requested && !history.Commits.Any(commit => commit.Id == requested))
+            {
+                loadedCount = HistoryPageSize;
+                history = await VcsReader.HistoryAsync(repository, token, branch.Name, loadedCount,
+                    hiddenBranches: hidden).ConfigureAwait(false);
+                branch = history.Scope?.Name == branch.Name ? history.Scope : null;
+            }
             var rows = previousRows is not null && previousRows.Length == history.Commits.Length
                 && previousRows.Zip(history.Commits).All(pair => SameCommitData(pair.First.Commit, pair.Second)
                     && pair.First.Commit.References == pair.Second.References)
@@ -613,21 +638,23 @@ public partial class VcsView : UserControl
                 _updating = true;
                 CommitSubjectColumn.MinWidth = 160 + rows.Select(row => row.GraphWidth).DefaultIfEmpty().Max();
                 CommitList.ItemsSource = rows;
-                var restored = branchTip is null ? rows.Where(row => selectedIds.Contains(row.Commit.Id)).ToArray() : [branchTip];
+                var restored = branchToLocate is null ? rows.Where(row => selectedIds.Contains(row.Commit.Id)).ToArray() : [];
                 if (restored.Length > 1)
                 {
                     foreach (var row in restored)
                         CommitList.SelectedItems.Add(row);
                 }
-                else
+                else if (branchToLocate is null)
                 {
                     CommitList.SelectedItem = restored.FirstOrDefault()
                         ?? rows.FirstOrDefault(row => row.Commit.Id == _rememberedCommit) ?? rows.FirstOrDefault();
                 }
+                else if (branchTip is not null)
+                    SelectBranchTip(branchTip);
                 _updating = false;
             }
-            if (branchTip is not null)
-                CommitList.ScrollIntoView(branchTip);
+            if (branchToLocate is not null && branchTip is null)
+                RepositoryStatus.SetText(() => UiText.Get("找不到该分支的最新提交，请刷新后重试。"));
 
             // A commit and its parents identify the open comparison even when refs and graph lanes change.
             if (refresh && HasReusablePreview && string.Equals(scope, _referenceName, StringComparison.Ordinal))

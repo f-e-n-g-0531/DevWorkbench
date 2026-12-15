@@ -33,7 +33,7 @@
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button x:Name="ScanButton" Tag="{StaticResource IconRefresh}" ContentTemplate="{StaticResource IconButtonContent}"
                          Content="{local:Text '扫描项目'}" Click="ScanProjects" Margin="0,0,6,0" Style="{StaticResource ToolbarButton}" />
-                <Button x:Name="GenerateButton" Content="{local:Text '采集差异'}" Click="GenerateReport" Margin="0,0,6,0"
+                <Button x:Name="GenerateButton" Click="GenerateReport" Margin="0,0,6,0"
                         Tag="{StaticResource IconCompare}" ContentTemplate="{StaticResource IconButtonContent}" Style="{StaticResource PrimaryButton}" />
                 <Button x:Name="AnalyzeButton" Content="{local:Text '生成 AI 报告'}" Click="AnalyzeReport"
                         Tag="{StaticResource IconChanges}" ContentTemplate="{StaticResource IconButtonContent}" />

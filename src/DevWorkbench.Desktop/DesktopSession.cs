@@ -23,7 +23,6 @@ internal sealed class DesktopSession(HostProfile profile)
     private string UpdateChannelPath { get; } = Path.Combine(profile.DataRoot, "desktop-update-channel.txt");
     private string DiffLayoutPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-layout.txt");
     private string DiffEncodingPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-encoding.txt");
-    private string RepositoryScanDepthPath { get; } = Path.Combine(profile.DataRoot, "desktop-repository-scan-depth.txt");
     private string ThemePath { get; } = Path.Combine(profile.DataRoot, "desktop-theme.txt");
     private string LanguagePath { get; } = Path.Combine(profile.DataRoot, "desktop-language.txt");
     private string AiReviewPath { get; } = Path.Combine(profile.DataRoot, "desktop-ai-review.dat");
@@ -216,12 +215,18 @@ internal sealed class DesktopSession(HostProfile profile)
 
     internal void RememberDiffEncoding(DiffEncoding encoding) => WritePreference(DiffEncodingPath, encoding.ToString());
 
-    internal int ReadRepositoryScanDepth() =>
-        int.TryParse(ReadPreference(RepositoryScanDepthPath), NumberStyles.None, CultureInfo.InvariantCulture, out var depth)
+    private string RepositoryScanDepthPath(Guid workspaceId) =>
+        Path.Combine(profile.DataRoot, $"desktop-repository-scan-depth-{workspaceId:N}.txt");
+
+    internal int ReadRepositoryScanDepth(Guid workspaceId) =>
+        int.TryParse(ReadPreference(RepositoryScanDepthPath(workspaceId)), NumberStyles.None, CultureInfo.InvariantCulture, out var depth)
             ? depth : DefaultRepositoryScanDepth;
 
-    internal void RememberRepositoryScanDepth(int depth) =>
-        WritePreference(RepositoryScanDepthPath, depth.ToString(CultureInfo.InvariantCulture));
+    internal void RememberRepositoryScanDepth(Guid workspaceId, int depth)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(depth);
+        WritePreference(RepositoryScanDepthPath(workspaceId), depth.ToString(CultureInfo.InvariantCulture));
+    }
 
     private static string? ReadPreference(string path)
     {

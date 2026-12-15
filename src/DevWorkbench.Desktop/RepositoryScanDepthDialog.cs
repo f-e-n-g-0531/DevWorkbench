@@ -8,7 +8,7 @@ internal sealed class RepositoryScanDepthDialog : WorkbenchDialog
 {
     internal int Depth { get; private set; }
 
-    internal RepositoryScanDepthDialog(int depth)
+    internal RepositoryScanDepthDialog(string workspacePath, int depth)
     {
         Title = UiText.Get("仓库扫描深度");
         Width = 425;
@@ -19,9 +19,14 @@ internal sealed class RepositoryScanDepthDialog : WorkbenchDialog
 
         var panel = new StackPanel { Margin = new(22) };
         Content = panel;
+        panel.Children.Add(new TextBlock
+        {
+            Text = workspacePath, ToolTip = workspacePath, TextTrimming = TextTrimming.CharacterEllipsis,
+            FontWeight = FontWeights.SemiBold, Margin = new(0, 0, 0, 8)
+        });
         var description = new TextBlock
         {
-            Text = UiText.Get("0 只扫描工作区根目录，1 也扫描一级子目录。输入更大的整数可扫描更深的目录。"),
+            Text = UiText.Get("仅对当前工作区生效。0 只扫描根目录，默认值 1 包含一级子目录。"),
             TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 12)
         };
         description.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");

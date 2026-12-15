@@ -183,7 +183,7 @@ public partial class MainWindow : Window
     {
         var (kind, ready, gitCommit, svnAdd, svnCommit, svnCompare) = Vcs.RepositoryMenuState;
         var active = ReferenceEquals(Navigation.SelectedItem, VcsTab);
-        RepositoryScanDepthMenu.IsEnabled = ready;
+        RepositoryScanDepthMenu.IsEnabled = CanChangeScanDepth;
         ProjectAuthenticationMenu.IsEnabled = active && kind is not null && ready && !_creatingRepository;
         var showGit = active && kind == RepositoryKind.Git;
         var showSvn = active && kind == RepositoryKind.Svn;
@@ -235,7 +235,18 @@ public partial class MainWindow : Window
         LightThemeOption.IsChecked = theme == DesktopTheme.Light;
         ChineseLanguageOption.IsChecked = UiText.Language == UiText.Chinese;
         EnglishLanguageOption.IsChecked = UiText.Language == UiText.English;
-        RepositoryScanDepthMenu.Header = UiText.Format("仓库扫描深度（{0}）…", _session.ReadRepositoryScanDepth());
+        SyncScanDepthMenu();
+    }
+
+    private bool CanChangeScanDepth => !_switching && !_creatingRepository && Vcs.RepositoryMenuState.Ready
+        && _workspace is { Availability: WorkspaceAvailability.Available };
+
+    private void SyncScanDepthMenu()
+    {
+        RepositoryScanDepthMenu.IsEnabled = CanChangeScanDepth;
+        RepositoryScanDepthMenu.Header = _workspace is { Availability: WorkspaceAvailability.Available } workspace
+            ? UiText.Format("仓库扫描深度（{0}）…", _session.ReadRepositoryScanDepth(workspace.Id))
+            : UiText.Get("仓库扫描深度") + "…";
     }
 
     private void ChangeTheme(object sender, RoutedEventArgs e)
@@ -274,19 +285,19 @@ public partial class MainWindow : Window
 
     private void ChangeRepositoryScanDepth(object sender, RoutedEventArgs e)
     {
-        var current = _session.ReadRepositoryScanDepth();
-        var dialog = new RepositoryScanDepthDialog(current) { Owner = this };
-        if (dialog.ShowDialog() != true || current == dialog.Depth)
+        if (!CanChangeScanDepth || _workspace is not { } workspace) return;
+        var current = _session.ReadRepositoryScanDepth(workspace.Id);
+        var dialog = new RepositoryScanDepthDialog(workspace.Path, current) { Owner = this };
+        if (dialog.ShowDialog() != true || current == dialog.Depth || !CanChangeScanDepth || _workspace?.Id != workspace.Id)
             return;
 
         SaveSetting(() =>
         {
-            _session.RememberRepositoryScanDepth(dialog.Depth);
-            if (!_switching && _workspace is { Availability: WorkspaceAvailability.Available })
-            {
-                _activationRefresh.Stop();
-                Vcs.ShowWorkspace(_workspace, refresh: true);
-            }
+            _session.RememberRepositoryScanDepth(workspace.Id, dialog.Depth);
+            _activationRefresh.Stop();
+            Vcs.ShowWorkspace(workspace, refresh: true);
+            if (ReferenceEquals(Navigation.SelectedItem, CodeReportTab))
+                CodeReport.ShowWorkspace(workspace, _session);
         });
     }
 
@@ -754,6 +765,7 @@ public partial class MainWindow : Window
     private void ShowWorkspace()
     {
         UpdateWorkspaceLabel();
+        SyncScanDepthMenu();
         AiReview.ShowWorkspace(_workspace is { Availability: WorkspaceAvailability.Available } ? _workspace.Path : null);
         if (ReferenceEquals(Navigation.SelectedItem, VcsTab))
             Vcs.ShowWorkspace(_workspace);
@@ -776,6 +788,7 @@ public partial class MainWindow : Window
     private void UpdateControls()
     {
         var connected = _host is not null && !_connecting;
+        RepositoryScanDepthMenu.IsEnabled = CanChangeScanDepth;
         OpenInMenu.IsEnabled = OpenInDirectory is not null;
         ProjectAuthenticationMenu.IsEnabled = ReferenceEquals(Navigation.SelectedItem, VcsTab)
             && Vcs.RepositoryMenuState is { Kind: not null, Ready: true } && !_creatingRepository;
