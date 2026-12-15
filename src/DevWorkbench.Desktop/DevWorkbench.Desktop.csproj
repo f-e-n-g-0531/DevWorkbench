@@ -8,6 +8,9 @@
   <ItemGroup>
     <ProjectReference Include="../DevWorkbench.Client/DevWorkbench.Client.csproj" />
     <PackageReference Include="BCnEncoder.Net" Version="2.3.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.1" />
+    <PackageReference Include="Microsoft.ML.Tokenizers.Data.O200kBase" Version="2.0.1" />
+    <PackageReference Include="Microsoft.ML.Tokenizers.Data.Cl100kBase" Version="2.0.1" />
     <Resource Include="Assets/DevWorkbench.ico" />
     <EmbeddedResource Include="English.json" LogicalName="DevWorkbench.English.json" />
   </ItemGroup>

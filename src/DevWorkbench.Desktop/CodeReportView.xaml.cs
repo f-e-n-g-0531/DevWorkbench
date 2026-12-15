@@ -391,8 +391,8 @@ public partial class CodeReportView : UserControl
             var projects = snapshot.Projects.Select(project => project.Range.Path).ToArray();
             var batches = run.Remaining.ToArray();
             var evidenceCount = batches.SelectMany(batch => batch.EvidenceIds).Distinct(StringComparer.Ordinal).Count();
-            var scope = UiText.Format("发布报告 · {0} 个项目、{1} 条文本证据、{2} 次请求 · {3}",
-                projects.Length, evidenceCount, batches.Length, string.Join("、", projects));
+            var scope = UiText.Format("发布报告 · {0} 个项目、{1} 条文本证据、{2} 次请求，预计输入 {3:N0} Token · {4}",
+                projects.Length, evidenceCount, batches.Length, batches.Sum(batch => (long)batch.InputTokens), string.Join("、", projects));
             if (run.Completed > 0)
                 scope += " · " + UiText.Format("已完成 {0}/{1} 批，本次仅发送剩余内容。", run.Completed, run.Total);
             var send = AiReviewConfirmation.Create(scope, settings, "") with { PayloadBytes = batches.Sum(batch => batch.RequestBytes) };
@@ -406,7 +406,8 @@ public partial class CodeReportView : UserControl
             var progress = new Progress<int>(count =>
             {
                 if (ReferenceEquals(_pendingReport, run) && _request is not null)
-                    ReportStatus.Text = UiText.Format("正在分析第 {0}/{1} 批差异…", count, run.Total);
+                    ReportStatus.Text = run.Total == 1 ? UiText.Get("正在生成发布报告…")
+                        : UiText.Format("正在分析第 {0}/{1} 批差异…", count, run.Total);
             });
             await RunAsync(async token =>
             {

@@ -1004,7 +1004,7 @@
   "已采集": "Collected",
   "{0} 条变更，{1} 条文本证据": "{0} changes, {1} text diffs",
   "{0} 个项目 · {1} 条文本证据 · {2} 条未采集正文": "{0} projects · {1} text diffs · {2} entries without diff text",
-  "发布报告 · {0} 个项目、{1} 条文本证据、{2} 次请求 · {3}": "Release report · {0} projects, {1} text diffs, {2} requests · {3}",
+  "发布报告 · {0} 个项目、{1} 条文本证据、{2} 次请求，预计输入 {3:N0} Token · {4}": "Release report · {0} projects, {1} text diffs, {2} requests, about {3:N0} input tokens · {4}",
   "报告服务返回超时（HTTP {0}）。": "The report service timed out (HTTP {0}).",
   "第 {0}/{1} 批失败。{2} 已完成 {3} 批，再次生成将从本批继续。": "Batch {0} of {1} failed. {2} Completed batches: {3}. Generate again to resume this batch.",
   "已完成 {0}/{1} 批，本次仅发送剩余内容。": "Completed {0} of {1} batches. Only the remaining input will be sent.",

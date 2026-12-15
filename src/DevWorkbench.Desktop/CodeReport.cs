@@ -113,7 +113,7 @@ internal static partial class VcsReader
         }
     }
 
-    private static string MarkdownFence(string text)
+    internal static string MarkdownFence(string text)
     {
         var run = 0;
         var longest = 2;
