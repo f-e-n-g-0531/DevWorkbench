@@ -80,7 +80,7 @@ try
         Require(window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "Workspaces")) is null,
             "The redundant workspace dropdown is still in the window.");
         var refs = await Control(window, "ReferenceList", token);
-        var branches = (ExpandCollapsePattern)(await TreeItem(refs, "本地分支", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        var branches = (ExpandCollapsePattern)(await TreeItem(refs, "分支列表", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
         var tags = (ExpandCollapsePattern)(await TreeItem(refs, "标签", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
         Require(branches.Current.ExpandCollapseState == ExpandCollapseState.Collapsed
             && tags.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Branch and tag groups should start collapsed.");
@@ -102,7 +102,7 @@ try
         window = await MainWindow(app, token);
         await WaitText(window, "RepositoryStatus", "smoke · 3 项变更", token);
         refs = await Control(window, "ReferenceList", token);
-        branches = (ExpandCollapsePattern)(await TreeItem(refs, "本地分支", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        branches = (ExpandCollapsePattern)(await TreeItem(refs, "分支列表", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
         tags = (ExpandCollapsePattern)(await TreeItem(refs, "标签", token)).GetCurrentPattern(ExpandCollapsePattern.Pattern);
         Require(branches.Current.ExpandCollapseState == ExpandCollapseState.Expanded
             && tags.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Branch and tag states should survive restart.");
@@ -476,7 +476,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     await WaitValue(window, "RawDiff", "+topic-only", token);
     await Invoke(window, "ReturnToCommitButton", token);
     var refs = await Control(window, "ReferenceList", token);
-    var remotes = await TreeItem(refs, "远端分支", token);
+    var remotes = await TreeItem(refs, "远端仓库", token);
     var remoteExpansion = (ExpandCollapsePattern)remotes.GetCurrentPattern(ExpandCollapsePattern.Pattern);
     Require(remoteExpansion.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Remote branches should start collapsed.");
     var referenceFilter = await Control(window, "ReferenceFilter", token);
@@ -485,7 +485,7 @@ static async Task CheckVcs(Process app, AutomationElement window, string workspa
     SetCommitMessage(referenceFilter, "");
     remoteExpansion = await Until(() =>
     {
-        var group = refs.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, "远端分支"));
+        var group = refs.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, "远端仓库"));
         return group?.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var pattern) == true
             && pattern is ExpandCollapsePattern expansion && expansion.Current.ExpandCollapseState == ExpandCollapseState.Collapsed
             ? expansion : null;
