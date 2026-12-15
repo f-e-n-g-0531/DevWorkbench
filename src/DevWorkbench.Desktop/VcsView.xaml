@@ -770,10 +770,15 @@
                                             <TextBlock DockPanel.Dock="Right" Text="{Binding SourceCommit.Abbreviation}"
                                                        FontFamily="Consolas" FontSize="11" VerticalAlignment="Center"
                                                        Foreground="{DynamicResource WorkbenchMuted}" ToolTip="{Binding SourceCommit.Subject}" />
-                                            <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconChanges}"
+                                            <local:WorkbenchIcon x:Name="ChangeIcon" DockPanel.Dock="Left" Data="{StaticResource IconChanges}"
                                                                  Foreground="{DynamicResource WorkbenchMuted}" Margin="0,0,6,0" />
                                             <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                         </DockPanel>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding IsDirectory}" Value="True">
+                                                <Setter TargetName="ChangeIcon" Property="Data" Value="{StaticResource IconFolder}" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
                                     </DataTemplate>
                                     <DataTemplate DataType="{x:Type local:ChangeFolder}">
                                         <DockPanel>

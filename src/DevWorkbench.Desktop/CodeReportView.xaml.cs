@@ -414,16 +414,20 @@ public partial class CodeReportView : UserControl
                 var analysis = await run.AnalyzeAsync((batch, requestToken) =>
                     AiCodeReview.AnalyzeCodeReportAsync(profile, batch.Input, prompt, requestToken), progress, token);
                 var report = CodeReportAi.Render(snapshot, analysis);
+                var described = analysis.Modules.SelectMany(module => module.Changes).SelectMany(change => change.Evidence);
+                var missing = snapshot.Projects.SelectMany(project => project.Files)
+                    .Where(file => file.Diff is not null).Select(file => file.Id).Except(described).Count();
                 token.ThrowIfCancellationRequested();
-                return (report, warning: SaveReport(reports, snapshot, filters, report));
+                return (report, missing, warning: SaveReport(reports, snapshot, filters, report));
             }, result =>
             {
-                var (report, warning) = result;
+                var (report, missing, warning) = result;
                 _pendingReport = null;
                 _releaseReport = report;
                 ReleasePreview.ShowReport(report);
                 Results.SelectedItem = ReleaseReportTab;
-                ReportStatus.SetText(() => warning ?? UiText.Get("发布报告已生成。"));
+                ReportStatus.SetText(() => warning ?? (missing == 0 ? UiText.Get("发布报告已生成。")
+                    : UiText.Format("报告已生成，{0} 项变更未单独说明，可查看差异证据。", missing)));
             }, UiText.Get("正在生成发布报告…"));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)

@@ -42,7 +42,7 @@ public partial class VcsView
                 if (owner is ItemsControl list)
                 {
                     var row = target is DependencyObject element ? ItemsControl.ContainerFromElement(list, element) : null;
-                    if (row is not ListBoxItem { Content: VcsChange } && row is not DataGridRow { Item: DiffLine or HistoryRow }
+                    if (row is not ListBoxItem { Content: VcsChange or ChangeFolder } && row is not DataGridRow { Item: DiffLine or HistoryRow }
                         && !(ReferenceEquals(owner, SideBySide) && HasDiffTextSelection))
                     {
                         e.Handled = true;
@@ -125,10 +125,15 @@ public partial class VcsView
     private void FileMenu(Control owner, ContextMenu menu)
     {
         var list = (ListBox)owner;
-        var selected = list.SelectedItems.OfType<VcsChange>().ToArray();
-        if (selected.Length == 0 || RepositoryTabs.SelectedItem is not VcsRepository repository)
+        if (RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
-
+        var selected = list.SelectedItems.OfType<VcsChange>().ToArray();
+        if (selected.Length == 0)
+        {
+            if (list == ChangedFiles)
+                AddGitFolderDeleteMenu(menu, repository);
+            return;
+        }
         var staged = ReferenceEquals(list, StagedFiles);
         if (!staged && HistoryView.IsChecked == true)
         {
@@ -314,28 +319,45 @@ public partial class VcsView
         }
     }
 
+    private void AddGitFolderDeleteMenu(ContextMenu menu, VcsRepository repository)
+    {
+        if (HistoryView.IsChecked == true || repository.Kind != RepositoryKind.Git || _working is null)
+            return;
+        var directories = ChangedFiles.SelectedItems.OfType<ChangeFolder>()
+            .Where(folder => !folder.Staged)
+            .Select(folder => new VcsChange(folder.Path.TrimEnd('/'), "?", ChangeArea.Untracked) { IsDirectory = true })
+            .ToArray();
+        if (directories.Length > 0 && directories.All(folder => VcsReader.IsUntrackedGitFolder(_working.Changes, folder.Path)))
+            AddDeleteUntrackedMenuItem(menu, repository, directories, !_closed && RepositoryMenuState.Ready);
+    }
+
     private void AddDeleteUntrackedMenuItem(ContextMenu menu, VcsRepository repository, VcsChange[] files, bool ready)
     {
         var untracked = files.Where(file => file.Area == ChangeArea.Untracked).ToArray();
         if (untracked.Length == 0)
             return;
 
-        var title = UiText.Get("删除未跟踪文件");
-        AddMenuItem(menu, "FileContextDeleteUntracked", UiText.Get("删除未跟踪文件…"), async () =>
+        var folders = untracked.Count(file => file.IsDirectory);
+        var title = UiText.Get(folders == 0 ? "删除未跟踪文件" :
+            folders == untracked.Length ? "删除未跟踪文件夹" : "删除未跟踪文件和文件夹");
+        AddMenuItem(menu, "FileContextDeleteUntracked", title + "…", async () =>
         {
             if (_closed || HistoryView.IsChecked == true || !Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
                 return;
-            var prompt = UiText.Get("永久删除以下未跟踪文件？");
-            if (WorkbenchMessage.Show(Window.GetWindow(this), $"{prompt}\n\n{GitFileSelectionLabel(untracked)}", title,
+            var prompt = UiText.Get(folders == 0 ? "永久删除以下未跟踪文件？" :
+                "永久删除以下未跟踪项？所选文件夹及其全部内容将从磁盘删除，无法撤销。");
+            var paths = string.Join(Environment.NewLine, untracked.Select(file => file.IsDirectory ? file.Path.TrimEnd('/') + "/" : file.Path));
+            if (WorkbenchMessage.Show(Window.GetWindow(this), $"{prompt}\n\n{paths}", title,
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes
                 || _closed || HistoryView.IsChecked == true || !Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
                 return;
             await RunWriteAsync(repository, title, async token =>
             {
                 await VcsReader.DeleteUntrackedFilesAsync(repository, untracked, token);
-                return UiText.Format("已删除 {0} 个未跟踪文件。", untracked.Length);
+                return UiText.Format("已删除 {0} 个未跟踪项。", untracked.Length);
             });
-        }, ready && untracked.All(file => !file.IsDirectory && !file.IsSubmodule && File.Exists(LocalFilePath(repository, file.Path))),
+        }, ready && untracked.All(file => !file.IsSubmodule && LocalFilePath(repository, file.Path) is { } path
+            && (file.IsDirectory ? Directory.Exists(path) : File.Exists(path))),
             untracked.Length == files.Length ? "Delete" : "");
     }
 

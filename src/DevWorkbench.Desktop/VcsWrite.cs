@@ -12,28 +12,75 @@ internal static partial class VcsReader
     {
         if (repository.Kind == RepositoryKind.Git)
             await RequireGitRootAsync(repository, token);
-        var current = await WorkingAsync(repository, token);
-        var changes = current.Changes.ToHashSet();
+        var changes = (await WorkingAsync(repository, token)).Changes.ToHashSet();
+        var git = repository.Kind == RepositoryKind.Git;
         if (files.Length == 0 || files.Any(file => file.Area != ChangeArea.Untracked || file.IsSubmodule
-            || file.IsDirectory || !changes.Contains(file)))
+            || (!changes.Contains(file) && !(git && file.IsDirectory && IsUntrackedGitFolder(changes, file.Path)))))
             throw new InvalidDataException(UiText.Get("所选文件的变更已变化，请刷新后重试。"));
 
-        // Validate the entire selection before removing the first file.
-        var paths = files.Select(file => RequireLocalWorkingFile(repository, file.Path)).Distinct(StringComparer.Ordinal).ToArray();
-        foreach (var path in paths)
+        // Git folder rows group individual files. Clean tracked children are absent from status.
+        var folders = files.Where(file => file.IsDirectory).Select(file => file.Path).ToArray();
+        if (git && folders.Length > 0 && (await CheckedAsync(repository, token,
+                ["ls-files", "--cached", "-z", "--", .. folders])).Length != 0)
+            throw new InvalidDataException(UiText.Get("文件夹包含已跟踪或已忽略的文件，无法整目录删除。"));
+
+        // Inspect the entire selection before deleting anything. Only remove inspected entries,
+        // children first, so newly created children cannot be swept up by a recursive delete.
+        var pending = new Stack<(string Path, bool Directory)>(files.OrderByDescending(file => file.Path.Length)
+            .Select(file => (file.Path, file.IsDirectory)));
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var plan = new Stack<(string Path, bool Directory)>();
+        while (pending.TryPop(out var item))
         {
             token.ThrowIfCancellationRequested();
-            File.Delete(RequireLocalWorkingFile(repository, path));
+            var path = RequireLocalWorkingFile(repository, item.Path, item.Directory);
+            if (!visited.Add(path)) continue;
+            var name = Path.GetFileName(path);
+            if (name.Equals(".git", StringComparison.OrdinalIgnoreCase) || name.Equals(".svn", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException(UiText.Get("文件夹包含嵌套仓库，无法删除。"));
+            plan.Push((path, item.Directory));
+            if (item.Directory)
+            {
+                foreach (var child in new DirectoryInfo(path).EnumerateFileSystemInfos())
+                {
+                    token.ThrowIfCancellationRequested();
+                    pending.Push((child.FullName, child.Attributes.HasFlag(FileAttributes.Directory)));
+                }
+            }
+            else if (git && folders.Length > 0 && !changes.Contains(new VcsChange(
+                Path.GetRelativePath(repository.Path, path).Replace('\\', '/'), "?", ChangeArea.Untracked)))
+                throw new InvalidDataException(UiText.Get("文件夹包含已跟踪或已忽略的文件，无法整目录删除。"));
+        }
+        foreach (var item in plan)
+        {
+            token.ThrowIfCancellationRequested();
+            var path = RequireLocalWorkingFile(repository, item.Path, item.Directory);
+            if (item.Directory)
+                Directory.Delete(path);
+            else
+                File.Delete(path);
         }
     }
 
-    private static string RequireLocalWorkingFile(VcsRepository repository, string name)
+    internal static bool IsUntrackedGitFolder(IEnumerable<VcsChange> changes, string folder)
+    {
+        var prefix = folder.TrimEnd('/') + "/";
+        var found = false;
+        foreach (var file in changes.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            if (file.Area != ChangeArea.Untracked || file.IsSubmodule || file.IsDirectory) return false;
+            found = true;
+        }
+        return found;
+    }
+
+    private static string RequireLocalWorkingFile(VcsRepository repository, string name, bool directory = false)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repository.Path));
-        var path = Path.GetFullPath(name, root);
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(name, root));
         var relative = Path.GetRelativePath(root, path);
         if (relative is "." or ".." || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-            || Path.IsPathRooted(relative) || !File.Exists(path))
+            || Path.IsPathRooted(relative) || !(directory ? Directory.Exists(path) : File.Exists(path)))
             throw new InvalidDataException(UiText.Get("所选文件的变更已变化，请刷新后重试。"));
         for (var entry = path; !entry.Equals(root, StringComparison.OrdinalIgnoreCase); entry = Path.GetDirectoryName(entry)!)
             if (File.GetAttributes(entry).HasFlag(FileAttributes.ReparsePoint))

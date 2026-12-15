@@ -129,9 +129,10 @@ public partial class VcsView
             _ => null
         };
         var files = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
-        if (command is null || files.Length == 0)
+        var deleteFolder = !history && command == "FileContextDiscard" && files.Length == 0;
+        if (command is null || (files.Length == 0 && !deleteFolder))
             return false;
-        if (!history && command == "FileContextDiscard" && files.Any(file => file.Area == ChangeArea.Untracked))
+        if (deleteFolder || (!history && command == "FileContextDiscard" && files.Any(file => file.Area == ChangeArea.Untracked)))
         {
             if (files.Any(file => file.Area != ChangeArea.Untracked))
                 return false;
@@ -141,7 +142,9 @@ public partial class VcsView
             command = "FileContextOpenSubmodule";
 
         var menu = new ContextMenu();
-        if (history)
+        if (deleteFolder)
+            AddGitFolderDeleteMenu(menu, repository);
+        else if (history)
             PopulateHistoryFileMenu(menu, repository, files);
         else if (repository.Kind == RepositoryKind.Svn)
             PopulateSvnWorkingFileMenu(menu, repository, files);

@@ -20,7 +20,7 @@ internal enum ChangeArea { Working, Staged, Untracked, Conflict, History }
 
 internal sealed record VcsChange(string Path, string Status, ChangeArea Area, string? OldPath = null, bool IsSubmodule = false)
 {
-    internal bool IsDirectory { get; init; }
+    public bool IsDirectory { get; init; }
     public VcsCommit? SourceCommit { get; init; }
 
     public string DisplayName
@@ -107,7 +107,7 @@ internal static partial class VcsReader
         if (repository.Kind == RepositoryKind.Svn)
         {
             var entries = await ReadSvnWorkingEntriesAsync(repository, token);
-            return new(entries.Select(ReadSvnStatus).OfType<VcsChange>().ToArray(),
+            return new(entries.Select(entry => ReadSvnStatus(entry, repository.Path)).OfType<VcsChange>().ToArray(),
                 UiText.Get("SVN 工作副本"));
         }
 
@@ -137,7 +137,7 @@ internal static partial class VcsReader
             }
             if (entry.StartsWith("? ", StringComparison.Ordinal))
             {
-                changes.Add(new(entry[2..], "?", ChangeArea.Untracked));
+                changes.Add(new(entry[2..], "?", ChangeArea.Untracked) { IsDirectory = entry.EndsWith('/') });
                 continue;
             }
 
@@ -198,7 +198,7 @@ internal static partial class VcsReader
         return XDocument.Parse(status).Descendants("entry");
     }
 
-    private static VcsChange? ReadSvnStatus(XElement entry)
+    private static VcsChange? ReadSvnStatus(XElement entry, string? root = null)
     {
         if (entry.Attribute("path")?.Value is not { } path || entry.Element("wc-status") is not { } status)
             return null;
@@ -209,7 +209,10 @@ internal static partial class VcsReader
         {
             { Item1: "conflicted" } or { Item2: "conflicted" } or { Item3: "true" } =>
                 new(path, "U", ChangeArea.Conflict),
-            ("unversioned", _, _) => new(path, "?", ChangeArea.Untracked),
+            ("unversioned", _, _) => new(path, "?", ChangeArea.Untracked)
+            {
+                IsDirectory = root is not null && Directory.Exists(Path.Combine(root, path))
+            },
             ("added", _, _) => new(path, "A", ChangeArea.Working),
             ("deleted" or "missing", _, _) => new(path, "D", ChangeArea.Working),
             ("replaced", _, _) => new(path, "R", ChangeArea.Working),
