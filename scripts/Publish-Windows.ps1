@@ -26,7 +26,14 @@ function Publish-Project($Project, $Destination) {
 Publish-Project 'src/DevWorkbench.Desktop/DevWorkbench.Desktop.csproj' $output
 Publish-Project 'src/DevWorkbench.TaskHost/DevWorkbench.TaskHost.csproj' (Join-Path $output 'host')
 foreach ($name in @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses')) {
-    Copy-Item -LiteralPath (Join-Path $repository $name) -Destination $output -Recurse
+    $source = Join-Path $repository $name
+    $destination = Join-Path $output $name
+    if ($name -eq 'licenses' -and (Test-Path -LiteralPath $destination -PathType Container)) {
+        Copy-Item -Path (Join-Path $source '*') -Destination $destination -Recurse -Force
+    }
+    else {
+        Copy-Item -LiteralPath $source -Destination $output -Recurse -Force
+    }
 }
 
 Write-Host "Published DevWorkbench to $output"
