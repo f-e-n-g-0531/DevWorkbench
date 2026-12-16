@@ -139,9 +139,11 @@ public partial class VcsView
         var canFormat = _hasDiff && _pairedDiff.Length > 0;
         var formatted = canFormat && !ReferenceEquals(DiffLayout.SelectedItem, RawDiffLayout);
         var split = ReferenceEquals(DiffLayout.SelectedItem, SplitDiffLayout);
-        DiffLayout.Visibility = canFormat ? Visibility.Visible : Visibility.Collapsed;
+        var summary = _pureRename && !ReferenceEquals(DiffLayout.SelectedItem, RawDiffLayout);
+        RenameSummary.Visibility = summary ? Visibility.Visible : Visibility.Collapsed;
+        DiffLayout.Visibility = canFormat || _pureRename ? Visibility.Visible : Visibility.Collapsed;
         SideBySide.Visibility = formatted ? Visibility.Visible : Visibility.Collapsed;
-        RawDiff.Visibility = _hasDiff && !formatted ? Visibility.Visible : Visibility.Collapsed;
+        RawDiff.Visibility = _hasDiff && !formatted && !summary ? Visibility.Visible : Visibility.Collapsed;
         if (RawDiff.Visibility == Visibility.Visible && !string.Equals(RawDiff.Text, _decodedDiffText, StringComparison.Ordinal))
             RawDiff.Text = _decodedDiffText;
         OldDiffColumn.Visibility = NewDiffColumn.Visibility = split ? Visibility.Visible : Visibility.Collapsed;

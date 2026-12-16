@@ -184,7 +184,16 @@
                     <MenuItem x:Name="SvnMenu" Header="SVN" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowSvnChanges" />
                         <MenuItem Header="{local:Text '查看修订历史'}" Click="ShowSvnHistory" />
+                        <MenuItem Header="{local:Text 'SVN 仓库浏览器…'}" Tag="Browse" Click="RunSvnAction" />
                         <MenuItem x:Name="SvnCompare" Header="{local:Text '比较修订…'}" Click="CompareSvnRevisions" />
+                        <Separator />
+                        <MenuItem Header="{local:Text '检查远端更新…'}" Tag="Incoming" Click="RunSvnAction" />
+                        <MenuItem Header="{local:Text '信息与属性…'}" Tag="Details" Click="RunSvnAction" />
+                        <MenuItem Header="{local:Text '复制仓库地址'}" Tag="CopyUrl" Click="RunSvnAction" />
+                        <Separator />
+                        <MenuItem Header="{local:Text '锁定文件…'}" Tag="Lock" Click="RunSvnAction" />
+                        <MenuItem Header="{local:Text '解除文件锁…'}" Tag="Unlock" Click="RunSvnAction" />
+                        <MenuItem Header="{local:Text '清理工作副本…'}" Tag="Cleanup" Click="RunSvnAction" />
                     </MenuItem>
                     <MenuItem x:Name="WorkbenchMenu" Header="{local:Text '工程台'}" Style="{StaticResource WorkbenchMenuBarItem}">
                         <MenuItem x:Name="OpenVcsOperationLog" Header="{local:Text '版本控制日志…'}" Click="ShowVcsOperationLog">

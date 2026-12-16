@@ -54,8 +54,8 @@ public partial class VcsView
     {
         if (DiffTools is null || SideBySide is null)
             return;
-        DiffTools.Visibility = _previewPatch is not null ? Visibility.Visible : Visibility.Collapsed;
-        var hasPatch = _previewPatch is { IsRaw: true } && _previewFile?.Area != ChangeArea.Untracked;
+        DiffTools.Visibility = _previewPatch is not null && !_pureRename ? Visibility.Visible : Visibility.Collapsed;
+        var hasPatch = (_previewPatch is { IsRaw: true } or { IsTextPreview: true }) && _previewFile?.Area != ChangeArea.Untracked;
         var adjustContext = hasPatch && FullContextButton.IsChecked != true;
         IgnoreWhitespaceButton.IsEnabled = FullContextButton.IsEnabled = hasPatch;
         LessContextButton.IsEnabled = adjustContext && _diffContext > 0;

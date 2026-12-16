@@ -3,25 +3,45 @@ using System.IO;
 using System.IO.Compression;
 using System.Xml;
 using System.Xml.Linq;
+using System.Security.Cryptography;
+using SharpCompress.Archives;
+using SharpCompress.Readers;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace DevWorkbench.Desktop;
 
 internal static class StructuredFileComparison
 {
     private const int MaxItems = 30_000;
-    private const long MaxXmlBytes = 24 * 1024 * 1024;
+    private const long MaxExpandedBytes = 24 * 1024 * 1024;
     private const int MaxCellText = 32_767;
 
     internal static FileComparisonRow[] Compare(FileComparisonFormat format, FileComparisonSide before,
         FileComparisonSide after, CancellationToken token)
     {
-        if (format == FileComparisonFormat.Word)
-            return CompareParagraphs(Read(before, WordParagraphs) ?? [], Read(after, WordParagraphs) ?? [], token);
+        if (format is FileComparisonFormat.Word or FileComparisonFormat.OpenDocument)
+        {
+            Func<ZipArchive, string[]> extract = format == FileComparisonFormat.Word ? WordParagraphs : OpenDocumentParagraphs;
+            return CompareParagraphs(Read(before, extract) ?? [], Read(after, extract) ?? [], token);
+        }
 
-        Func<ZipArchive, Dictionary<string, string>> read = format == FileComparisonFormat.Excel
-            ? archive => ExcelCells(archive, token) : archive => ArchiveEntries(archive, token);
-        var left = Read(before, read) ?? new(StringComparer.Ordinal);
-        var right = Read(after, read) ?? new(StringComparer.Ordinal);
+        Dictionary<string, string> Items(FileComparisonSide side)
+        {
+            if (!side.Exists) return new(StringComparer.Ordinal);
+            token.ThrowIfCancellationRequested();
+            return format switch
+            {
+                FileComparisonFormat.Pdf => PdfPages(side.Bytes, token),
+                FileComparisonFormat.Compressed => CompressedEntries(side.Bytes, token),
+                FileComparisonFormat.Slides => Read(side, zip => Slides(zip, token))!,
+                FileComparisonFormat.Excel => Read(side, zip => ExcelCells(zip, token))!,
+                FileComparisonFormat.Archive => Read(side, zip => ArchiveEntries(zip, token))!,
+                _ => throw new NotSupportedException()
+            };
+        }
+        var left = Items(before);
+        var right = Items(after);
         var rows = new List<FileComparisonRow>();
         foreach (var key in left.Keys.Concat(right.Keys).Distinct(StringComparer.Ordinal))
         {
@@ -58,6 +78,132 @@ internal static class StructuredFileComparison
                 throw new InvalidDataException();
         }
         return entries;
+    }
+
+    private static Dictionary<string, string> CompressedEntries(byte[] bytes, CancellationToken token)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+
+        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        long remaining = MaxExpandedBytes;
+        var buffer = new byte[64 * 1024];
+        if (bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]))
+        {
+            using var archive = ArchiveFactory.OpenArchive(stream);
+            foreach (var entry in archive.Entries)
+                Add(entry, () => entry.OpenEntryStream());
+        }
+        else
+        {
+            IReader reader;
+            try { reader = ReaderFactory.OpenReader(stream); }
+            catch (SharpCompress.Common.InvalidFormatException)
+            {
+                // A single compressed stream may not contain a TAR archive.
+                using var source = new MemoryStream(bytes, writable: false);
+                using Stream decoded = bytes.AsSpan().StartsWith("BZh"u8)
+                    ? SharpCompress.Compressors.BZip2.BZip2Stream.Create(source,
+                        SharpCompress.Compressors.CompressionMode.Decompress, decompressConcatenated: true)
+                    : bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0])
+                        ? new SharpCompress.Compressors.Xz.XZStream(source) : throw new InvalidDataException();
+                entries.Add(UiText.Get("压缩内容"), Digest(decoded));
+                return entries;
+            }
+            using (reader)
+            {
+                while (reader.MoveToNextEntry())
+                    Add(reader.Entry, () => reader.OpenEntryStream());
+            }
+        }
+        return entries;
+
+        void Add(SharpCompress.Common.IEntry entry, Func<Stream> open)
+        {
+            token.ThrowIfCancellationRequested();
+            if (entries.Count >= MaxItems || entry.IsEncrypted)
+                throw new InvalidDataException();
+            var name = string.IsNullOrEmpty(entry.Key) ? UiText.Get("压缩内容") : entry.Key;
+            string value;
+            if (entry.IsDirectory)
+                value = UiText.Get("目录");
+            else if (entry.LinkTarget is { Length: > 0 } link)
+                value = "→ " + link;
+            else
+            {
+                if (entry.Size > remaining) throw new InvalidDataException();
+                using var input = open();
+                value = Digest(input);
+            }
+            if (!entries.TryAdd(name, value)) throw new InvalidDataException();
+        }
+
+        string Digest(Stream input)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            long length = 0;
+            while (input.Read(buffer) is var count && count > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                remaining -= count;
+                if (remaining < 0) throw new InvalidDataException();
+                hash.AppendData(buffer, 0, count);
+                length += count;
+            }
+            return $"{UiText.Format("{0:N0} 字节", length)} · SHA-256 {Convert.ToHexString(hash.GetHashAndReset())}";
+        }
+    }
+
+    private static Dictionary<string, string> PdfPages(byte[] bytes, CancellationToken token)
+    {
+        using var pdf = PdfDocument.Open(bytes);
+        if (pdf.NumberOfPages > MaxItems) throw new InvalidDataException();
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        long remaining = MaxExpandedBytes;
+        foreach (var page in pdf.GetPages())
+        {
+            token.ThrowIfCancellationRequested();
+            var text = ContentOrderTextExtractor.GetText(page);
+            remaining -= text.Length;
+            if (remaining < 0) throw new InvalidDataException();
+            result.Add(UiText.Format("第 {0} 页", page.Number), text);
+        }
+        return result;
+    }
+
+    private static string[] OpenDocumentParagraphs(ZipArchive archive)
+    {
+        XNamespace text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+        XNamespace office = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+        var body = new OfficePackage(archive).Read("content.xml").Root?.Element(office + "body")
+            ?? throw new InvalidDataException();
+        return body.Descendants().Where(node => node.Name == text + "p" || node.Name == text + "h")
+            .Take(MaxItems + 1).Select(node => node.Value).ToArray();
+    }
+
+    private static Dictionary<string, string> Slides(ZipArchive archive, CancellationToken token)
+    {
+        var package = new OfficePackage(archive);
+        var presentation = package.Read("ppt/presentation.xml").Root ?? throw new InvalidDataException();
+        var links = package.Read("ppt/_rels/presentation.xml.rels").Root ?? throw new InvalidDataException();
+        var targets = links.Elements().Where(e => (string?)e.Attribute("TargetMode") != "External"
+                && ((string?)e.Attribute("Type"))?.EndsWith("/slide", StringComparison.Ordinal) == true)
+            .ToDictionary(e => (string?)e.Attribute("Id") ?? throw new InvalidDataException(),
+                e => (string?)e.Attribute("Target") ?? throw new InvalidDataException(), StringComparer.Ordinal);
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var slide in presentation.Descendants(presentation.Name.Namespace + "sldId"))
+        {
+            token.ThrowIfCancellationRequested();
+            var id = slide.Attributes().FirstOrDefault(a => a.Name.LocalName == "id" && a.Name.Namespace != XNamespace.None)?.Value;
+            if (id is null || !targets.TryGetValue(id, out var target) || ++index > MaxItems)
+                throw new InvalidDataException();
+            var path = target.StartsWith('/') ? target[1..] : "ppt/" + target;
+            var doc = package.Read(path);
+            var paragraphs = doc.Descendants().Where(e => e.Name.LocalName == "p").Select(p =>
+                string.Concat(p.Descendants().Where(element => element.Name.LocalName == "t").Select(t => t.Value)));
+            result.Add(UiText.Format("幻灯片 {0}", index), string.Join('\n', paragraphs));
+        }
+        return result;
     }
 
     private static string[] WordParagraphs(ZipArchive archive)
@@ -210,7 +356,7 @@ internal static class StructuredFileComparison
 
     private sealed class OfficePackage(ZipArchive archive)
     {
-        private long _remainingBytes = MaxXmlBytes;
+        private long _remainingBytes = MaxExpandedBytes;
 
         internal XDocument Read(string path)
         {

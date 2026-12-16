@@ -14,7 +14,10 @@ public partial class VcsView
     {
         var label = result.Format switch
         {
-            FileComparisonFormat.Archive => "压缩包对比",
+            FileComparisonFormat.Slides => "PowerPoint 幻灯片对比",
+            FileComparisonFormat.OpenDocument => "OpenDocument 正文对比",
+            FileComparisonFormat.Pdf => "PDF 逐页文本对比",
+            FileComparisonFormat.Archive or FileComparisonFormat.Compressed => "压缩包对比",
             FileComparisonFormat.Word => "Word 正文对比",
             FileComparisonFormat.Excel => "Excel 单元格对比",
             _ => "十六进制对比"

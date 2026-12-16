@@ -184,7 +184,7 @@ public partial class VcsView
     }
 
     private async Task RunWriteAsync(VcsRepository repository, string operation,
-        Func<CancellationToken, Task<string>> write, bool committed = false, string? checkedOutBranch = null)
+        Func<CancellationToken, Task<string>> write, bool committed = false, string? checkedOutBranch = null, bool showResult = false)
     {
         if (_closed || _writing)
             return;
@@ -245,6 +245,9 @@ public partial class VcsView
                 _rememberedCommit = null;
                 ResetHistoryScope();
             }
+            if (showResult)
+                WorkbenchMessage.Show(Window.GetWindow(this), result, operation, MessageBoxButton.OK,
+                    outcome == VcsOperationResult.Succeeded ? MessageBoxImage.Information : MessageBoxImage.Warning);
             LoadRepository();
         }
     }

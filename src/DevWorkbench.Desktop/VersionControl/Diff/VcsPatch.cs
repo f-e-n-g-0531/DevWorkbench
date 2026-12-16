@@ -6,6 +6,10 @@ internal enum DiffEncoding { Auto, Utf8, Gbk }
 
 internal sealed record VcsPatch(string Content, bool IsRaw = true, (string Target, string? Revision)? SvnBase = null)
 {
+    internal static readonly VcsPatch ContentPreview = new("", IsRaw: false) { RequiresContentRead = true };
+    private bool RequiresContentRead { get; init; }
+    internal bool IsTextPreview { get; init; }
+    internal bool EncodingFallback { get; init; }
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly Encoding Gbk = LegacyEncoding(936);
     private static readonly Encoding Gb18030 = LegacyEncoding(54936);
@@ -13,15 +17,33 @@ internal sealed record VcsPatch(string Content, bool IsRaw = true, (string Targe
     // Latin-1 maps command stdout one to one. The original bytes are used for Git apply and patch export.
     public byte[] GetBytes() => Encoding.Latin1.GetBytes(Content);
 
+    // Only the four metadata lines may be replaced by the path summary. Keep mode changes
+    // and multi-file patches visible, even if one of their files is a complete rename.
+    internal bool IsPureRename
+    {
+        get
+        {
+            if (!IsRaw || !Content.StartsWith("diff --git ", StringComparison.Ordinal))
+                return false;
+            var lines = Content.AsSpan().TrimEnd("\r\n").EnumerateLines();
+            return lines.MoveNext()
+                && lines.MoveNext() && lines.Current is "similarity index 100%"
+                && lines.MoveNext() && lines.Current.StartsWith("rename from ", StringComparison.Ordinal)
+                && lines.MoveNext() && lines.Current.StartsWith("rename to ", StringComparison.Ordinal)
+                && !lines.MoveNext();
+        }
+    }
+
     internal bool IsBinary
     {
         get
         {
             if (!IsRaw)
-                return Content == UiText.Get("二进制文件。");
+                return RequiresContentRead;
             foreach (var line in Content.AsSpan().EnumerateLines())
             {
-                if (line is "GIT binary patch" || line.StartsWith("(svn:mime-type = ", StringComparison.Ordinal)
+                if (line is "GIT binary patch" or "Cannot display: file marked as a binary type."
+                    || line.StartsWith("svn:mime-type = ", StringComparison.Ordinal) || line.StartsWith("(svn:mime-type = ", StringComparison.Ordinal)
                     || line.StartsWith("Binary files ", StringComparison.Ordinal)
                     && line.EndsWith(" differ", StringComparison.Ordinal))
                     return true;

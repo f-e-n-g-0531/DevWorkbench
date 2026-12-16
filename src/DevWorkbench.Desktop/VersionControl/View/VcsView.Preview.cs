@@ -7,6 +7,19 @@ namespace DevWorkbench.Desktop;
 
 public partial class VcsView
 {
+    private FileComparison? _decodedComparison;
+    private bool _pureRename;
+    private HistoryFileVersion? _renameVersion;
+
+    private void ViewRenamedFile(object sender, RoutedEventArgs e)
+    {
+        if (_renameVersion is not { } version || RepositoryTabs.SelectedItem is not VcsRepository repository)
+            return;
+        var encoding = CurrentDiffEncoding;
+        ShowFileDetails(version.Path, "文件内容",
+            (mode, token) => VcsReader.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
+    }
+
     private async void LoadFile(bool keepPreview = false)
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository repository || _previewFile is not { } file)
@@ -47,7 +60,8 @@ public partial class VcsView
             SetDiffTitle(file);
         }
         var existingPatch = keepPreview && encoding == _displayedDiffEncoding && comparison == _diffComparison ? _previewPatch : null;
-        var previousComparison = _fileComparison;
+        var previousComparison = _fileComparison ?? (existingPatch is not null && options == _loadedDiffOptions
+            ? _decodedComparison : null);
         await _read.RunAsync<(VcsPatch? Patch, DecodedDiff? Preview, FileComparison? Files)>(async token =>
         {
             if (format is { } known)
@@ -55,15 +69,22 @@ public partial class VcsView
             var patch = pair is null
                 ? await VcsReader.PatchAsync(repository, file, commit, token, parent?.Id, options).ConfigureAwait(false)
                 : await VcsReader.ComparePatchAsync(repository, pair, file, token, options).ConfigureAwait(false);
-            if (canCompare && patch.IsBinary)
-                return (null, null, await CompareContents(FileComparisonFormat.Binary, token));
-            return (patch, patch == existingPatch ? null : await DecodeDiffAsync(repository, patch, encoding, token), null);
+            FileComparison? decoded = null;
+            if (canCompare && (patch.IsBinary || patch.Content.Contains('\0')))
+            {
+                var detected = await CompareContents(FileComparisonFormat.DetectText, token);
+                if (detected.TextPreview is not { } preview)
+                    return (null, null, detected);
+                decoded = detected;
+                patch = preview;
+            }
+            return (patch, patch == existingPatch ? null : await DecodeDiffAsync(repository, patch, encoding, token), decoded);
         }, result =>
         {
             _refreshingPreview = false;
             _loadedDiffOptions = options;
             DiffStatus.ToolTip = null;
-            if (result.Files is { } files)
+            if (result.Files is { TextPreview: null } files)
             {
                 if (_previewPatch is not null)
                 {
@@ -74,6 +95,7 @@ public partial class VcsView
                 ShowFileComparison(files, comparison);
                 return;
             }
+            _decodedComparison = result.Files;
             if (_fileComparison is not null)
                 ClearFileComparison();
             if (result.Preview is null)
@@ -83,8 +105,19 @@ public partial class VcsView
                 return;
             }
             _previewPatch = result.Patch;
+            _pureRename = repository.Kind == RepositoryKind.Git && file.OldPath is not null
+                && result.Patch is { IsPureRename: true };
+            _renameVersion = _pureRename ? versions.After : null;
+            if (_pureRename)
+            {
+                RenameFrom.Text = file.OldPath;
+                RenameTo.Text = file.Path;
+                RenameContent.Visibility = _renameVersion is null ? Visibility.Collapsed : Visibility.Visible;
+            }
+            if (file.OldPath is not null)
+                SetDiffTitle(file);
             _diffComparison = comparison;
-            EncodingChoice.IsEnabled = result.Patch is { IsRaw: true, Content.Length: > 0 };
+            EncodingChoice.IsEnabled = result.Patch is { IsRaw: true, Content.Length: > 0 } or { IsTextPreview: true };
             RenderPatch(result.Preview, encoding, keepPosition: keepPreview);
         }, message =>
         {
@@ -105,7 +138,7 @@ public partial class VcsView
 
         async Task<FileComparison> CompareContents(FileComparisonFormat kind, CancellationToken token) =>
             await VcsReader.ReadFileComparisonAsync(repository, file, versions, pair?.ToWorkingTree == true,
-                kind, previousComparison, token).ConfigureAwait(false);
+                kind, previousComparison, token, encoding, options).ConfigureAwait(false);
     }
 
     private async void ChangePatchEncoding(object sender, SelectionChangedEventArgs e)
@@ -121,7 +154,7 @@ public partial class VcsView
         }
         if (_previewPatch is not { } patch || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
-        if (_refreshingPreview)
+        if (_refreshingPreview || patch.IsTextPreview)
         {
             LoadFile(keepPreview: true);
             return;
@@ -196,6 +229,9 @@ public partial class VcsView
 
     private void UpdateDiffStatus() =>
         DiffStatus.Text = !_hasDiff ? UiText.Get("此文件没有可显示的文本差异。")
+            : _previewPatch is { EncodingFallback: true } ? UiText.Format("{0} · 所选编码无法解码，已自动识别", _diffComparison)
+            : _previewPatch is { IsTextPreview: true } ? UiText.Format("{0} · 解码文本预览", _diffComparison)
+            : _pureRename ? _diffComparison
             : _patchDecodingErrors ? UiText.Format("{0} · 部分文字无法解码，可切换编码", _diffComparison)
             : _pairedDiff.Length > 0 ? _diffComparison : UiText.Format("{0} · 统一差异", _diffComparison);
 
@@ -208,12 +244,15 @@ public partial class VcsView
         DiffTitle.ToolTip = _diffFileLabel;
         var path = file?.Path.TrimEnd('/') ?? "";
         var slash = path.LastIndexOf('/');
-        DiffDirectory.Text = file?.OldPath is not null ? file.Label : slash > 0 ? path[..slash] : "";
+        DiffDirectory.Text = _pureRename ? "" : file?.OldPath is not null ? file.Label : slash > 0 ? path[..slash] : "";
     }
 
     private void ResetDiff(string message)
     {
         _hasDiff = false;
+        _decodedComparison = null;
+        _pureRename = false;
+        _renameVersion = null;
         ClearFileComparison();
         ClearImagePreview();
         _refreshingPreview = false;

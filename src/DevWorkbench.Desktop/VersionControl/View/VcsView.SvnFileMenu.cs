@@ -136,6 +136,24 @@ public partial class VcsView
                 (mode, token) => VcsReader.HistoryFileDetailsAsync(repository, baseline!, mode, encoding, token));
         }
 
+        if (ready && validPaths && files.All(item => item.Area != ChangeArea.Untracked))
+        {
+            AddMenuItem(menu, "SvnUpdatePaths", UiText.Get("更新所选路径…"),
+                async () => await UpdateSvnPathsAsync(repository, files.Select(item => item.Path).ToArray()));
+            if (files is [var selected])
+            {
+                AddMenuItem(menu, "SvnDetails", UiText.Get("信息与属性…"), () => ShowSvnDetails(repository, selected.Path));
+                if (selected.Status is "M" or "U" && File.Exists(paths[0]))
+                {
+                    AddMenuItem(menu, "SvnLock", UiText.Get("锁定文件…"),
+                        async () => await ChangeSvnLockAsync(repository, selected.Path, false));
+                    AddMenuItem(menu, "SvnUnlock", UiText.Get("解除文件锁…"),
+                        async () => await ChangeSvnLockAsync(repository, selected.Path, true));
+                }
+            }
+            menu.Items.Add(new Separator());
+        }
+
         AddMenuItem(menu, "FileContextStage", UiText.Get("加入版本控制"),
             async () => await Write(UiText.Get("加入版本控制"), async token =>
             {

@@ -80,6 +80,13 @@ public partial class VcsView
             if (untracked.Length > 0)
                 AddMenuItem(menu, "FolderContextStage", UiText.Get("加入版本控制"),
                     async () => await Write("加入版本控制", token => VcsReader.AddSvnFolderChangesAsync(repository, untracked, token)));
+            if (!untracked.Any(file => file.IsDirectory && folders.Contains(file.Path.TrimEnd('/'), StringComparer.Ordinal)))
+            {
+                AddMenuItem(menu, "SvnFolderUpdate", UiText.Get("更新所选路径…"),
+                    async () => await UpdateSvnPathsAsync(repository, folders));
+                if (folders.Length == 1)
+                    AddMenuItem(menu, "SvnFolderDetails", UiText.Get("信息与属性…"), () => ShowSvnDetails(repository, folders[0]));
+            }
             var untrackedFolders = untracked.Where(file => file.IsDirectory
                 && folders.Contains(file.Path.TrimEnd('/'), StringComparer.Ordinal)).ToArray();
             AddDeleteUntrackedMenuItem(menu, repository, untrackedFolders, ready);

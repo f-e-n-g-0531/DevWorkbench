@@ -1075,6 +1075,44 @@
                                     </Canvas>
                                     <ScrollBar x:Name="SplitDiffHorizontalScroll" Grid.Row="1" Orientation="Horizontal"
                                                SmallChange="24" Visibility="Collapsed" />
+                                    <ScrollViewer x:Name="RenameSummary" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel Margin="18,16" MaxWidth="900" HorizontalAlignment="Left">
+                                            <DockPanel Margin="0,0,0,10">
+                                                <local:WorkbenchIcon Data="{StaticResource IconFolderOpen}" Margin="0,0,8,0" />
+                                                <TextBlock Text="{local:Text '仅路径变更，文件内容未修改'}" FontSize="15"
+                                                           TextWrapping="Wrap" FontWeight="SemiBold" />
+                                            </DockPanel>
+                                            <Border Style="{StaticResource WorkbenchPane}" Padding="12,9">
+                                                <Grid>
+                                                    <Grid.Resources>
+                                                        <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                                            <Setter Property="IsReadOnly" Value="True" />
+                                                            <Setter Property="TextWrapping" Value="Wrap" />
+                                                            <Setter Property="Padding" Value="0,5" />
+                                                            <Setter Property="BorderThickness" Value="0" />
+                                                            <Setter Property="Background" Value="Transparent" />
+                                                            <Setter Property="FontFamily" Value="Consolas, Microsoft YaHei UI" />
+                                                        </Style>
+                                                    </Grid.Resources>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <TextBlock Margin="0,5,16,0" Text="{local:Text '原路径'}" Foreground="{DynamicResource WorkbenchMuted}" />
+                                                    <TextBlock Grid.Row="1" Margin="0,5,16,0" Text="{local:Text '新路径'}" Foreground="{DynamicResource WorkbenchAccent}" />
+                                                    <TextBox Grid.Column="1" x:Name="RenameFrom" AutomationProperties.Name="{local:Text '原路径'}" />
+                                                    <TextBox Grid.Column="1" Grid.Row="1" x:Name="RenameTo" AutomationProperties.Name="{local:Text '新路径'}" />
+                                                </Grid>
+                                            </Border>
+                                            <Button x:Name="RenameContent" Click="ViewRenamedFile" HorizontalAlignment="Left"
+                                                    Margin="0,12,0,0" Content="{local:Text '查看文件内容'}" Tag="{StaticResource IconChanges}"
+                                                    ContentTemplate="{StaticResource IconButtonContent}" />
+                                        </StackPanel>
+                                    </ScrollViewer>
                                     <TextBox x:Name="RawDiff" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Padding="8"
                                              BorderThickness="0" Visibility="Collapsed" AutomationProperties.Name="{local:Text '统一差异正文'}"
                                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />

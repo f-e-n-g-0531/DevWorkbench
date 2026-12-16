@@ -499,24 +499,14 @@ internal static partial class VcsReader
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             bufferSize: 4096, useAsync: true);
         if (file.Length > limit)
-            return new(UiText.Get("文件超过 256 KiB 预览上限。"), IsRaw: false);
+            return VcsPatch.ContentPreview;
         var bytes = new byte[limit + 1];
         var size = await file.ReadAtLeastAsync(bytes, bytes.Length, false, token);
-        if (size > limit)
-            return new(UiText.Get("文件超过 256 KiB 预览上限。"), IsRaw: false);
+        if (size > limit || bytes.AsSpan(0, size).Contains((byte)0)
+            || bytes.AsSpan(0, size).StartsWith((ReadOnlySpan<byte>)[0xff, 0xfe])
+            || bytes.AsSpan(0, size).StartsWith((ReadOnlySpan<byte>)[0xfe, 0xff]))
+            return VcsPatch.ContentPreview;
         var content = Encoding.Latin1.GetString(bytes, 0, size);
-        if (content.StartsWith("ÿþ", StringComparison.Ordinal) || content.StartsWith("þÿ", StringComparison.Ordinal)
-            || content.StartsWith("\0\0þÿ", StringComparison.Ordinal))
-        {
-            using var buffer = new MemoryStream(bytes, 0, size, writable: false);
-            using var reader = new StreamReader(buffer, RepositoryCommand.StrictUtf8, detectEncodingFromByteOrderMarks: true);
-            content = await reader.ReadToEndAsync(token);
-            if (content.Contains('\0'))
-                return new(UiText.Get("二进制文件。"), IsRaw: false);
-            content = Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(content));
-        }
-        else if (content.Contains('\0'))
-            return new(UiText.Get("二进制文件。"), IsRaw: false);
 
         var result = new StringBuilder(Encoding.Latin1.GetString(Encoding.UTF8.GetBytes($"--- /dev/null\n+++ {name}\n")));
         using var lines = new StringReader(content);

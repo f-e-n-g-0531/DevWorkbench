@@ -221,6 +221,12 @@ public partial class MainWindow : Window
     private void ShowGitTree(object sender, RoutedEventArgs e) => Vcs.ShowGitTree(sender, e);
     private void RebaseInteractively(object sender, RoutedEventArgs e) => Vcs.RebaseInteractively(sender, e);
     private void ShowGitHubNotifications(object sender, RoutedEventArgs e) => Vcs.ShowGitHubNotifications(sender, e);
+    private async void RunSvnAction(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string action })
+            await Vcs.RunSvnActionAsync(action);
+    }
+
     private async void UpdateSvn(object sender, RoutedEventArgs e) => await Vcs.UpdateSvnAsync();
     private void ShowSvnChanges(object sender, RoutedEventArgs e) => Vcs.ShowSvnView(history: false);
     private void ShowSvnHistory(object sender, RoutedEventArgs e) => Vcs.ShowSvnView(history: true);

@@ -6,7 +6,7 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
-internal enum FileComparisonFormat { Binary, Archive, Word, Excel }
+internal enum FileComparisonFormat { Binary, DetectText, Archive, Compressed, Word, Excel, Slides, OpenDocument, Pdf }
 
 internal sealed record FileComparisonRow(string Item, string? Before, string? After)
 {
@@ -22,7 +22,7 @@ internal sealed record FileComparisonSide(long Length, string? Hash, byte[] Byte
 }
 
 internal sealed record FileComparison(FileComparisonFormat Format, FileComparisonSide Before, FileComparisonSide After,
-    FileComparisonRow[] Rows, string Notice);
+    FileComparisonRow[] Rows, string Notice, VcsPatch? TextPreview = null);
 
 internal static partial class VcsReader
 {
@@ -34,10 +34,17 @@ internal static partial class VcsReader
 
     internal static FileComparisonFormat? KnownFileComparisonFormat(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
-        ".zip" or ".jar" or ".apk" or ".nupkg" or ".vsix" or ".epub" => FileComparisonFormat.Archive,
-        ".docx" or ".docm" => FileComparisonFormat.Word,
-        ".xlsx" or ".xlsm" => FileComparisonFormat.Excel,
-        ".pdf" or ".doc" or ".xls" or ".ppt" or ".pptx" or ".rar" or ".7z" or ".gz" or ".tar"
+        ".zip" or ".zipx" or ".jar" or ".war" or ".ear" or ".aar" or ".apk" or ".aab" or ".ipa"
+            or ".whl" or ".nupkg" or ".snupkg" or ".vsix" or ".epub" or ".xpi" or ".kmz" or ".cbz"
+            or ".msix" or ".appx" or ".xps" or ".oxps" => FileComparisonFormat.Archive,
+        ".rar" or ".7z" or ".tar" or ".gz" or ".tgz" or ".bz2" or ".tbz2" or ".xz" or ".txz"
+            or ".cbr" or ".unitypackage" or ".zst" or ".tzst" or ".lz" or ".tarz" or ".arj" or ".arc" => FileComparisonFormat.Compressed,
+        ".docx" or ".docm" or ".dotx" or ".dotm" => FileComparisonFormat.Word,
+        ".xlsx" or ".xlsm" or ".xltx" or ".xltm" => FileComparisonFormat.Excel,
+        ".pptx" or ".pptm" or ".ppsx" or ".ppsm" or ".potx" or ".potm" => FileComparisonFormat.Slides,
+        ".odt" or ".ods" or ".odp" or ".odg" or ".ott" or ".ots" or ".otp" => FileComparisonFormat.OpenDocument,
+        ".pdf" => FileComparisonFormat.Pdf,
+        ".doc" or ".xls" or ".ppt"
             or ".mp3" or ".wav" or ".flac" or ".ogg" or ".mp4" or ".mkv" or ".mov" or ".avi" or ".webm"
             or ".exe" or ".dll" or ".pdb" or ".so" or ".assetbundle" or ".bin" => FileComparisonFormat.Binary,
         _ => null
@@ -60,10 +67,16 @@ internal static partial class VcsReader
 
     internal static async Task<FileComparison> ReadFileComparisonAsync(VcsRepository repository, VcsChange file,
         (HistoryFileVersion? Before, HistoryFileVersion? After) history, bool toWorkingTree,
-        FileComparisonFormat format, FileComparison? previous, CancellationToken token)
+        FileComparisonFormat format, FileComparison? previous, CancellationToken token,
+        DiffEncoding encoding = DiffEncoding.Auto, DiffOptions? options = null)
     {
         var (from, to, working) = ComparisonSources(repository, file, history, toWorkingTree);
-        var limit = format == FileComparisonFormat.Binary ? HexPreviewBytes : StructuredPreviewBytes;
+        var limit = format switch
+        {
+            FileComparisonFormat.Binary => HexPreviewBytes,
+            FileComparisonFormat.DetectText => DecodedTextComparison.Limit,
+            _ => StructuredPreviewBytes
+        };
         var before = await ReadSideAsync(from, false);
         var after = await ReadSideAsync(to, working);
         if (previous is not null && Matches(before, previous.Before) && Matches(after, previous.After))
@@ -73,7 +86,14 @@ internal static partial class VcsReader
             return new(FileComparisonFormat.Binary, WithoutBytes(before), WithoutBytes(after), [],
                 UiText.Get("读取不完整，无法判断差异。"));
         if (before.Exists && before.Hash == after.Hash)
-            return new(format, WithoutBytes(before), WithoutBytes(after), [], UiText.Get("两侧文件内容完全相同。"));
+            return new(format == FileComparisonFormat.DetectText ? FileComparisonFormat.Binary : format,
+                WithoutBytes(before), WithoutBytes(after), [], UiText.Get("两侧文件内容完全相同。"));
+        if (format == FileComparisonFormat.DetectText)
+        {
+            var text = DecodedTextComparison.Compare(before, after, encoding, options ?? DiffOptions.Default, token);
+            return text is null ? HexComparison(before, after, "") :
+                new(format, WithoutBytes(before), WithoutBytes(after), [], "", text);
+        }
         if (format != FileComparisonFormat.Binary && Math.Max(before.Length, after.Length) <= StructuredPreviewBytes)
         {
             try
@@ -82,7 +102,8 @@ internal static partial class VcsReader
                 return new(format, WithoutBytes(before), WithoutBytes(after), rows, rows.Length == 0
                     ? UiText.Get("文件字节有变化，当前视图中的内容相同。") : "");
             }
-            catch (Exception error) when (error is InvalidDataException or IOException or System.Xml.XmlException or NotSupportedException)
+            // Parsers expose different exception types for malformed and password-protected documents.
+            catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
             {
                 return HexComparison(before, after, UiText.Get("无法解析文件结构，已切换到十六进制对比。"));
             }

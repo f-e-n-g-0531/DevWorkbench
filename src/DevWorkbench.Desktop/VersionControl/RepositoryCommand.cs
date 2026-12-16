@@ -37,8 +37,8 @@ internal static class RepositoryCommand
     {
         token.ThrowIfCancellationRequested();
         var git = repository.Kind == RepositoryKind.Git;
-        var authentication = authenticationOverride ?? (git || arguments[0] is not ("status" or "add")
-            ? repository.Credentials?.ResolveAuthentication(repository) : null);
+        var localOnly = !git && (arguments[0] == "add" || arguments[0] == "status" && !arguments.Contains("--show-updates"));
+        var authentication = authenticationOverride ?? (localOnly ? null : repository.Credentials?.ResolveAuthentication(repository));
         var svnPassword = git ? null : authentication?.Password;
         var executable = git ? "git.exe" : "svn.exe";
         var start = new ProcessStartInfo(executable)
@@ -50,7 +50,9 @@ internal static class RepositoryCommand
             RedirectStandardError = true,
             RedirectStandardInput = svnPassword is not null,
             StandardInputEncoding = svnPassword is not null ? StrictUtf8 : null,
-            StandardOutputEncoding = patchBytes || binary ? Encoding.Latin1 : Encoding.UTF8,
+            StandardOutputEncoding = patchBytes || binary ? Encoding.Latin1
+                : !git && !arguments.Contains("--xml") && arguments[0] is "info" or "proplist" or "merge" or "switch"
+                    or "lock" or "unlock" or "cleanup" or "update" ? NativeEncoding : Encoding.UTF8,
             StandardErrorEncoding = git ? Encoding.UTF8 : NativeEncoding
         };
         string[] defaults = git

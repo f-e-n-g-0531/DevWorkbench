@@ -135,6 +135,8 @@ public partial class VcsView
         {
             AddMenuItem(menu, "SvnRevisionUpdate", UiText.Format("更新工作副本到 {0}…", commit.Abbreviation),
                 async () => await UpdateSvnAsync(repository, commit), ready);
+            AddMenuItem(menu, "SvnRevisionReverse", UiText.Get("反向合并…"),
+                async () => await ReverseSvnRevisionAsync(repository, commit), ready && commit.Id != "0");
             AddMenuItem(menu, "SvnRevisionSavePatch", UiText.Get("另存为补丁…"),
                 async () => await SavePatchAsync(repository, UiText.Get("另存为补丁…").TrimEnd('…'),
                     $"{commit.Abbreviation}.patch", async (output, token) =>
