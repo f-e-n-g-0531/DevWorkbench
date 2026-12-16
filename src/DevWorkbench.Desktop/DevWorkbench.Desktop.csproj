@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../DevWorkbench.Client/DevWorkbench.Client.csproj" />
+    <ProjectReference Include="../DevWorkbench.TaskHost/DevWorkbench.TaskHost.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="DiffPlex" Version="1.9.0" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="SharpCompress" Version="0.50.12" />
@@ -17,4 +18,16 @@
     <Resource Include="Assets/DevWorkbench.ico" />
     <EmbeddedResource Include="English.json" LogicalName="DevWorkbench.English.json" />
   </ItemGroup>
+  <Target Name="CopyTaskHostToDesktopOutput" AfterTargets="Build">
+    <ItemGroup>
+      <TaskHostBuildFiles Include="$(MSBuildThisFileDirectory)../DevWorkbench.TaskHost/bin/$(Configuration)/$(TargetFramework)/*" />
+    </ItemGroup>
+    <MakeDir Directories="$(TargetDir)host" />
+    <Copy SourceFiles="@(TaskHostBuildFiles)" DestinationFolder="$(TargetDir)host" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <TaskHostNativeFiles Include="$(MSBuildThisFileDirectory)../DevWorkbench.TaskHost/bin/$(Configuration)/$(TargetFramework)/runtimes/win-x64/native/*" />
+    </ItemGroup>
+    <MakeDir Directories="$(TargetDir)host/runtimes/win-x64/native" />
+    <Copy SourceFiles="@(TaskHostNativeFiles)" DestinationFolder="$(TargetDir)host/runtimes/win-x64/native" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

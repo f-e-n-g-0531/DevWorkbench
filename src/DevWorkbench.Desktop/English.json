@@ -1115,5 +1115,11 @@
   "仅路径变更，文件内容未修改": "Path changed, file contents unchanged",
   "原路径": "Old path",
   "新路径": "New path",
-  "查看文件内容": "View file contents"
+  "查看文件内容": "View file contents",
+  "仓库排序方式": "Repository sort order",
+  "默认顺序": "Default order",
+  "名称升序": "Name ascending",
+  "名称降序": "Name descending",
+  "最近使用": "Recently used",
+  "使用频率": "Most used"
 }

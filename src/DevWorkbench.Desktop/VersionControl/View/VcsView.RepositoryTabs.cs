@@ -15,6 +15,7 @@ public partial class VcsView
     private CancellationTokenSource? _repositoryTabStatusRequest;
     private long? _lastRepositoryTabRefresh;
     private int _repositorySelectionVersion;
+    private Dictionary<string, RepositoryTabUsage> _repositoryTabUsage = new();
 
     private void SetUpRepositoryTabStatus()
     {

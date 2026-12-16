@@ -364,6 +364,16 @@
         </Grid.RowDefinitions>
         <Border x:Name="RepositoryBar" Visibility="Collapsed" Background="{DynamicResource WorkbenchSidebar}"
                 BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
+        <DockPanel LastChildFill="True">
+        <ComboBox x:Name="RepositorySort" DockPanel.Dock="Right" Width="145" Height="28" Margin="4,4,8,4"
+                  VerticalContentAlignment="Center" SelectionChanged="SelectRepositorySort"
+                  AutomationProperties.Name="{local:Text '仓库排序方式'}">
+            <ComboBoxItem Content="{local:Text '默认顺序'}" Tag="discovery" />
+            <ComboBoxItem Content="{local:Text '名称升序'}" Tag="name-ascending" />
+            <ComboBoxItem Content="{local:Text '名称降序'}" Tag="name-descending" />
+            <ComboBoxItem Content="{local:Text '最近使用'}" Tag="recent-use" />
+            <ComboBoxItem Content="{local:Text '使用频率'}" Tag="use-frequency" />
+        </ComboBox>
         <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="8,4,8,2"
                  SelectionChanged="SelectRepository"
                  ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -440,6 +450,7 @@
                 </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>
+        </DockPanel>
         </Border>
         <Border Grid.Row="1" MaxWidth="420" Margin="20" Padding="28" CornerRadius="10"
                 Background="{DynamicResource WorkbenchSidebar}" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="1"

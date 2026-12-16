@@ -12,6 +12,33 @@ internal sealed class RepositoryPreferences(HostProfile profile)
     internal const int DefaultRepositoryScanDepth = 1;
     private string DiffLayoutPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-layout.txt");
     private string DiffEncodingPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-encoding.txt");
+    private string RepositoryTabSortPath(Guid workspaceId) => Path.Combine(profile.DataRoot, $"desktop-repository-sort-{workspaceId:N}.txt");
+    private string RepositoryTabUsagePath(Guid workspaceId) => Path.Combine(profile.DataRoot, $"desktop-repository-usage-{workspaceId:N}.json");
+
+    internal string ReadRepositoryTabSort(Guid workspaceId) => PreferenceFile.Read(RepositoryTabSortPath(workspaceId)) ?? "discovery";
+
+    internal void RememberRepositoryTabSort(Guid workspaceId, string sort) => PreferenceFile.Write(RepositoryTabSortPath(workspaceId), sort);
+
+    internal Dictionary<string, RepositoryTabUsage> ReadRepositoryTabUsage(Guid workspaceId)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, RepositoryTabUsage>>(File.ReadAllText(RepositoryTabUsagePath(workspaceId))) ?? new();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new();
+        }
+    }
+
+    internal Dictionary<string, RepositoryTabUsage> RememberRepositoryTabUse(Guid workspaceId, string key)
+    {
+        var usage = ReadRepositoryTabUsage(workspaceId);
+        usage.TryGetValue(key, out var current);
+        usage[key] = new(DateTimeOffset.UtcNow, (current?.UseCount ?? 0) + 1);
+        PreferenceFile.Write(RepositoryTabUsagePath(workspaceId), JsonSerializer.Serialize(usage));
+        return usage;
+    }
 
     internal string? ReadDiffLayout() => PreferenceFile.Read(DiffLayoutPath);
 
@@ -134,3 +161,5 @@ internal sealed class RepositoryPreferences(HostProfile profile)
         return Path.Combine(profile.DataRoot, $"desktop-{setting}-{key}.json");
     }
 }
+
+internal sealed record RepositoryTabUsage(DateTimeOffset LastUsed, int UseCount);
