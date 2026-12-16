@@ -51,7 +51,8 @@ public partial class VcsView
                     // Keep a multi-selection when opening the menu on one of its rows.
                     if (row is ListBoxItem { IsSelected: false } fileRow)
                         ((ListBox)list).SelectedItem = fileRow.Content;
-                    if (row is DataGridRow { IsSelected: false } diffRow)
+                    if (row is DataGridRow { IsSelected: false } diffRow
+                        && (!ReferenceEquals(list, SideBySide) || !IsDiffTextRowSelected(diffRow.GetIndex())))
                         ((DataGrid)list).SelectedItem = diffRow.Item;
                 }
 
@@ -127,6 +128,9 @@ public partial class VcsView
         var list = (ListBox)owner;
         if (RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
+        var staged = ReferenceEquals(list, StagedFiles);
+        var history = !staged && HistoryView.IsChecked == true;
+        menu.Style = history ? (Style)FindResource("BranchMenu") : null;
         var selected = list.SelectedItems.OfType<VcsChange>().ToArray();
         if (selected.Length == 0)
         {
@@ -134,8 +138,7 @@ public partial class VcsView
                 AddGitFolderDeleteMenu(menu, repository);
             return;
         }
-        var staged = ReferenceEquals(list, StagedFiles);
-        if (!staged && HistoryView.IsChecked == true)
+        if (history)
         {
             PopulateHistoryFileMenu(menu, repository, selected);
             return;
@@ -196,19 +199,21 @@ public partial class VcsView
                 AddMenuItem(menu, "DiffContextCopyLines", UiText.Get("复制所选行"), () => CopyDiffRows(null));
         }
 
-        if (ReferenceEquals(owner, SideBySide) && ApplyHunkButton.Visibility == Visibility.Visible)
+        if (ReferenceEquals(owner, SideBySide) && SelectedDiffActions() is { } actions)
         {
+            var staged = _previewFile?.Area == ChangeArea.Staged;
+            var hasChanges = actions.Changes.Length > 0;
             menu.Items.Add(new Separator());
-            AddMenuItem(menu, "DiffContextApplyLines", (string)ApplyLinesButton.Content,
-                async () => await ApplyDiffSelection(linesOnly: true), ApplyLinesButton.IsEnabled);
-            AddMenuItem(menu, "DiffContextApplyHunk", (string)ApplyHunkButton.Content,
-                async () => await ApplyDiffSelection(linesOnly: false), ApplyHunkButton.IsEnabled);
-            if (_previewFile?.Area == ChangeArea.Working)
+            AddMenuItem(menu, "DiffContextApplyLines", UiText.Get(staged ? "取消暂存所选行" : "暂存所选行"),
+                async () => await ApplyDiffSelection(linesOnly: true), hasChanges);
+            AddMenuItem(menu, "DiffContextApplyHunk", UiText.Get(staged ? "取消暂存此块" : "暂存此块"),
+                async () => await ApplyDiffSelection(linesOnly: false));
+            if (!staged)
             {
                 AddMenuItem(menu, "DiffContextDiscardLines", UiText.Get("撤销所选行…"),
-                    async () => await ApplyDiffSelection(linesOnly: true, discard: true), ApplyLinesButton.IsEnabled);
+                    async () => await ApplyDiffSelection(linesOnly: true, discard: true), hasChanges);
                 AddMenuItem(menu, "DiffContextDiscardHunk", UiText.Get("撤销变更块…"),
-                    async () => await ApplyDiffSelection(linesOnly: false, discard: true), ApplyHunkButton.IsEnabled);
+                    async () => await ApplyDiffSelection(linesOnly: false, discard: true));
             }
         }
 

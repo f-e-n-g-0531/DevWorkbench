@@ -47,6 +47,7 @@ public partial class VcsView
         var oldWidth = Math.Clamp(requestedWidth, OldDiffColumn.MinWidth, totalWidth - NewDiffColumn.MinWidth);
         OldDiffColumn.Width = new DataGridLength(oldWidth / totalWidth, DataGridLengthUnitType.Star);
         NewDiffColumn.Width = new DataGridLength((totalWidth - oldWidth) / totalWidth, DataGridLengthUnitType.Star);
+        UpdateHunkButton();
     }
 
     private void UpdateSplitDiffHorizontalRange()

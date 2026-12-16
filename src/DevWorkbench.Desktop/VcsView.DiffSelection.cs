@@ -49,6 +49,9 @@ public partial class VcsView
 
     private bool HasDiffTextSelection => _diffTextRange is { } range && range.Anchor != range.End;
 
+    private bool IsDiffTextRowSelected(int index) => HasDiffTextSelection && _diffTextRange is { } range
+        && index >= range.First.Row && index <= range.Last.Row;
+
     private void BeginDiffTextSelection(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left)
@@ -81,6 +84,7 @@ public partial class VcsView
         _dragAnchor = (side, point);
         _diffTextRange = new(side, point, point);
         box.Select(point.Offset, 0);
+        UpdateHunkButton();
     }
 
     private void DragDiffTextSelection(object sender, MouseEventArgs e)
@@ -221,6 +225,7 @@ public partial class VcsView
         _diffDragScroll?.Stop();
         if (DiffTextSurface.IsMouseCaptured)
             DiffTextSurface.ReleaseMouseCapture();
+        UpdateHunkButton();
     }
 
     private void ResetDiffTextSelection()
@@ -230,6 +235,7 @@ public partial class VcsView
         _diffRowsHost = null;
         _diffTextRange = null;
         RefreshDiffTextHighlights();
+        UpdateHunkButton();
     }
 
     private void LoadDiffCodeBox(object sender, RoutedEventArgs e)

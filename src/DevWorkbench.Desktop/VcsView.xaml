@@ -301,6 +301,13 @@
             <Setter Property="ContentTemplate" Value="{StaticResource IconOnlyContent}" />
             <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
         </Style>
+        <Style x:Key="DiffSelectionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="7,2" />
+            <Setter Property="MinHeight" Value="21" />
+            <Setter Property="BorderBrush" Value="{DynamicResource WorkbenchStrongLine}" />
+            <Setter Property="AutomationProperties.HelpText" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
+        </Style>
         <Style x:Key="RemovedText" TargetType="TextBox" BasedOn="{StaticResource SelectableDiffText}">
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Removed}" Value="True">
@@ -877,10 +884,6 @@
                                 <Border DockPanel.Dock="Top" Padding="10,6" Background="{DynamicResource WorkbenchSidebar}"
                                         BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
                                     <DockPanel>
-                                        <Button x:Name="ApplyHunkButton" VerticalAlignment="Center" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
-                                                Content="{local:Text '暂存此块'}" Click="ApplyHunk" Visibility="Collapsed" />
-                                        <Button x:Name="ApplyLinesButton" VerticalAlignment="Center" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
-                                                Content="{local:Text '暂存所选行'}" Click="ApplyLines" Visibility="Collapsed" />
                                         <Button x:Name="ResolveConflictButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
                                                 Content="{local:Text '解决冲突…'}" Click="ResolveConflict" Visibility="Collapsed" />
                                         <local:WorkbenchIcon DockPanel.Dock="Left" Data="{StaticResource IconCompare}" Margin="0,2,8,0"
@@ -1080,6 +1083,16 @@
                                             </ControlTemplate>
                                         </Thumb.Template>
                                     </Thumb>
+                                    <Canvas x:Name="DiffActionOverlay" ClipToBounds="True">
+                                        <Border x:Name="DiffActionOutline" IsHitTestVisible="False" Visibility="Collapsed"
+                                                BorderBrush="{DynamicResource WorkbenchAccent}" BorderThickness="0,1,0,1" />
+                                        <StackPanel x:Name="DiffActionButtons" Orientation="Horizontal" Visibility="Collapsed">
+                                            <Button x:Name="ApplyHunkButton" Style="{StaticResource DiffSelectionButton}" Click="ApplyHunk" />
+                                            <Button x:Name="ApplyLinesButton" Style="{StaticResource DiffSelectionButton}" Click="ApplyLines" />
+                                            <Button x:Name="DiscardDiffButton" Style="{StaticResource DiffSelectionButton}" Margin="4,0,0,0"
+                                                    Content="{local:Text '丢弃…'}" Click="DiscardDiffSelection" />
+                                        </StackPanel>
+                                    </Canvas>
                                     <ScrollBar x:Name="SplitDiffHorizontalScroll" Grid.Row="1" Orientation="Horizontal"
                                                SmallChange="24" Visibility="Collapsed" />
                                     <TextBox x:Name="RawDiff" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Padding="8"

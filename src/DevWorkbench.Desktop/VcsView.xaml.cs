@@ -58,6 +58,7 @@ public partial class VcsView : UserControl
         SetUpSplitDiffDivider();
         SetUpContextMenus();
         SetUpDiffTextSelection();
+        SetUpDiffActions();
         _fileFilterTimer.Tick += ApplyPendingFileFilter;
         _referenceFilterTimer.Tick += ApplyPendingReferenceFilter;
     }
@@ -75,6 +76,7 @@ public partial class VcsView : UserControl
         FocusDiffButton.Content = UiText.Get(_diffFocused ? "退出专注" : "专注对比");
         ExpandHistoryDetail.ToolTip = UiText.Get(_historyDetailMaximized ? "恢复提交历史" : "最大化提交详情");
         UpdateDiffTools();
+        UpdateHunkButton();
         if (_diffFileLabel is null)
             DiffTitle.Text = UiText.Get("文件差异");
         if (_previewPatch is not null)

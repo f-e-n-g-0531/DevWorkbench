@@ -727,6 +727,9 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await WaitValue(window, "RawDiff", "新版着色参数", token);
     await SelectDiffLayout(window, "左右对照", token);
     await SelectDiffRow(window, "\uFEFF新版着色参数", token);
+    var encodedDiffGrid = (GridPattern)(await Control(window, "SideBySide", token)).GetCurrentPattern(GridPattern.Pattern);
+    var encodedHunk = TreeWalker.ControlViewWalker.GetParent(encodedDiffGrid.GetItem(0, 1));
+    ((SelectionItemPattern)encodedHunk.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
     await Invoke(window, "ApplyHunkButton", token);
     await WaitOperation(app, window, "已暂存所选变更块。", token);
     var expectedBlob = await RunTool("git", workspace, token, "hash-object", "--no-filters", encodingPath);
