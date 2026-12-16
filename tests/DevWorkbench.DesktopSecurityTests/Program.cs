@@ -3,6 +3,7 @@ using System.IO;
 var root = Path.Combine(Path.GetTempPath(), $"DevWorkbench-stash-tests-{Guid.NewGuid():N}");
 try
 {
+    ChangeTreeChecks.Verify();
     await StashActions.TestAsync(root);
     return 0;
 }

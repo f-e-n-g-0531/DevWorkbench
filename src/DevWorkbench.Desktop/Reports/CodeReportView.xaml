@@ -1,0 +1,133 @@
+<UserControl x:Class="DevWorkbench.Desktop.CodeReportView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:DevWorkbench.Desktop">
+    <UserControl.Resources>
+        <Style x:Key="RevisionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Margin" Value="4,3" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="Background" Value="{DynamicResource WorkbenchInput}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="ContentTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <DockPanel>
+                            <Path DockPanel.Dock="Right" Data="M0,0 L3,3 L6,0" Margin="5,0,2,0" VerticalAlignment="Center"
+                                  Stroke="{DynamicResource WorkbenchMuted}" StrokeThickness="1.3" />
+                            <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+    <Grid Background="{DynamicResource WorkbenchSidebar}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <DockPanel Margin="14,11,14,4">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="ScanButton" Tag="{StaticResource IconRefresh}" ContentTemplate="{StaticResource IconButtonContent}"
+                         Content="{local:Text '扫描项目'}" Click="ScanProjects" Margin="0,0,6,0" Style="{StaticResource ToolbarButton}" />
+                <Button x:Name="GenerateButton" Click="GenerateReport" Margin="0,0,6,0"
+                        Tag="{StaticResource IconCompare}" ContentTemplate="{StaticResource IconButtonContent}" Style="{StaticResource PrimaryButton}" />
+                <Button x:Name="AnalyzeButton" Content="{local:Text '生成 AI 报告'}" Click="AnalyzeReport"
+                        Tag="{StaticResource IconChanges}" ContentTemplate="{StaticResource IconButtonContent}" />
+                <Border Background="{DynamicResource WorkbenchLine}" Width="1" Height="18" Margin="12,0,6,0" />
+                <Button x:Name="HistoryButton" Tag="{StaticResource IconHistory}" ContentTemplate="{StaticResource IconButtonContent}"
+                         Content="{local:Text '报告历史'}" Click="ShowReportHistory" Style="{StaticResource ToolbarButton}" />
+                <Button x:Name="CancelButton" Content="{local:Text '取消'}" Click="CancelRequest" Margin="0,0,6,0" />
+                <Button x:Name="ExportButton" Tag="{StaticResource IconFetch}" ContentTemplate="{StaticResource IconButtonContent}"
+                         Content="{local:Text '导出 Markdown…'}" Click="ExportReport" Style="{StaticResource ToolbarButton}" />
+            </StackPanel>
+            <local:WorkbenchIcon Data="{StaticResource IconCompare}" Width="18" Height="18" Margin="0,0,8,0" />
+            <TextBlock Text="{local:Text '比较范围'}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+        </DockPanel>
+        <TextBlock x:Name="ReportStatus" Grid.Row="1" Foreground="{DynamicResource WorkbenchMuted}" Margin="14,0,14,10"
+                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+        <Border Grid.Row="2" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,1,0,0">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="5*" MinWidth="438" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="7*" MinWidth="270" />
+            </Grid.ColumnDefinitions>
+            <DockPanel Background="{DynamicResource WorkbenchEditor}">
+                <DockPanel DockPanel.Dock="Top" Margin="12,0,8,0" Height="40">
+                    <Button x:Name="FilterButton" DockPanel.Dock="Right" Click="EditFilters"
+                            Content="{local:Text '配置排除规则…'}" Style="{StaticResource ExclusionSettings}" />
+                    <CheckBox x:Name="ExcludeAssets" Content="{local:Text '按规则排除差异正文'}"
+                              IsChecked="True" Click="ToggleFilters" VerticalAlignment="Center" />
+                </DockPanel>
+                <DataGrid x:Name="Projects" AutoGenerateColumns="False" IsReadOnly="True"
+                          EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                          CanUserAddRows="False" CanUserDeleteRows="False" CanUserReorderColumns="False"
+                          CanUserSortColumns="False" HeadersVisibility="Column" RowHeaderWidth="0"
+                          RowHeight="49" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource WorkbenchLine}"
+                          AutomationProperties.Name="{local:Text '报告项目'}">
+                    <DataGrid.Columns>
+                        <DataGridTemplateColumn Header="{local:Text '选择'}" Width="52">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <CheckBox IsChecked="{Binding Included, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                              AutomationProperties.Name="{Binding DisplayName}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="{local:Text '项目'}" Width="*" MinWidth="92">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="6,3" VerticalAlignment="Center" ToolTip="{Binding DisplayName}">
+                                        <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                            <local:WorkbenchIcon Data="{StaticResource IconRepository}" Width="12" Height="12" Margin="0,0,4,0"
+                                                                 Foreground="{DynamicResource WorkbenchMuted}" />
+                                            <TextBlock Text="{Binding Kind}" Foreground="{DynamicResource WorkbenchMuted}" FontSize="11" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="{local:Text 'A · 基线'}" Width="*" MinWidth="105">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource RevisionButton}" Content="{Binding BaselineLabel}"
+                                            ToolTip="{Binding BaselineLabel}" Tag="A" Click="PickVersion"
+                                            AutomationProperties.Name="{local:Text 'A · 基线'}" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="{local:Text 'B · 目标'}" Width="*" MinWidth="105">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource RevisionButton}" Content="{Binding TargetLabel}"
+                                            ToolTip="{Binding TargetLabel}" Tag="B" Click="PickVersion"
+                                            AutomationProperties.Name="{local:Text 'B · 目标'}" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+            <GridSplitter Grid.Column="1" Width="8" ResizeDirection="Columns" HorizontalAlignment="Center"
+                          ResizeBehavior="PreviousAndNext" Style="{StaticResource PaneSplitter}" />
+            <TabControl x:Name="Results" Style="{StaticResource WorkbenchTabs}" Grid.Column="2" SelectionChanged="ChangeResultTab">
+                <TabItem Header="{local:Text '差异证据'}" Tag="{StaticResource IconCompare}">
+                    <local:CodeReportReader x:Name="Preview" Tag="{local:Text '暂无差异证据'}"
+                             Hint="{local:Text '勾选项目，选择基线和目标版本，再点击「采集差异」。'}"
+                             AutomationProperties.Name="{local:Text 'Markdown 预览'}" />
+                </TabItem>
+                <TabItem x:Name="ReleaseReportTab" Header="{local:Text '发布报告'}" Tag="{StaticResource IconChanges}">
+                    <local:CodeReportReader x:Name="ReleasePreview" Tag="{local:Text '暂无发布报告'}"
+                             Hint="{local:Text '采集差异后，点击「生成 AI 报告」查看改动内容和测试建议。'}"
+                             AutomationProperties.Name="{local:Text '发布报告'}" />
+                </TabItem>
+            </TabControl>
+        </Grid>
+        </Border>
+    </Grid>
+</UserControl>

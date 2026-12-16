@@ -686,14 +686,16 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await SelectDiffRow(window, "+ first edit", token, 2);
     await SelectDiffLayout(window, "左右对照", token);
     await SelectDiffRow(window, "first edit", token);
+    await SelectDiffRow(window, "third edit across hunks", token, addToSelection: true);
     await Invoke(window, "ApplyLinesButton", token);
     await WaitOperation(app, window, "已暂存所选行。", token);
     await WaitText(window, "StagedHeading", "已暂存 (1)", token);
     var patch = await RunTool("git", workspace, token, "diff", "--cached", "--", patchPath);
-    Require(patch.Contains("+first edit") && !patch.Contains("+second edit") && !patch.Contains("+third edit"),
-        "Staging a line must keep other lines out of the index.");
+    Require(patch.Contains("+first edit") && !patch.Contains("+second edit") && patch.Contains("+third edit"),
+        "Staging selected lines across hunks must keep skipped changes out of the index.");
     await SelectItem(await Control(window, "StagedFiles", token), patchPath, token);
     await SelectDiffRow(window, "first edit", token);
+    await SelectDiffRow(window, "third edit across hunks", token, addToSelection: true);
     await Invoke(window, "ApplyLinesButton", token);
     await WaitOperation(app, window, "已取消暂存所选行。", token);
     await WaitText(window, "RepositoryStatus", "ui-branch → origin/ui-branch [+1 -0] · 3 项变更", token);
@@ -764,7 +766,8 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     }
 }
 
-static async Task SelectDiffRow(AutomationElement window, string text, CancellationToken token, int column = 3)
+static async Task SelectDiffRow(AutomationElement window, string text, CancellationToken token, int column = 3,
+    bool addToSelection = false)
 {
     var diff = await Control(window, "SideBySide", token);
     var rowType = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem);
@@ -783,7 +786,11 @@ static async Task SelectDiffRow(AutomationElement window, string text, Cancellat
         return diff.FindAll(TreeScope.Descendants, rowType).Cast<AutomationElement>()
             .FirstOrDefault(candidate => candidate.FindFirst(TreeScope.Descendants, name) is not null);
     }, $"diff row {text}", token);
-    ((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+    var selection = (SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern);
+    if (addToSelection)
+        selection.AddToSelection();
+    else
+        selection.Select();
 }
 
 static async Task ToggleCheckbox(AutomationElement window, string id, CancellationToken token)

@@ -2,6 +2,11 @@
 
 [返回首页](../README.md) · [桌面使用指南](desktop.md) · [GitHub Actions 工作流](../.github/workflows/windows.yml)
 
+## 选择构建方式
+
+- 本地开发使用构建脚本生成可运行目录，方便调试桌面端及配套宿主。
+- 对外发布通过 [Windows CI and release](../.github/workflows/windows.yml) 完成。Preview 和 Release 共用构建与验证步骤，由版本标签决定发布渠道。
+
 ## 本地构建
 
 在 Windows 上安装 PowerShell 7、.NET 10 SDK 和目标架构的 .NET 10 Desktop Runtime。在仓库根目录执行以下命令。
@@ -32,6 +37,12 @@ dotnet build DevWorkbench.slnx -c Release --no-restore
 
 两项检查均以退出码 0 表示成功。宿主验收通过真实命名管道验证工作区身份、并发启动、任务、证据、重启和快照完整性。桌面冒烟的 `--isolated` 参数将测试窗口放到独立桌面。应用的 `--data-root` 参数只隔离用户数据。
 
+另有独立的 Git 贮藏和变更树检查，可在构建解决方案后运行。
+
+```powershell
+& ./tests/DevWorkbench.DesktopSecurityTests/bin/Release/net10.0-windows/DevWorkbench.DesktopSecurityTests.exe
+```
+
 ## 版本与渠道
 
 版本号来自 [Directory.Build.props](../Directory.Build.props) 的 `Version`，不含前缀 `v`。不兼容变更提升主版本，新增功能提升次版本，修复提升修订号。同一目标版本的预览编号从 1 递增。
@@ -42,10 +53,24 @@ dotnet build DevWorkbench.slnx -c Release --no-restore
 | 推送 `vX.Y.Z-preview.N` | 验证版本，构建并测试 x64 和 x86，发布 GitHub Pre-release，不设为 Latest |
 | 推送 `vX.Y.Z` | 同样验证两个架构，发布正式版 |
 
-## 发布顺序
+## 从预览版到正式版
 
-1. 更新版本号，将发布所需的源码、文档及版本变更一起提交。先将分支推送到 GitHub，确认远端分支包含目标提交。
-2. 在该提交上创建附注标签。标签名必须是 `v` 加上完整版本号，标签附注用作发行说明。随后单独推送该标签。
-3. GitHub Actions 校验分支可达性、版本和架构，运行验收及冒烟。两个架构都通过后，发布任务复核 SHA-256 并创建发行版。
+1. 将 `Directory.Build.props` 中的版本设为 `X.Y.Z-preview.1`，提交源码、测试和文档，推送到 `main`。对照 `git rev-parse HEAD` 和 `git ls-remote origin refs/heads/main`，确认提交一致。
+2. 在该提交上创建附注标签 `vX.Y.Z-preview.1`，单独推送该标签。标签附注会成为 GitHub 发行说明。
+3. 等待标签的两个 Windows 构建任务和发布任务成功。下载发行包，按下方步骤检查。若需要修复，提交后递增预览编号，保留已推送的标签。
+4. 预览版验收通过后，仅将版本改为 `X.Y.Z`，再次提交并推送。核对远端提交后推送附注标签 `vX.Y.Z`。正式版会重新构建并运行同一套验证。
 
-Preview 和 Release 都由 GitHub Actions 发布。每次发行包含 `DevWorkbench-<标签>-win-x64.zip`、`DevWorkbench-<标签>-win-x86.zip` 和 `SHA256SUMS.txt`。对应版本的源码及构建脚本可从同一标签取得。
+## 核对发行包
+
+在 [GitHub Releases](https://github.com/f-e-n-g-0531/DevWorkbench/releases) 确认预览版标记为 Pre-release，正式版成为 Latest。每版应包含两个 ZIP 和一份 `SHA256SUMS.txt`。在同一目录下载三个文件后，可用 PowerShell 检查哈希。
+
+```powershell
+foreach ($line in Get-Content -LiteralPath ./SHA256SUMS.txt) {
+    $expected, $file = $line -split '  ', 2
+    $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    if ($actual -ne $expected) { throw "SHA-256 mismatch: $file" }
+    Write-Host "OK $file"
+}
+```
+
+两份 ZIP 的文件名分别以 `win-x64.zip` 和 `win-x86.zip` 结尾。源代码和构建脚本可从同名标签取得。

@@ -7,6 +7,11 @@ DevWorkbench is licensed under the [GNU Affero General Public License, version 3
 includes the build scripts. For a published binary, select its matching version tag on
 [GitHub Releases](https://github.com/f-e-n-g-0531/DevWorkbench/releases) to obtain the corresponding source.
 
+## Runtime and command-line tools
+
+The Windows packages are framework-dependent. Install the [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
+and the Git or Subversion command-line tools separately. Those installations are governed by their own license terms.
+
 ## Redistributed components
 
 The Windows desktop application and its local task host include the following third-party components.

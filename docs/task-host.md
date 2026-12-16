@@ -1,12 +1,12 @@
-# 工作区和任务宿主接入
+# 本地宿主 API 与工作区存储
 
-[返回首页](../README.md) · [构建与验收](build-and-release.md) · [客户端实现](../src/DevWorkbench.Client/TaskHostClient.cs)
+[返回首页](../README.md) · [代码结构](architecture.md) · [构建与验收](build-and-release.md) · [客户端实现](../src/DevWorkbench.Client/TaskHostClient.cs)
 
 桌面通过本机命名管道连接任务宿主，使用它登记工作区、恢复最近记录和检查连接。生产宿主当前返回空的 `TaskKinds`。下文的任务、证据和快照 API 供开发者接入处理器时使用。桌面代码报告的实际保存位置见[桌面使用指南](desktop.md)。
 
 验收使用独立的 `DevWorkbench.TestHost.exe`。它在显式传入 `--data-root` 时注册 `test.controlled`，不会随桌面发行。验收目录保留每轮独立的 SQLite、正文和证据。
 
-## WPF 消费方式
+## 从桌面客户端连接
 
 WPF 工程引用 `DevWorkbench.Client`，由它带入 `DevWorkbench.Core`。联合发布将宿主和原生 SQLite 放在桌面旁的 `host` 子目录。桌面程序以安装目录拼接宿主绝对路径并调用客户端。Windows 桌面端需要 .NET 10 Desktop Runtime。示例中的 `token` 来自界面操作。
 
@@ -28,6 +28,10 @@ WorkspaceRecord[] recent = await client.ListRecentWorkspacesAsync(token);
 | 新任务 | 先在客户端生成 GUID 并暂存 `SubmitTaskRequest`，调用 `SubmitTaskAsync(request)`。使用 `HostInfo.TaskKinds` 判断宿主已注册的任务类型。 |
 | 刷新状态 | `GetTaskAsync(id)` 查询任务。用 `ListTasksAsync(workspaceId, beforeSequence, limit)` 按工作区倒序取任务，下一页传上一页末条 `Sequence`。任务进入终态后停止轮询。 |
 | 取消及证据 | `CancelTaskAsync(id)` 返回当前记录。使用 `ListEvidenceAsync(taskId, afterId, limit)` 找证据，下一页传末条证据 ID。使用 `ReadEvidenceAsync(id, stream)` 校验并写入目标流。 |
+
+## 请求和文件传输
+
+[Wire](../src/DevWorkbench.Core/Wire.cs) 定义操作名、协议版本和元数据格式。[客户端](../src/DevWorkbench.Client/TaskHostClient.cs)和[宿主](../src/DevWorkbench.TaskHost/HostServer.cs)共用这份协议。单帧元数据最大 1 MiB。快照和证据正文单独传输，只有长度与 SHA-256 均通过校验的文件才会写入目标流。
 
 ## 工作区身份和存储
 
@@ -51,8 +55,8 @@ WorkspaceRecord[] recent = await client.ListRecentWorkspacesAsync(token);
 - **Git** 使用 `RepositoryIdentity(Git, key)`。同一 Git 实例由采集器复用稳定的仓库键，例如源于同一 canonical Git common directory 的键。基端和目标均使用完整的 40 位或 64 位提交对象 ID。直接比较两个提交时 `ParentNumber = null`。指定目标提交的某一父侧时，填从 1 开始的父序号和已解析的父提交 ID。根提交使用 `ParentNumber = 0` 和 `BaseCommitId = null`。
 - **SVN** 使用 `RepositoryIdentity(Svn, uuid)`，键为仓库 UUID。基端和目标各由固定数字修订及仓库相对路径组成，可比较不同路径。完整仓库根路径用空字符串。
 - **文件范围** 使用相对于仓库的、以 `/` 分隔的路径列表。重命名可以包含两个历史名称。空列表表示零个选定文件。采集器负责证明端点、父关系和文件范围与正文对应。
-- **读取和引用**。`GetSnapshotAsync(id)` 读取索引。 `ReadSnapshotAsync(id, destination)` 校验长度及 SHA-256，返回 `Verified`、`Missing`、`HashMismatch` 或 `Unavailable`。校验成功时才向传入的流写入正文，可省略流只校验。中途传输异常时丢弃客户端写入了一部分的目标文件并重试读取。审查、报告等在各自的 `SubmitTaskRequest.SnapshotId` 传同一 ID，其任务记录将各自保留该引用。
+- **读取和引用**。`GetSnapshotAsync(id)` 读取索引。 `ReadSnapshotAsync(id, destination)` 校验长度及 SHA-256，返回 `Verified`、`Missing`、`HashMismatch` 或 `Unavailable`。校验成功时才向传入的流写入正文，可省略流只校验。中途传输异常时丢弃客户端写入了一部分的目标文件并重试读取。需要复用同一份差异的自定义任务可在各自的 `SubmitTaskRequest.SnapshotId` 传同一 ID，其任务记录将各自保留该引用。
 
-## 注册真实处理器
+## 注册任务处理器
 
-后续产品入口在宿主组合处向 `HostApplication.RunAsync(args, handlers)` 注册 `IWorkTaskHandler`。种类名来自 handler 的 `Kind`。处理器接收已确认的工作区和已校验的可选快照流。异步调用 `WorkTaskContext.PublishEvidenceAsync`，await 入库后再结束任务。 `ReportProgress` 持久化 0–100 的单调进度和可选消息。宿主管理快照流的生命周期。处理器应将取消令牌传给耗时操作，并在实际停止后传播取消。正常返回记录为 `Succeeded`，确认取消记录为 `Cancelled`，其余异常记录为 `Failed`。向用户展示的错误应使用可读的信息。
+在宿主启动时向 `HostApplication.RunAsync(args, handlers)` 注册 `IWorkTaskHandler`。种类名来自 handler 的 `Kind`。处理器接收已确认的工作区和已校验的可选快照流。调用 `WorkTaskContext.PublishEvidenceAsync` 并等待证据入库后，再结束任务。 `ReportProgress` 持久化 0–100 的单调进度和可选消息。宿主管理快照流的生命周期。处理器应将取消令牌传给耗时操作，并在实际停止后传播取消。正常返回记录为 `Succeeded`，确认取消记录为 `Cancelled`，其余异常记录为 `Failed`。向用户展示的错误应使用可读的信息。

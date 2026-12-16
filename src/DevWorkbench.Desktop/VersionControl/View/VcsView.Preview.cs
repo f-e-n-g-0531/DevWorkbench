@@ -1,0 +1,232 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using DevWorkbench.Core;
+
+namespace DevWorkbench.Desktop;
+
+public partial class VcsView
+{
+    private async void LoadFile(bool keepPreview = false)
+    {
+        if (RepositoryTabs.SelectedItem is not VcsRepository repository || _previewFile is not { } file)
+        {
+            _read.Cancel();
+            SetDiffFocus(false);
+            ResetDiff("没有可显示的文件差异。");
+            return;
+        }
+        var commit = file.SourceCommit ?? _fileHistoryCommit ?? (HistoryView.IsChecked == true ? (CommitList.SelectedItem as HistoryRow)?.Commit : null);
+        var parent = commit is null || file.SourceCommit is not null ? null : ComparisonParent.SelectedItem as ParentChoice;
+        var pair = ActiveComparison;
+        var options = CurrentDiffOptions;
+        var encoding = CurrentDiffEncoding;
+        var comparison = pair?.Label ?? (parent is not null ? $"{parent.Label} → {commit!.Abbreviation}"
+            : commit?.Abbreviation ?? file.Group);
+        _rememberedFile = file;
+        if (VcsReader.CanPreviewImage(file))
+        {
+            await LoadImagePreviewAsync(repository, file, commit, parent?.Id, pair, comparison, keepPreview);
+            return;
+        }
+        var canCompare = VcsReader.CanCompareFileContents(file);
+        var format = canCompare ? VcsReader.KnownFileComparisonFormat(file.Path) : null;
+        var versions = canCompare && file.Area == ChangeArea.History
+            ? HistoryFileVersions(repository, file, commit, parent?.Id, pair) : default;
+        keepPreview = keepPreview && (_previewPatch is not null || _fileComparison is not null)
+            && _diffFileLabel == file.Label && comparison == _diffComparison;
+        if (keepPreview)
+        {
+            _refreshingPreview = true;
+            UpdateHunkButton();
+        }
+        else
+        {
+            FilesList(file).ScrollIntoView(file);
+            ResetDiff(UiText.Get("正在读取差异…"));
+            SetDiffTitle(file);
+        }
+        var existingPatch = keepPreview && encoding == _displayedDiffEncoding && comparison == _diffComparison ? _previewPatch : null;
+        var previousComparison = _fileComparison;
+        await _read.RunAsync<(VcsPatch? Patch, DecodedDiff? Preview, FileComparison? Files)>(async token =>
+        {
+            if (format is { } known)
+                return (null, null, await CompareContents(known, token));
+            var patch = pair is null
+                ? await VcsReader.PatchAsync(repository, file, commit, token, parent?.Id, options).ConfigureAwait(false)
+                : await VcsReader.ComparePatchAsync(repository, pair, file, token, options).ConfigureAwait(false);
+            if (canCompare && patch.IsBinary)
+                return (null, null, await CompareContents(FileComparisonFormat.Binary, token));
+            return (patch, patch == existingPatch ? null : await DecodeDiffAsync(repository, patch, encoding, token), null);
+        }, result =>
+        {
+            _refreshingPreview = false;
+            _loadedDiffOptions = options;
+            DiffStatus.ToolTip = null;
+            if (result.Files is { } files)
+            {
+                if (_previewPatch is not null)
+                {
+                    ResetDiff("");
+                    SetDiffTitle(file);
+                }
+                _diffComparison = comparison;
+                ShowFileComparison(files, comparison);
+                return;
+            }
+            if (_fileComparison is not null)
+                ClearFileComparison();
+            if (result.Preview is null)
+            {
+                UpdateDiffTools();
+                UpdateHunkButton();
+                return;
+            }
+            _previewPatch = result.Patch;
+            _diffComparison = comparison;
+            EncodingChoice.IsEnabled = result.Patch is { IsRaw: true, Content.Length: > 0 };
+            RenderPatch(result.Preview, encoding, keepPosition: keepPreview);
+        }, message =>
+        {
+            if (keepPreview)
+            {
+                // Keep the readable comparison, but prevent applying it until a fresh read succeeds.
+                DiffStatus.ToolTip = message;
+            }
+            else
+            {
+                _refreshingPreview = false;
+                _previewPatch = null;
+                EncodingChoice.IsEnabled = false;
+                DiffStatus.Text = message;
+            }
+            UpdateHunkButton();
+        }, defer: !keepPreview && IsRapidSelection(ref _lastFileRead));
+
+        async Task<FileComparison> CompareContents(FileComparisonFormat kind, CancellationToken token) =>
+            await VcsReader.ReadFileComparisonAsync(repository, file, versions, pair?.ToWorkingTree == true,
+                kind, previousComparison, token).ConfigureAwait(false);
+    }
+
+    private async void ChangePatchEncoding(object sender, SelectionChangedEventArgs e)
+    {
+        var encoding = CurrentDiffEncoding;
+        try
+        {
+            _preferences?.RememberDiffEncoding(encoding);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ToolTip = UiText.Format("无法保存设置。{0}", error.Message);
+        }
+        if (_previewPatch is not { } patch || RepositoryTabs.SelectedItem is not VcsRepository repository)
+            return;
+        if (_refreshingPreview)
+        {
+            LoadFile(keepPreview: true);
+            return;
+        }
+        _refreshingPreview = true;
+        UpdateHunkButton();
+        await _read.RunAsync(token => DecodeDiffAsync(repository, patch, encoding, token), preview =>
+        {
+            _refreshingPreview = false;
+            RenderPatch(preview, encoding);
+        }, message =>
+        {
+            DiffStatus.ToolTip = message;
+            UpdateHunkButton();
+        });
+    }
+
+    private sealed record DecodedDiff(string Text, DiffLine[] Paired, DiffLine[] Inline, bool HasDecodingErrors);
+
+    private static async Task<DecodedDiff> DecodeDiffAsync(VcsRepository repository, VcsPatch patch, DiffEncoding encoding,
+        CancellationToken token)
+    {
+        var text = VcsReader.DisplayPatch(patch, encoding, repository.Kind, out var errors);
+        var paired = DiffLine.Parse(text, token);
+        await VcsReader.CompleteHunkTitlesAsync(repository, patch, paired, encoding, token).ConfigureAwait(false);
+        return new(text, paired, DiffLine.ToInline(paired, token), errors);
+    }
+
+    private void RenderPatch(DecodedDiff preview, DiffEncoding encoding, bool keepPosition = false)
+    {
+        var decoded = preview.Text;
+        _patchDecodingErrors = preview.HasDecodingErrors;
+        _displayedDiffEncoding = encoding;
+        if (keepPosition && string.Equals(decoded, _decodedDiffText, StringComparison.Ordinal))
+        {
+            UpdateDiffStatus();
+            UpdateHunkButton();
+            return;
+        }
+
+        var scrollViewer = keepPosition ? SideBySide.Template?.FindName("DG_ScrollViewer", SideBySide) as ScrollViewer : null;
+        var diffOffset = scrollViewer?.VerticalOffset ?? 0;
+        var diffHorizontalOffset = scrollViewer?.HorizontalOffset ?? 0;
+        var rawOffset = keepPosition ? RawDiff.VerticalOffset : 0;
+        var rawHorizontalOffset = keepPosition ? RawDiff.HorizontalOffset : 0;
+        _pairedDiff = preview.Paired;
+        _inlineDiff = preview.Inline;
+        var added = 0;
+        var removed = 0;
+        foreach (var line in preview.Paired)
+        {
+            if (line.Added) added++;
+            if (line.Removed) removed++;
+        }
+        DiffAdded.Text = $"+{added}";
+        DiffRemoved.Text = $"−{removed}";
+        DiffCounts.Visibility = added + removed > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _hasDiff = !string.IsNullOrWhiteSpace(decoded);
+        UpdateDiffStatus();
+        _decodedDiffText = decoded;
+        UpdateDiffLayout(keepPosition: keepPosition);
+        if (keepPosition)
+        {
+            scrollViewer?.ScrollToVerticalOffset(diffOffset);
+            scrollViewer?.ScrollToHorizontalOffset(diffHorizontalOffset);
+            RawDiff.ScrollToVerticalOffset(rawOffset);
+            RawDiff.ScrollToHorizontalOffset(rawHorizontalOffset);
+        }
+        else
+            RawDiff.ScrollToHome();
+    }
+
+    private void UpdateDiffStatus() =>
+        DiffStatus.Text = !_hasDiff ? UiText.Get("此文件没有可显示的文本差异。")
+            : _patchDecodingErrors ? UiText.Format("{0} · 部分文字无法解码，可切换编码", _diffComparison)
+            : _pairedDiff.Length > 0 ? _diffComparison : UiText.Format("{0} · 统一差异", _diffComparison);
+
+    private string? _diffFileLabel;
+
+    private void SetDiffTitle(VcsChange? file)
+    {
+        _diffFileLabel = file?.Label;
+        DiffTitle.Text = file?.DisplayName ?? UiText.Get("文件差异");
+        DiffTitle.ToolTip = _diffFileLabel;
+        var path = file?.Path.TrimEnd('/') ?? "";
+        var slash = path.LastIndexOf('/');
+        DiffDirectory.Text = file?.OldPath is not null ? file.Label : slash > 0 ? path[..slash] : "";
+    }
+
+    private void ResetDiff(string message)
+    {
+        _hasDiff = false;
+        ClearFileComparison();
+        ClearImagePreview();
+        _refreshingPreview = false;
+        _previewPatch = null;
+        EncodingChoice.IsEnabled = false;
+        SetDiffTitle(null);
+        DiffCounts.Visibility = Visibility.Collapsed;
+        DiffStatus.SetText(() => UiText.Get(message));
+        DiffStatus.ToolTip = null;
+        _pairedDiff = [];
+        _inlineDiff = [];
+        _decodedDiffText = "";
+        RawDiff.Clear();
+        UpdateDiffLayout();
+    }
+}

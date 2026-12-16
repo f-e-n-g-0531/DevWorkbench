@@ -17,6 +17,24 @@ internal static class Wire
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
     };
 
+    internal static class Operation
+    {
+        internal const string Ping = "ping";
+        internal const string Shutdown = "shutdown";
+        internal const string WorkspaceOpen = "workspace.open";
+        internal const string WorkspaceReopen = "workspace.reopen";
+        internal const string WorkspaceRecent = "workspace.recent";
+        internal const string TaskSubmit = "task.submit";
+        internal const string TaskGet = "task.get";
+        internal const string TaskList = "task.list";
+        internal const string TaskCancel = "task.cancel";
+        internal const string EvidenceList = "evidence.list";
+        internal const string SnapshotGet = "snapshot.get";
+        internal const string SnapshotCreate = "snapshot.create";
+        internal const string SnapshotRead = "snapshot.read";
+        internal const string EvidenceRead = "evidence.read";
+    }
+
     internal sealed record Request(int Version, string Operation, JsonElement Data);
     internal sealed record Response(int Version, JsonElement Data, string? ErrorCode = null, string? ErrorMessage = null);
     internal sealed record IdRequest(Guid Id);
@@ -58,7 +76,10 @@ internal static class Wire
         if (length < 0)
             throw new InvalidDataException("Invalid IPC body length.");
 
-        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        if (length == 0)
+            return;
+
+        var buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(length, 65536));
         try
         {
             while (length > 0)

@@ -1,0 +1,81 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:DevWorkbench.Desktop">
+    <Style TargetType="CheckBox">
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <StackPanel x:Name="CheckSurface" Orientation="Horizontal" Background="Transparent">
+                        <Border x:Name="CheckOutline" Width="15" Height="15" Margin="0,0,6,0" VerticalAlignment="Center"
+                                CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource WorkbenchStrongLine}">
+                            <Path x:Name="CheckMark" Data="M 0,3 L 3,6 L 8,0" Stroke="{DynamicResource WorkbenchAccentInk}"
+                                  StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                        </Border>
+                        <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="CheckOutline" Property="Background" Value="{DynamicResource WorkbenchAccent}" />
+                            <Setter TargetName="CheckOutline" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
+                            <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="CheckOutline" Property="BorderBrush" Value="{DynamicResource WorkbenchAccentHover}" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="CheckOutline" Property="BorderBrush" Value="{DynamicResource WorkbenchText}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="CheckSurface" Property="Opacity" Value="0.43" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="Label">
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+    </Style>
+    <Style x:Key="SidebarChoice" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
+        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Choice" Background="Transparent" Padding="{TemplateBinding Padding}"
+                            BorderThickness="1" BorderBrush="Transparent" CornerRadius="5">
+                        <Grid>
+                            <ContentPresenter />
+                            <Border x:Name="SelectionMark" Width="2" CornerRadius="1" Margin="-6,1,0,1"
+                                    HorizontalAlignment="Left" IsHitTestVisible="False" Visibility="Collapsed"
+                                    Background="{DynamicResource WorkbenchAccent}" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Choice" Property="Background" Value="{DynamicResource WorkbenchHover}" />
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsChecked" Value="True" />
+                                <Condition Property="Tag" Value="{x:Null}" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Choice" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
+                            <Setter TargetName="SelectionMark" Property="Visibility" Value="Visible" />
+                        </MultiTrigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Choice" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Choice" Property="Opacity" Value="0.43" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="DetailTabChoice" TargetType="RadioButton" BasedOn="{StaticResource SidebarChoice}">
+        <Setter Property="Padding" Value="12,5" />
+    </Style>
+</ResourceDictionary>

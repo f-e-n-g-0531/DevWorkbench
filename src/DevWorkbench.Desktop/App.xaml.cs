@@ -47,8 +47,8 @@ public partial class App : Application
                 _ => throw new ArgumentException(UiText.Get("用法：DevWorkbench.exe [--data-root <本地绝对路径>]"))
             };
             var session = new DesktopSession(new HostProfile(dataRoot));
-            SetTheme(session.ReadTheme());
-            UiText.SetLanguage(session.ReadLanguage());
+            SetTheme(session.Preferences.ReadTheme());
+            UiText.SetLanguage(session.Preferences.ReadLanguage());
             MainWindow = new MainWindow(session);
             MainWindow.Show();
             ShutdownMode = ShutdownMode.OnMainWindowClose;

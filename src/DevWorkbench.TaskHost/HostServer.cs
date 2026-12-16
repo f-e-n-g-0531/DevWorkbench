@@ -32,7 +32,7 @@ internal sealed class HostServer(HostProfile profile, StateStore state, Workspac
 
             switch (request.Operation)
             {
-                case "snapshot.create":
+                case Wire.Operation.SnapshotCreate:
                     var create = Wire.Unpack<Wire.CreateSnapshot>(request.Data);
                     SnapshotValidation.Validate(create);
                     if (JsonSerializer.SerializeToUtf8Bytes(create.Definition, Wire.Json).Length > 512 * 1024)
@@ -41,13 +41,13 @@ internal sealed class HostServer(HostProfile profile, StateStore state, Workspac
                     var snapshot = await files.AddSnapshotAsync(create, pipe, token).ConfigureAwait(false);
                     await ReplyAsync(pipe, snapshot, token).ConfigureAwait(false);
                     return;
-                case "snapshot.read":
+                case Wire.Operation.SnapshotRead:
                     await ReadSnapshotAsync(pipe, Wire.Unpack<Wire.ReadFile>(request.Data), token).ConfigureAwait(false);
                     return;
-                case "evidence.read":
+                case Wire.Operation.EvidenceRead:
                     await ReadEvidenceAsync(pipe, Wire.Unpack<Wire.ReadFile>(request.Data), token).ConfigureAwait(false);
                     return;
-                case "shutdown":
+                case Wire.Operation.Shutdown:
                     queue.BeginShutdown();
                     shutdown = true;
                     await ReplyAsync(pipe, true, token).ConfigureAwait(false);
@@ -93,16 +93,16 @@ internal sealed class HostServer(HostProfile profile, StateStore state, Workspac
 
     private object? Dispatch(Wire.Request request) => request.Operation switch
     {
-        "ping" => info,
-        "workspace.open" => workspaces.Open(Wire.Unpack<Wire.OpenWorkspace>(request.Data).Path),
-        "workspace.reopen" => workspaces.Reopen(ReadId(request)),
-        "workspace.recent" => workspaces.Recent(),
-        "task.submit" => queue.Submit(Wire.Unpack<SubmitTaskRequest>(request.Data)),
-        "task.get" => state.GetTask(ReadId(request)),
-        "task.list" => ListTasks(Wire.Unpack<Wire.TaskPage>(request.Data)),
-        "task.cancel" => queue.Cancel(ReadId(request)),
-        "evidence.list" => ListEvidence(Wire.Unpack<Wire.EvidencePage>(request.Data)),
-        "snapshot.get" => state.GetSnapshot(ReadId(request))?.Record,
+        Wire.Operation.Ping => info,
+        Wire.Operation.WorkspaceOpen => workspaces.Open(Wire.Unpack<Wire.OpenWorkspace>(request.Data).Path),
+        Wire.Operation.WorkspaceReopen => workspaces.Reopen(ReadId(request)),
+        Wire.Operation.WorkspaceRecent => workspaces.Recent(),
+        Wire.Operation.TaskSubmit => queue.Submit(Wire.Unpack<SubmitTaskRequest>(request.Data)),
+        Wire.Operation.TaskGet => state.GetTask(ReadId(request)),
+        Wire.Operation.TaskList => ListTasks(Wire.Unpack<Wire.TaskPage>(request.Data)),
+        Wire.Operation.TaskCancel => queue.Cancel(ReadId(request)),
+        Wire.Operation.EvidenceList => ListEvidence(Wire.Unpack<Wire.EvidencePage>(request.Data)),
+        Wire.Operation.SnapshotGet => state.GetSnapshot(ReadId(request))?.Record,
         _ => throw new HostRequestException("unknown_operation", "Unsupported task host operation.")
     };
 
@@ -124,40 +124,34 @@ internal sealed class HostServer(HostProfile profile, StateStore state, Workspac
             throw new ArgumentException("Page size must be between 1 and 50.");
     }
 
-    private async Task ReadSnapshotAsync(Stream pipe, Wire.ReadFile request, CancellationToken token)
+    private Task ReadSnapshotAsync(Stream pipe, Wire.ReadFile request, CancellationToken token)
     {
         var row = state.GetSnapshot(request.Id);
         if (row is null)
-        {
-            await ReplyAsync<SnapshotReadResult?>(pipe, null, token).ConfigureAwait(false);
-            return;
-        }
+            return ReplyAsync<SnapshotReadResult?>(pipe, null, token);
         var record = row.Record;
-        var (integrity, body) = await files.OpenVerifiedAsync(row.FileId, record.BodyLength, record.BodySha256, token)
-            .ConfigureAwait(false);
-        using (body)
-        {
-            await ReplyAsync(pipe, new SnapshotReadResult(record, integrity), token).ConfigureAwait(false);
-            if (request.IncludeBody && body is not null)
-                await Wire.CopyExactlyAsync(body, pipe, record.BodyLength, token).ConfigureAwait(false);
-        }
+        return SendFileAsync(pipe, request.IncludeBody, row.FileId, record.BodyLength, record.BodySha256,
+            integrity => new SnapshotReadResult(record, integrity), token);
     }
 
-    private async Task ReadEvidenceAsync(Stream pipe, Wire.ReadFile request, CancellationToken token)
+    private Task ReadEvidenceAsync(Stream pipe, Wire.ReadFile request, CancellationToken token)
     {
         var record = state.GetEvidence(request.Id);
         if (record is null)
-        {
-            await ReplyAsync<EvidenceReadResult?>(pipe, null, token).ConfigureAwait(false);
-            return;
-        }
-        var (integrity, body) = await files.OpenVerifiedAsync(record.Id, record.Length, record.Sha256, token)
-            .ConfigureAwait(false);
+            return ReplyAsync<EvidenceReadResult?>(pipe, null, token);
+        return SendFileAsync(pipe, request.IncludeBody, record.Id, record.Length, record.Sha256,
+            integrity => new EvidenceReadResult(record, integrity), token);
+    }
+
+    private async Task SendFileAsync<T>(Stream pipe, bool includeBody, Guid id, long length, string hash,
+        Func<FileIntegrity, T> result, CancellationToken token)
+    {
+        var (integrity, body) = await files.OpenVerifiedAsync(id, length, hash, token).ConfigureAwait(false);
         using (body)
         {
-            await ReplyAsync(pipe, new EvidenceReadResult(record, integrity), token).ConfigureAwait(false);
-            if (request.IncludeBody && body is not null)
-                await Wire.CopyExactlyAsync(body, pipe, record.Length, token).ConfigureAwait(false);
+            await ReplyAsync(pipe, result(integrity), token).ConfigureAwait(false);
+            if (includeBody && body is not null)
+                await Wire.CopyExactlyAsync(body, pipe, length, token).ConfigureAwait(false);
         }
     }
 
