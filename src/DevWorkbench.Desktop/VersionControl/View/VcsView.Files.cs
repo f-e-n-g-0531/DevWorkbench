@@ -8,6 +8,9 @@ public partial class VcsView
 {
     private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
     private ChangeTree _fileTree = new([]);
+    private CancellationTokenSource? _fileProjectionRequest;
+    private long _fileProjectionVersion;
+    private const int BackgroundProjectionThreshold = 3000;
     private readonly DispatcherTimer _fileFilterTimer = new(DispatcherPriority.Background)
     {
         Interval = TimeSpan.FromMilliseconds(150)
@@ -15,6 +18,8 @@ public partial class VcsView
 
     private void ChangeFileFilter(object sender, TextChangedEventArgs e)
     {
+        _ = _fileProjectionRequest?.CancelAsync();
+        _fileProjectionVersion++;
         _fileFilterTimer.Stop();
         if (_fileTree.Files.Length == 0)
             return;
@@ -30,35 +35,92 @@ public partial class VcsView
 
     private VcsChange[] SetFiles(VcsChange[] files)
     {
+        _ = _fileProjectionRequest?.CancelAsync();
+        _fileProjectionVersion++;
         if (!ReferenceEquals(_fileTree.Files, files))
             _fileTree = new ChangeTree(files);
         _fileFilterTimer.Stop();
         var rows = _fileTree.Project(FileFilter.Text, _collapsedFolders);
+        ApplyFileProjection(rows);
+        return rows.Matches;
+    }
+
+    private void ApplyFileProjection(ChangeTreeProjection rows)
+    {
         _updating = true;
         ChangedFiles.ItemsSource = rows.Working;
         StagedFiles.ItemsSource = rows.Staged;
         _updating = false;
-        return rows.Matches;
     }
 
-    private void ShowFiles(VcsChange[] files, bool preserveSelection = false, bool refreshPreview = false)
+    private async void ShowFiles(VcsChange[] files, bool preserveSelection = false, bool refreshPreview = false)
     {
+        _fileFilterTimer.Stop();
+        var requestVersion = ++_fileProjectionVersion;
+        _ = _fileProjectionRequest?.CancelAsync();
+        var token = CancellationToken.None;
+        CancellationTokenSource? request = null;
+        var existingTree = ReferenceEquals(_fileTree.Files, files) ? _fileTree : null;
+        var query = FileFilter.Text;
+        var collapsed = new HashSet<(string Path, bool Staged)>(_collapsedFolders);
+        ChangeTreeProjection projection;
+
+        if (files.Length >= BackgroundProjectionThreshold)
+        {
+            request = _fileProjectionRequest = new CancellationTokenSource();
+            token = request.Token;
+            try
+            {
+                var result = await Task.Run(() =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    var tree = existingTree ?? new ChangeTree(files);
+                    return (Tree: tree, Projection: tree.Project(query, collapsed, token));
+                }, token);
+                if (_closed || token.IsCancellationRequested || requestVersion != _fileProjectionVersion
+                    || query != FileFilter.Text || !collapsed.SetEquals(_collapsedFolders))
+                    return;
+                _fileTree = result.Tree;
+                projection = result.Projection;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                if (ReferenceEquals(_fileProjectionRequest, request))
+                    _fileProjectionRequest = null;
+                request.Dispose();
+            }
+        }
+        else
+        {
+            if (!ReferenceEquals(_fileTree.Files, files))
+                _fileTree = new ChangeTree(files);
+            projection = _fileTree.Project(query, collapsed);
+        }
+
+        ApplyShownFiles(projection, preserveSelection, refreshPreview);
+    }
+
+    private void ApplyShownFiles(ChangeTreeProjection rows, bool preserveSelection, bool refreshPreview)
+    {
+        var files = rows.Matches;
         var selected = preserveSelection
             ? ChangedFiles.SelectedItems.OfType<VcsChange>().Concat(StagedFiles.SelectedItems.OfType<VcsChange>()).ToArray()
             : [];
         var preview = _previewFile;
-        files = SetFiles(files);
-        var visible = preserveSelection ? ChangedFiles.Items.OfType<VcsChange>()
-            .Concat(StagedFiles.Items.OfType<VcsChange>()).ToHashSet() : null;
+        ApplyFileProjection(rows);
+        bool IsVisible(VcsChange file) => file.Area == ChangeArea.Staged
+            ? rows.Staged.Contains(file) : rows.Working.Contains(file);
         _updating = true;
-        // A cached projection can keep the same ItemsSource and therefore the same selection.
+        // Preserve the few selected rows without copying the entire visible tree to a HashSet.
         if (ChangedFiles.SelectedItems.Count == 0 && StagedFiles.SelectedItems.Count == 0)
         {
             foreach (var file in selected)
-            {
-                if (visible!.TryGetValue(file, out var current))
-                    FilesList(current).SelectedItems.Add(current);
-            }
+                if (IsVisible(file))
+                    FilesList(file).SelectedItems.Add(file);
         }
         if (preserveSelection && preview is not null && FilesList(preview).SelectedItems.Contains(preview))
         {
@@ -67,9 +129,9 @@ public partial class VcsView
                 LoadFile(keepPreview: true);
             return;
         }
-        var matchingPreview = visible is not null && preview is not null
-            ? files.FirstOrDefault(file => file.Path == preview.Path && file.Area == preview.Area && file.SourceCommit?.Id == preview.SourceCommit?.Id
-                && visible.Contains(file))
+        var matchingPreview = preserveSelection && preview is not null
+            ? files.FirstOrDefault(file => file.Path == preview.Path && file.Area == preview.Area
+                && file.SourceCommit?.Id == preview.SourceCommit?.Id && IsVisible(file))
             : null;
         var retained = ChangedFiles.SelectedItems.OfType<VcsChange>().FirstOrDefault()
             ?? StagedFiles.SelectedItems.OfType<VcsChange>().FirstOrDefault();
@@ -77,8 +139,8 @@ public partial class VcsView
             && file.SourceCommit?.Id == remembered.SourceCommit?.Id
             && file.Area == remembered.Area) ?? files.FirstOrDefault(file => file.Path == _rememberedFile?.Path)
             ?? files.FirstOrDefault();
-        if (_previewFile is not null && !FilesList(_previewFile).Items.Contains(_previewFile))
-            _previewFile = ChangedFiles.Items.OfType<VcsChange>().FirstOrDefault() ?? StagedFiles.Items.OfType<VcsChange>().FirstOrDefault();
+        if (_previewFile is not null && !IsVisible(_previewFile))
+            _previewFile = rows.Working.OfType<VcsChange>().FirstOrDefault() ?? rows.Staged.OfType<VcsChange>().FirstOrDefault();
         if (_diffFocused && (preview?.Path != _previewFile?.Path || preview?.Area != _previewFile?.Area))
             SetDiffFocus(false);
         if (matchingPreview is not null && !FilesList(matchingPreview).SelectedItems.Contains(matchingPreview))

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using DevWorkbench.Core;
@@ -30,7 +31,7 @@ internal static partial class VcsReader
 
 public partial class VcsView
 {
-    private void CommitMenu(Control owner, ContextMenu menu)
+    private void CommitMenu(ItemsControl menu)
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
@@ -63,6 +64,9 @@ public partial class VcsView
             if (branches.Length > 0)
                 menu.Items.Add(new Separator());
 
+            AddMenuItem(menu, "CommitContextTree", UiText.Get("浏览文件树…"),
+                () => new GitTreeWindow(repository, commit) { Owner = Window.GetWindow(this) }.ShowDialog(), ready);
+            AddAction("CommitContextVerify", GitAction.VerifySignature, "验证提交签名…");
             AddAction("CommitContextNewBranch", GitAction.NewBranch, "新建分支…", "Ctrl+Shift+B");
             AddAction("CommitContextNewTag", GitAction.NewTag, "新建标签…", "Ctrl+Shift+G");
             menu.Items.Add(new Separator());
@@ -125,7 +129,7 @@ public partial class VcsView
         (ComparisonParent.SelectedItem as ParentChoice)?.Id is { } parent && commit.Parents?.Contains(parent) == true
             ? parent : null;
 
-    private void PopulateSvnRevisionMenu(ContextMenu menu, VcsRepository repository, HistoryRow[] rows,
+    private void PopulateSvnRevisionMenu(ItemsControl menu, VcsRepository repository, HistoryRow[] rows,
         VcsCommit[] commits, bool ready)
     {
         menu.Items.Add(new Separator());

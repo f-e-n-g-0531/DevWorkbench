@@ -172,11 +172,21 @@ try
     Require(restartedHost.InstanceId != host.InstanceId, "Desktop restart did not start a new host.");
     Console.WriteLine("PASS: closing the desktop stopped the packaged host; restart restored the same workspace ID");
 
-    Directory.Move(secondPath, secondPath + " moved");
     await ReopenRecent(window, secondPath, token);
+    Require(await WorkspaceId(secondPath) == secondId, "Could not select the workspace before moving it.");
+    Directory.Move(secondPath, secondPath + " moved");
+    await InvokeMenu(window, "WorkspaceMenu", "RefreshButton", token);
     Require(await WorkspaceId(secondPath) == secondId, "Missing history lost its ID.");
     await WaitText(window, "EmptyWorkspaceMessage", "目录缺失。请选择可用的工作区。", token);
+    var workspaceMenu = await Control(window, "WorkspaceMenu", token);
+    var recentMenu = await OpenMenuChild(workspaceMenu, menu => menu.Current.AutomationId == "RecentMenu", "RecentMenu", token);
+    await OpenMenuChild(recentMenu, menu => menu.Current.Name == firstPath, "remaining workspace", token);
+    Require(recentMenu.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)).Count == 1,
+        "The missing folder should be hidden from recent workspaces.");
+    ((ExpandCollapsePattern)workspaceMenu.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
     Directory.CreateDirectory(secondPath);
+    await InvokeMenu(window, "WorkspaceMenu", "RefreshButton", token);
+    await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
     await ReopenRecent(window, secondPath, token);
     await WaitText(window, "EmptyWorkspaceMessage", "目录已被替换。请选择可用的工作区。", token);
     Require(await WorkspaceId(secondPath) == secondId, "Replacement inherited the old identity.");

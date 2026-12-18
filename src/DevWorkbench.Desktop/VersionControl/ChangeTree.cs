@@ -1,6 +1,7 @@
 namespace DevWorkbench.Desktop;
 
 internal sealed record ChangeFolder(string Path, string Name, int Indent, bool Expanded, bool Staged);
+internal sealed record ChangeTreeProjection(VcsChange[] Matches, object[] Working, object[] Staged);
 
 // One index per status/commit snapshot. Filtering and folding project it without changing action scope.
 internal sealed class ChangeTree
@@ -26,15 +27,29 @@ internal sealed class ChangeTree
             || prefixes.Any(prefix => file.Path.StartsWith(prefix, StringComparison.Ordinal))).ToArray();
     }
 
-    internal (VcsChange[] Matches, object[] Working, object[] Staged) Project(string query,
-        HashSet<(string Path, bool Staged)> collapsed)
+    internal ChangeTreeProjection Project(string query, HashSet<(string Path, bool Staged)> collapsed,
+        CancellationToken token = default)
     {
         var filter = query.Trim();
-        var matches = filter.Length == 0 ? Files : Files.Where(file =>
-            file.Path.Contains(filter, StringComparison.OrdinalIgnoreCase)
-            || file.OldPath?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true).ToArray();
+        VcsChange[] matches;
+        if (filter.Length == 0)
+            matches = Files;
+        else
+        {
+            var found = new List<VcsChange>();
+            for (var i = 0; i < Files.Length; i++)
+            {
+                if ((i & 511) == 0)
+                    token.ThrowIfCancellationRequested();
+                var file = Files[i];
+                if (file.Path.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                    || file.OldPath?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true)
+                    found.Add(file);
+            }
+            matches = found.ToArray();
+        }
         HashSet<VcsChange>? included = filter.Length == 0 ? null : new(matches, ReferenceEqualityComparer.Instance);
-        return (matches, _working.Rows(included, collapsed), _staged.Rows(included, collapsed));
+        return new(matches, _working.Rows(included, collapsed, token), _staged.Rows(included, collapsed, token));
     }
 
     private sealed class Branch
@@ -72,7 +87,8 @@ internal sealed class ChangeTree
             }
         }
 
-        internal object[] Rows(HashSet<VcsChange>? included, HashSet<(string Path, bool Staged)> collapsed)
+        internal object[] Rows(HashSet<VcsChange>? included, HashSet<(string Path, bool Staged)> collapsed,
+            CancellationToken token)
         {
             if (included is null && collapsed.Count == 0)
                 return _rows;
@@ -85,6 +101,8 @@ internal sealed class ChangeTree
             {
                 for (var i = start; i < end; i++)
                 {
+                    if ((i & 511) == 0)
+                        token.ThrowIfCancellationRequested();
                     if (_rows[i] is VcsChange file)
                     {
                         if (included is null || included.Contains(file))

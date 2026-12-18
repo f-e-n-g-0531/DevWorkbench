@@ -491,6 +491,21 @@
                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                    AutomationProperties.LiveSetting="Polite" />
                     </Border>
+                    <Border x:Name="SvnBranchBar" DockPanel.Dock="Top" Padding="12,7" Visibility="Collapsed"
+                            BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
+                        <DockPanel>
+                            <Button x:Name="SvnSwitchBranch" DockPanel.Dock="Right" Content="{local:Text '切换分支…'}"
+                                    Click="SwitchSvnBranch" Padding="7,2" MinHeight="24" Margin="8,0,0,0"
+                                    Style="{StaticResource ToolbarButton}" ToolTip="{local:Text '切换分支…'}" />
+                            <TextBlock DockPanel.Dock="Left" Text="{local:Text '当前分支路径'}"
+                                       Foreground="{DynamicResource WorkbenchMuted}" VerticalAlignment="Center"
+                                       Margin="0,0,7,0" />
+                            <TextBlock x:Name="SvnBranchPath" Foreground="{DynamicResource WorkbenchText}" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                       AutomationProperties.Name="{local:Text '当前分支路径'}" />
+                        </DockPanel>
+                    </Border>
                     <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1"
                             Padding="7,5,7,6">
                     <StackPanel>
@@ -871,7 +886,7 @@
                                       ResizeDirection="Columns" Style="{StaticResource PaneSplitter}" />
                         <Border x:Name="DiffPane" Grid.Column="2" Grid.RowSpan="2" Background="{DynamicResource WorkbenchEditor}">
                             <DockPanel>
-                                <Border DockPanel.Dock="Top" Padding="10,6" Background="{DynamicResource WorkbenchSidebar}"
+                                <Border DockPanel.Dock="Top" Padding="12,8" Background="{DynamicResource WorkbenchSidebar}"
                                         BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
                                     <DockPanel>
                                         <Button x:Name="ResolveConflictButton" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="8,3"
@@ -947,10 +962,10 @@
                                                 <ComboBoxItem x:Name="SplitDiffLayout" Content="{local:Text '左右对照'}" Tag="Split" />
                                                 <ComboBoxItem x:Name="RawDiffLayout" Content="{local:Text '原始补丁'}" Tag="Raw" />
                                             </ComboBox>
-                                            <Border x:Name="DiffTools" Margin="0,2,0,2" Visibility="Collapsed"
-                                                    BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="1" CornerRadius="6"
-                                                    Background="{DynamicResource WorkbenchSidebar}">
-                                            <StackPanel Orientation="Horizontal">
+                                            <Border x:Name="DiffTools" Margin="2,2,0,2" Padding="3" Visibility="Collapsed"
+                                                    BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="1" CornerRadius="8"
+                                                    Background="{DynamicResource WorkbenchPanel}">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <ToggleButton x:Name="IgnoreWhitespaceButton" Content="{StaticResource IconIgnoreWhitespace}" Style="{StaticResource DiffToolToggle}"
                                                               ToolTip="{local:Text '忽略空白差异'}" Click="ReloadDiffOptions" />
                                                 <ToggleButton x:Name="WhitespaceCharactersButton" Content="{StaticResource IconShowWhitespace}" Style="{StaticResource DiffToolToggle}"

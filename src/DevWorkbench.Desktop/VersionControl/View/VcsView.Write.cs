@@ -83,6 +83,7 @@ public partial class VcsView
         ReferenceList.IsEnabled = !_writing;
         WorkingView.IsEnabled = HistoryView.IsEnabled = !_writing && RepositoryTabs.SelectedItem is VcsRepository;
         ChangedFiles.IsEnabled = StagedFiles.IsEnabled = !_writing;
+        SvnSwitchBranch.IsEnabled = _svnBranchReady && RepositoryMenuState.Ready;
         NotifyRepositoryMenuChanged();
         UpdateHunkButton();
         UpdateConflictButton();

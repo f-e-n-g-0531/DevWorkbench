@@ -12,14 +12,14 @@ namespace DevWorkbench.Desktop;
 
 public partial class VcsView
 {
-    private void PopulateGitUnstagedMenu(ContextMenu menu, VcsRepository repository, VcsChange[] files)
+    private void PopulateGitFileMenu(ItemsControl menu, VcsRepository repository, VcsChange[] files, bool staged)
     {
         var single = files.Length == 1 ? files[0] : null;
         var submodules = files.Any(file => file.IsSubmodule);
         var fullPaths = files.Select(file => LocalFilePath(repository, file.Path)).ToArray();
         var fullPath = single is null ? null : fullPaths[0];
         var ready = !_closed && RepositoryMenuState.Ready;
-        var ordinaryChanges = !submodules && files.All(file => file.Area is ChangeArea.Working or ChangeArea.Untracked);
+        var ordinaryChanges = !submodules && files.All(file => !file.IsDirectory && file.Area != ChangeArea.Conflict);
         var tracked = files.Where(file => file.Area != ChangeArea.Untracked).ToArray();
         var canDiscard = tracked.Length > 0 && (tracked.All(file => !file.IsSubmodule && file.Area == ChangeArea.Working)
             || tracked is [{ IsSubmodule: true, Area: ChangeArea.Working }]);
@@ -38,7 +38,7 @@ public partial class VcsView
             AddMenuItem(external, "FileContextExternalDiff", UiText.Get("使用 Git 配置的工具"),
                 async () => await RunGitFileQueryAsync(repository, UiText.Get("外部对比"),
                     token => VcsReader.GitExternalDiffAsync(repository, files, token), TimeSpan.FromMinutes(30)),
-                files.All(file => file.Area == ChangeArea.Working));
+                files.All(file => file.Area is ChangeArea.Working or ChangeArea.Staged));
             menu.Items.Add(external);
         }
         AddMenuItem(menu, "FileContextReveal", UiText.Get("在资源管理器中显示"), () => RevealFile(fullPath!),
@@ -48,71 +48,85 @@ public partial class VcsView
         if (!submodules)
             AddMenuItem(menu, "FileContextBlame", UiText.Get("逐行追踪 / 时间线…"),
                 () => ShowGitWorkingFileDetails(repository, single!, blame: true),
-                ready && single is { Area: ChangeArea.Working } && File.Exists(fullPath));
+                ready && single is { Area: ChangeArea.Working or ChangeArea.Staged, Status: not "A" } && File.Exists(fullPath));
         AddMenuItem(menu, "FileContextHistory", UiText.Get("文件历史…"),
             () => OpenFileHistory(repository, new("HEAD", single!.OldPath ?? single.Path)),
-            ready && single is { Area: not ChangeArea.Untracked });
+            ready && single is { Area: not ChangeArea.Untracked, Status: not "A" });
+        if (single is { Area: ChangeArea.Conflict })
+            AddMenuItem(menu, "FileContextResolve", UiText.Get("解决冲突…"),
+                () => ResolveConflict(ResolveConflictButton, new RoutedEventArgs()), ready && ResolveConflictButton.IsEnabled);
+        if (staged && single is { Status: not "D", IsSubmodule: false })
+            AddMenuItem(menu, "FileContextSaveIndex", UiText.Get("暂存版本另存为…"), async () =>
+                await SaveRepositoryFileAsync(repository, UiText.Get("另存为…"), single.DisplayName,
+                    UiText.Get("所有文件 (*.*)|*.*"), (output, token) => VcsReader.ExportHistoryFileAsync(repository,
+                        new("", single.Path), output, token)), ready);
         menu.Items.Add(new Separator());
 
-        AddMenuItem(menu, "FileContextStage", UiText.Get("暂存所选"),
-            async () => await ChangeStageAsync(unstage: false), StageButton.IsEnabled, "Enter");
-        AddDeleteUntrackedMenuItem(menu, repository, files, ready);
-        if (tracked.Length > 0)
+        if (staged)
         {
-            var discardTitle = tracked is [{ IsSubmodule: true }] ? "撤销子模块变更…" : "撤销文件变更…";
-            AddMenuItem(menu, "FileContextDiscard", UiText.Get(discardTitle),
-                async () => await DiscardGitChangesAsync(repository, tracked), ready && canDiscard,
-                tracked.Length == files.Length ? "Delete" : "");
+            AddMenuItem(menu, "FileContextStage", UiText.Get("取消暂存"),
+                async () => await ChangeStageAsync(unstage: true), ready && UnstageButton.IsEnabled, "Enter");
+            AddMenuItem(menu, "FileContextUnstageAll", UiText.Get("取消全部暂存"),
+                async () => await UnstageAllAsync(repository), ready && _working is { HasConflicts: false });
         }
-        menu.Items.Add(new Separator());
-        AddMenuItem(menu, "FileContextStageAll", UiText.Get("暂存全部"), () => Write(UiText.Get("暂存全部"),
-            token => VcsReader.StageAllGitFilesAsync(repository, token)),
-            ready && _working?.Changes.Any(file => file.Area is ChangeArea.Working or ChangeArea.Untracked or ChangeArea.Conflict) == true,
-            "Ctrl+Shift+Alt+S");
-
-        if (!submodules)
+        else
         {
-            menu.Items.Add(new Separator());
-            var ignore = new MenuItem { Header = UiText.Get("忽略"), IsEnabled = ready && files.All(file => file.Area == ChangeArea.Untracked) };
-            AddMenuItem(ignore, "FileContextIgnoreShared", UiText.Get("加入 .gitignore"), () => Write(UiText.Get("加入 .gitignore"),
-                token => VcsReader.IgnoreGitFilesAsync(repository, files, local: false, token)));
-            AddMenuItem(ignore, "FileContextIgnoreLocal", UiText.Get("仅在本地忽略"), () => Write(UiText.Get("仅在本地忽略"),
-                token => VcsReader.IgnoreGitFilesAsync(repository, files, local: true, token)));
-            menu.Items.Add(ignore);
-            var lfs = new MenuItem { Header = "LFS", IsEnabled = ready && ordinaryChanges };
-            AddMenuItem(lfs, "FileContextLfsTrack", UiText.Get("使用 LFS 跟踪"), () => Write(UiText.Get("使用 LFS 跟踪"),
-                token => VcsReader.TrackGitFilesWithLfsAsync(repository, files, token)));
-            AddMenuItem(lfs, "FileContextLfsUntrack", UiText.Get("取消 LFS 跟踪模式…"),
-                async () => await RunGitActionAsync(GitAction.LfsUntrack, UiText.Get("取消 LFS 跟踪模式…"), targetRepository: repository));
-            menu.Items.Add(lfs);
-            menu.Items.Add(new Separator());
-            AddMenuItem(menu, "FileContextStash", UiText.Format("贮藏 {0} 个文件…", files.Length),
-                async () => await StashGitChangesAsync(repository, files), ready && ordinaryChanges);
+            AddUnstagedActions();
+        }
+        if (ordinaryChanges)
             AddMenuItem(menu, "FileContextSavePatch", UiText.Get("另存为文件补丁…"),
-                async () => await SaveSelectedGitPatchAsync(repository, files), ready && ordinaryChanges);
-        }
-
+                async () => await SaveSelectedGitPatchAsync(repository, files), ready);
         menu.Items.Add(new Separator());
         AddMenuItem(menu, "FileContextCopyRelative", UiText.Get("复制相对路径"),
             () => CopyContextText(string.Join(Environment.NewLine, files.Select(file => file.Path))), shortcut: "Ctrl+C");
         AddMenuItem(menu, "FileContextCopyPath", UiText.Get("复制完整路径"),
             () => CopyContextText(string.Join(Environment.NewLine, fullPaths)), fullPaths.All(path => path is not null), "Ctrl+Shift+C");
 
-        async void Write(string title, Func<CancellationToken, Task> operation)
+        void AddUnstagedActions()
         {
-            if (!Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
-                return;
-            await RunWriteAsync(repository, title, async token =>
+            AddMenuItem(menu, "FileContextStage", UiText.Get("暂存所选"),
+                async () => await ChangeStageAsync(unstage: false), StageButton.IsEnabled, "Enter");
+            AddDeleteUntrackedMenuItem(menu, repository, files, ready);
+            if (tracked.Length > 0)
             {
-                await operation(token);
-                return UiText.Format("{0}已完成。", title);
-            });
+                var discardTitle = tracked is [{ IsSubmodule: true }] ? "撤销子模块变更…" : "撤销文件变更…";
+                AddMenuItem(menu, "FileContextDiscard", UiText.Get(discardTitle),
+                    async () => await DiscardGitChangesAsync(repository, tracked), ready && canDiscard,
+                    tracked.Length == files.Length ? "Delete" : "");
+            }
+            menu.Items.Add(new Separator());
+            AddMenuItem(menu, "FileContextStageAll", UiText.Get("暂存全部"), async () => await WriteSelectionAsync(repository, "暂存全部",
+                token => VcsReader.StageAllGitFilesAsync(repository, token)),
+                ready && _working is { HasConflicts: false } state && state.Changes.Any(file => file.Area is ChangeArea.Working or ChangeArea.Untracked),
+                "Ctrl+Shift+Alt+S");
+
+            if (!submodules)
+            {
+                menu.Items.Add(new Separator());
+                var ignore = new MenuItem { Header = UiText.Get("忽略"), IsEnabled = ready && files.All(file => file.Area == ChangeArea.Untracked) };
+                AddMenuItem(ignore, "FileContextIgnoreShared", UiText.Get("加入 .gitignore"), async () => await WriteSelectionAsync(repository, "加入 .gitignore",
+                    token => VcsReader.IgnoreGitFilesAsync(repository, files, local: false, token)));
+                AddMenuItem(ignore, "FileContextIgnoreLocal", UiText.Get("仅在本地忽略"), async () => await WriteSelectionAsync(repository, "仅在本地忽略",
+                    token => VcsReader.IgnoreGitFilesAsync(repository, files, local: true, token)));
+                menu.Items.Add(ignore);
+                var lfs = new MenuItem { Header = "LFS", IsEnabled = ready && ordinaryChanges };
+                AddMenuItem(lfs, "FileContextLfsTrack", UiText.Get("使用 LFS 跟踪"), async () => await WriteSelectionAsync(repository, "使用 LFS 跟踪",
+                    token => VcsReader.TrackGitFilesWithLfsAsync(repository, files, token)));
+                AddMenuItem(lfs, "FileContextLfsUntrack", UiText.Get("取消 LFS 跟踪模式…"),
+                    async () => await RunGitActionAsync(GitAction.LfsUntrack, UiText.Get("取消 LFS 跟踪模式…"), targetRepository: repository));
+                menu.Items.Add(lfs);
+                menu.Items.Add(new Separator());
+                AddMenuItem(menu, "FileContextStash", UiText.Format("贮藏 {0} 个文件…", files.Length),
+                    async () => await StashGitChangesAsync(repository, files), ready && ordinaryChanges);
+                AddStopTracking(menu, repository, files);
+            }
         }
     }
 
     private bool HandleFileShortcut(KeyEventArgs e)
     {
-        if (!ChangedFiles.IsKeyboardFocusWithin || RepositoryTabs.SelectedItem is not VcsRepository repository)
+        var staged = StagedFiles.IsKeyboardFocusWithin;
+        if ((!staged && !ChangedFiles.IsKeyboardFocusWithin) || RepositoryTabs.SelectedItem is not VcsRepository repository)
             return false;
 
         var history = HistoryView.IsChecked == true;
@@ -128,8 +142,8 @@ public partial class VcsView
             (Key.O, ModifierKeys.Control | ModifierKeys.Shift | ModifierKeys.Alt) => "FileContextOpen",
             _ => null
         };
-        var files = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
-        var deleteFolder = !history && command == "FileContextDiscard" && files.Length == 0;
+        var files = (staged ? StagedFiles : ChangedFiles).SelectedItems.OfType<VcsChange>().ToArray();
+        var deleteFolder = !staged && !history && command == "FileContextDiscard" && files.Length == 0;
         if (command is null || (files.Length == 0 && !deleteFolder))
             return false;
         if (deleteFolder || (!history && command == "FileContextDiscard" && files.Any(file => file.Area == ChangeArea.Untracked)))
@@ -149,7 +163,7 @@ public partial class VcsView
         else if (repository.Kind == RepositoryKind.Svn)
             PopulateSvnWorkingFileMenu(menu, repository, files);
         else
-            PopulateGitUnstagedMenu(menu, repository, files);
+            PopulateGitFileMenu(menu, repository, files, staged);
         var item = menu.Items.OfType<MenuItem>().FirstOrDefault(item => AutomationProperties.GetAutomationId(item) == command);
         if (item?.IsEnabled != true)
             return false;

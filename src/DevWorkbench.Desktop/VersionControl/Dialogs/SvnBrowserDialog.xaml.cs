@@ -14,12 +14,12 @@ internal sealed partial class SvnBrowserDialog : WorkbenchDialog
     internal SvnListing? SwitchTarget { get; private set; }
     internal HistoryFileVersion? Export { get; private set; }
 
-    internal SvnBrowserDialog(VcsRepository repository, Action<string> copy)
+    internal SvnBrowserDialog(VcsRepository repository, Action<string> copy, string? initialDirectory = null)
     {
         _repository = repository;
         _copy = copy;
         InitializeComponent();
-        Loaded += (_, _) => Navigate(null);
+        Loaded += (_, _) => Navigate(initialDirectory);
         Closed += (_, _) => _read.Close();
     }
 

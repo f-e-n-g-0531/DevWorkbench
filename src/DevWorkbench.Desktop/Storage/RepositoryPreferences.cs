@@ -7,11 +7,15 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
+internal sealed record DiffToolPreferences(int Context = 3, bool IgnoreWhitespace = false,
+    bool ShowWhitespace = false, bool Wrap = false, bool FullContext = false, bool Focus = false);
+
 internal sealed class RepositoryPreferences(HostProfile profile)
 {
     internal const int DefaultRepositoryScanDepth = 1;
     private string DiffLayoutPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-layout.txt");
     private string DiffEncodingPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-encoding.txt");
+    private string DiffToolsPath { get; } = Path.Combine(profile.DataRoot, "desktop-diff-tools.json");
     private string RepositoryTabSortPath(Guid workspaceId) => Path.Combine(profile.DataRoot, $"desktop-repository-sort-{workspaceId:N}.txt");
     private string RepositoryTabUsagePath(Guid workspaceId) => Path.Combine(profile.DataRoot, $"desktop-repository-usage-{workspaceId:N}.json");
 
@@ -50,6 +54,21 @@ internal sealed class RepositoryPreferences(HostProfile profile)
     };
 
     internal void RememberDiffEncoding(DiffEncoding encoding) => PreferenceFile.Write(DiffEncodingPath, encoding.ToString());
+
+    internal DiffToolPreferences ReadDiffTools()
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<DiffToolPreferences>(File.ReadAllText(DiffToolsPath)) ?? new();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new();
+        }
+    }
+
+    internal void RememberDiffTools(DiffToolPreferences preferences) =>
+        PreferenceFile.Write(DiffToolsPath, JsonSerializer.Serialize(preferences));
 
     private string RepositoryScanDepthPath(Guid workspaceId) =>
         Path.Combine(profile.DataRoot, $"desktop-repository-scan-depth-{workspaceId:N}.txt");

@@ -59,6 +59,7 @@ public partial class VcsView
             return;
 
         _diffFocused = focused;
+        RememberDiffTools();
         FocusDiffButton.IsChecked = focused;
         FocusDiffButton.Content = focused ? UiText.Get("退出专注") : UiText.Get("专注对比");
         var surrounding = focused ? Visibility.Collapsed : Visibility.Visible;

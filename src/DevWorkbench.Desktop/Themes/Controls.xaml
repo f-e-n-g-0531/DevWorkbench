@@ -137,6 +137,7 @@
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="ToggleSurface" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
                             <Setter TargetName="ToggleSurface" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />
+                            <Setter Property="Foreground" Value="{DynamicResource WorkbenchAccent}" />
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="ToggleSurface" Property="BorderBrush" Value="{DynamicResource WorkbenchAccent}" />

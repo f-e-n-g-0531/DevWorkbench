@@ -81,7 +81,7 @@
                         <DataGridTemplateColumn Header="{local:Text '项目'}" Width="*" MinWidth="92">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <StackPanel Margin="6,3" VerticalAlignment="Center" ToolTip="{Binding DisplayName}">
+                                    <StackPanel Margin="6,3" VerticalAlignment="Center" ToolTip="{Binding FullPath}">
                                         <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
                                         <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                                             <local:WorkbenchIcon Data="{StaticResource IconRepository}" Width="12" Height="12" Margin="0,0,4,0"

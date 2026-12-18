@@ -10,7 +10,8 @@ internal sealed class ReportProject(VcsRepository repository, string path, bool 
 
     internal VcsRepository Repository { get; } = repository;
     public string Path { get; } = path;
-    public string DisplayName => Path == "." ? Repository.Name : Path;
+    public string DisplayName { get; internal set; } = repository.Name;
+    public string FullPath => Repository.Path;
     public string Kind => Repository.KindLabel;
     public bool Included { get => _included; set => Set(ref _included, value, nameof(Included)); }
     internal CodeReportRevision? Baseline { get => _baseline; set => Set(ref _baseline, value, nameof(BaselineLabel)); }

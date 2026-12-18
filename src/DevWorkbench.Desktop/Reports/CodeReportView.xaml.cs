@@ -161,8 +161,12 @@ public partial class CodeReportView : UserControl
         foreach (var project in _projects)
             project.PropertyChanged -= ChangeInput;
         _projects = projects;
+        var names = new FolderDisplayNames(projects.Select(project => project.FullPath));
         foreach (var project in _projects)
+        {
+            project.DisplayName = names[project.FullPath];
             project.PropertyChanged += ChangeInput;
+        }
         Projects.ItemsSource = _projects;
     }
 
@@ -238,7 +242,7 @@ public partial class CodeReportView : UserControl
             return;
 
         var baseline = side == "A";
-        var picker = new CodeReportVersionPicker(project.Repository, project.Path,
+        var picker = new CodeReportVersionPicker(project.Repository, project.DisplayName,
             UiText.Get(baseline ? "A · 基线" : "B · 目标"), baseline ? project.Baseline : project.Target)
         {
             Owner = Window.GetWindow(this)

@@ -129,7 +129,7 @@ internal static partial class VcsReader
 
 public partial class VcsView
 {
-    private void PopulateHistoryFileMenu(ContextMenu menu, VcsRepository repository, VcsChange[] files)
+    private void PopulateHistoryFileMenu(ItemsControl menu, VcsRepository repository, VcsChange[] files)
     {
         var ready = !_closed && RepositoryMenuState.Ready;
         var git = repository.Kind == RepositoryKind.Git;
@@ -222,10 +222,9 @@ public partial class VcsView
                 (mode, token) => VcsReader.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
         }
 
-        if (!git)
-            AddMenuItem(menu, "FileContextSavePatch", UiText.Get("另存为文件补丁…"),
-                async () => await SaveSvnHistoryFilePatchAsync(repository, files, commit, comparison),
-                ready && (commit is not null || comparison is not null));
+        AddMenuItem(menu, "FileContextSavePatch", UiText.Get("另存为文件补丁…"),
+            async () => await SaveHistoryFilePatchAsync(repository, files, commit, parent, comparison),
+            ready && (commit is not null || comparison is not null));
         AddMenuItem(menu, "FileContextAiReview", UiText.Get("AI 代码审查"),
             () => ReviewFiles(repository, files, commit, parent, comparison, encoding),
             ready && (commit is not null || comparison is not null));
@@ -250,11 +249,16 @@ public partial class VcsView
         return true;
     }
 
-    private Task SaveSvnHistoryFilePatchAsync(VcsRepository repository, VcsChange[] files, VcsCommit? commit,
+    private Task SaveHistoryFilePatchAsync(VcsRepository repository, VcsChange[] files, VcsCommit? commit, string? parent,
         RevisionPair? comparison) =>
         SavePatchAsync(repository, UiText.Get("保存文件补丁"), files.Length == 1 ? files[0].DisplayName + ".patch" : "changes.patch",
             async (output, token) =>
             {
+                if (repository.Kind == RepositoryKind.Git)
+                {
+                    await VcsReader.ExportGitHistoryPatchAsync(repository, files, commit, parent, comparison, output, token);
+                    return;
+                }
                 foreach (var file in files)
                 {
                     var patch = comparison is null ? await VcsReader.PatchAsync(repository, file, commit, token)

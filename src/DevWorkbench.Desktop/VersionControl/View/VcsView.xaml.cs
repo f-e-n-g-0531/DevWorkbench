@@ -24,6 +24,9 @@ public partial class VcsView : UserControl
     private WorkspaceRecord? _workspace;
     private readonly RepositoryRead _read = new();
     private CancellationTokenSource? _workingChangesRequest;
+    private CancellationTokenSource? _svnBranchRequest;
+    private bool _svnBranchReady;
+    private VcsRepository? _svnBranchRepository;
     private DispatcherOperation? _pendingHistorySelection;
     private bool _individualHistorySelection;
     private bool _updating;
@@ -68,6 +71,7 @@ public partial class VcsView : UserControl
         SetDiffLayout(preferences.ReadDiffLayout());
         SetDiffEncoding(preferences.ReadDiffEncoding());
         _preferences = preferences;
+        RestoreDiffTools(preferences.ReadDiffTools());
         _credentials = credentials;
         _operations = operations;
     }
@@ -122,14 +126,13 @@ public partial class VcsView : UserControl
 
     internal event Action? RepositoryMenuChanged;
 
-    internal (RepositoryKind? Kind, bool Ready, bool GitCommit, bool SvnAdd, bool SvnCommit, bool SvnCompare) RepositoryMenuState
+    internal (RepositoryKind? Kind, bool Ready, bool SvnAdd, bool SvnCommit, bool History) RepositoryMenuState
     {
         get
         {
             var kind = (RepositoryTabs.SelectedItem as VcsRepository)?.Kind;
             var history = HistoryView.IsChecked == true;
             return (kind, !_writing && !_openingGitAction && !_comparingVersions,
-                history && _revisionPair is null && CommitList.SelectedItems.Count == 1,
                 StageButton.IsEnabled, CommitButton.IsEnabled, history);
         }
     }
@@ -149,9 +152,9 @@ public partial class VcsView : UserControl
         RecordOperation(repository, UiText.Get("项目认证设置"), usesDefault ? UiText.Get("此项目已改用默认认证。") : UiText.Get("已保存此项目的认证设置。"));
     }
 
-    internal void ShowSvnView(bool history)
+    internal void ShowRepositoryView(bool history)
     {
-        if (!_writing && RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Svn })
+        if (RepositoryMenuState.Ready && RepositoryTabs.SelectedItem is VcsRepository)
             (history ? HistoryView : WorkingView).IsChecked = true;
     }
 
@@ -200,11 +203,15 @@ public partial class VcsView : UserControl
         if (ImagePreviewHost.Content is ImageComparisonView imageComparison)
             imageComparison.CancelAnalysis();
         _ = _workingChangesRequest?.CancelAsync();
+        _ = _svnBranchRequest?.CancelAsync();
         _ = _repositoryTabStatusRequest?.CancelAsync();
         _ = _diffWidthRequest?.CancelAsync();
         _ = CancelCommitPreviewsAsync();
         _fileFilterTimer.Stop();
         _referenceFilterTimer.Stop();
+        _ = _fileProjectionRequest?.CancelAsync();
+        _fileProjectionRequest = null;
+        _fileProjectionVersion++;
     }
 
     private async void Discover(WorkspaceRecord workspace, VcsRepository? previous)
@@ -288,6 +295,8 @@ public partial class VcsView : UserControl
 
     private void SetRepositories(VcsRepository[] repositories, VcsRepository? selection = null)
     {
+        if (!ReferenceEquals(RepositoryTabs.ItemsSource, repositories))
+            VcsRepository.UpdateNames(repositories);
         repositories = SortRepositories(repositories);
         if (!Equals(RepositoryTabs.SelectedItem, selection))
         {
@@ -403,6 +412,18 @@ public partial class VcsView : UserControl
 
         var history = HistoryView.IsChecked == true;
         _lastRepositoryRead = Stopwatch.GetTimestamp();
+        if (repository.Kind == RepositoryKind.Svn)
+        {
+            if (!ReferenceEquals(_svnBranchRepository, repository))
+                SetSvnBranchLoading(repository);
+            RefreshSvnBranch(repository);
+        }
+        else if (_svnBranchRepository is not null || _svnBranchReady)
+        {
+            _svnBranchRepository = null;
+            _svnBranchReady = false;
+            SvnBranchBar.Visibility = Visibility.Collapsed;
+        }
         if (!refresh)
         {
             ClearLists();
@@ -458,6 +479,67 @@ public partial class VcsView : UserControl
             }
             UpdateWriteControls();
         }, message => RepositoryStatus.Text = message);
+    }
+
+    private void SetSvnBranchLoading(VcsRepository repository)
+    {
+        _svnBranchRepository = repository;
+        _svnBranchReady = false;
+        if (repository.Kind != RepositoryKind.Svn)
+        {
+            SvnBranchBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+        SvnBranchBar.Visibility = Visibility.Visible;
+        SvnBranchPath.Text = UiText.Get("正在读取分支路径…");
+        SvnBranchPath.ToolTip = null;
+        SvnSwitchBranch.IsEnabled = false;
+    }
+
+    private void SetSvnBranch(VcsRepository repository, SvnLocation location)
+    {
+        _svnBranchRepository = repository;
+        if (repository.Kind != RepositoryKind.Svn)
+        {
+            _svnBranchReady = false;
+            SvnBranchBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+        _svnBranchReady = true;
+        SvnBranchBar.Visibility = Visibility.Visible;
+        SvnBranchPath.Text = VcsReader.SvnBranchPath(location);
+        SvnBranchPath.ToolTip = location.Url;
+        SvnSwitchBranch.IsEnabled = RepositoryMenuState.Ready;
+    }
+
+    private async void RefreshSvnBranch(VcsRepository repository)
+    {
+        _ = _svnBranchRequest?.CancelAsync();
+        using var request = new CancellationTokenSource();
+        _svnBranchRequest = request;
+        try
+        {
+            var location = await VcsReader.SvnLocationAsync(repository, request.Token);
+            if (!_closed && !request.IsCancellationRequested && Equals(RepositoryTabs.SelectedItem, repository))
+                SetSvnBranch(repository, location);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or Win32Exception or XmlException)
+        {
+            if (!_closed && !request.IsCancellationRequested && Equals(RepositoryTabs.SelectedItem, repository))
+            {
+                _svnBranchReady = false;
+                SvnBranchBar.Visibility = Visibility.Collapsed;
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_svnBranchRequest, request))
+                _svnBranchRequest = null;
+        }
     }
 
     private void ResetWorkingChangesIndicator()

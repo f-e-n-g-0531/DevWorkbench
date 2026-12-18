@@ -1,4 +1,3 @@
-using System.IO;
 using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
@@ -6,9 +5,21 @@ namespace DevWorkbench.Desktop;
 internal sealed record VcsRepository(string Path, RepositoryKind Kind)
 {
     internal RepositoryCredentials? Credentials { get; init; }
-    public string Name => new DirectoryInfo(Path).Name;
+    public string Name { get; private set; } = FolderDisplayNames.Leaf(Path);
     public string KindLabel => Kind == RepositoryKind.Git ? "Git" : "SVN";
     public string Label => $"{Name} · {KindLabel}";
+
+    internal static void UpdateNames(VcsRepository[] repositories)
+    {
+        var names = new FolderDisplayNames(repositories.Select(repository => repository.Path));
+        foreach (var repository in repositories)
+            repository.Name = names[repository.Path];
+    }
+
+    // Opening a same-named submodule must not invalidate selection or draft keys.
+    public bool Equals(VcsRepository? other) => other is not null && Path == other.Path
+        && Kind == other.Kind && Credentials == other.Credentials;
+    public override int GetHashCode() => HashCode.Combine(Path, Kind, Credentials);
 }
 
 internal enum ChangeArea { Working, Staged, Untracked, Conflict, History }

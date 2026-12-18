@@ -33,10 +33,20 @@ internal static partial class VcsReader
     internal static async Task ExportSvnWorkingPatchAsync(VcsRepository repository, VcsChange[] files, Stream output,
         CancellationToken token)
     {
-        var result = await RepositoryCommand.RunAsync(repository, token,
-            ["diff", "--internal-diff", "--depth", "empty", "--", .. files.Select(file => file.Path)], null, outputStream: output);
-        if (result.ExitCode != 0)
-            throw new IOException(result.Error.Trim());
+        // SVN diff parses @ in positional targets differently from --old / --new.
+        var ordinary = files.Where(file => !file.Path.Contains('@')).Select(file => file.Path).ToArray();
+        if (ordinary.Length > 0)
+            await ExportAsync(["--", .. ordinary]);
+        foreach (var file in files.Where(file => file.Path.Contains('@')))
+            await ExportAsync([$"--old={file.Path}@BASE", $"--new={file.Path}@"]);
+
+        async Task ExportAsync(string[] args)
+        {
+            var result = await RepositoryCommand.RunAsync(repository, token,
+                ["diff", "--internal-diff", "--depth", "empty", .. args], null, outputStream: output);
+            if (result.ExitCode != 0)
+                throw new IOException(result.Error.Trim());
+        }
         if (output.Length == 0)
             throw new InvalidDataException(UiText.Get("所选文件没有可导出的补丁。"));
     }
@@ -81,7 +91,7 @@ internal static partial class VcsReader
 
 public partial class VcsView
 {
-    private void PopulateSvnWorkingFileMenu(ContextMenu menu, VcsRepository repository, VcsChange[] files)
+    private void PopulateSvnWorkingFileMenu(ItemsControl menu, VcsRepository repository, VcsChange[] files)
     {
         var ready = !_closed && RepositoryMenuState.Ready;
         var allUntracked = files.All(file => file.Area == ChangeArea.Untracked);
@@ -136,8 +146,11 @@ public partial class VcsView
                 (mode, token) => VcsReader.HistoryFileDetailsAsync(repository, baseline!, mode, encoding, token));
         }
 
+        if (ready && validPaths)
+            AddSvnLists(menu, repository, files);
         if (ready && validPaths && files.All(item => item.Area != ChangeArea.Untracked))
         {
+            AddSvnIncoming(menu, repository, files.Select(item => item.Path).ToArray());
             AddMenuItem(menu, "SvnUpdatePaths", UiText.Get("更新所选路径…"),
                 async () => await UpdateSvnPathsAsync(repository, files.Select(item => item.Path).ToArray()));
             if (files is [var selected])
@@ -155,7 +168,7 @@ public partial class VcsView
         }
 
         AddMenuItem(menu, "FileContextStage", UiText.Get("加入版本控制"),
-            async () => await Write(UiText.Get("加入版本控制"), async token =>
+            async () => await WriteSelectionAsync(repository, "加入版本控制", async token =>
             {
                 await VcsReader.ValidateSvnFileSelectionAsync(repository, files, token);
                 await VcsReader.StageAsync(repository, files, unstage: false, token);
@@ -173,19 +186,21 @@ public partial class VcsView
         var tracked = files.Where(file => file.Area != ChangeArea.Untracked).ToArray();
         if (tracked.Length > 0)
             AddMenuItem(menu, "FileContextDiscard", UiText.Get("撤销文件变更…"),
-                async () => await ConfirmAndWrite("撤销文件变更", "还原所选项目的本地变更？撤销新增登记后，文件仍保留在磁盘上。",
-                    token => VcsReader.ApplySvnFileCommandAsync(repository, ["revert"], tracked, token), tracked),
+                async () => await WriteSelectionAsync(repository, "撤销文件变更",
+                    token => VcsReader.ApplySvnFileCommandAsync(repository, ["revert"], tracked, token), tracked,
+                    "还原所选项目的本地变更？撤销新增登记后，文件仍保留在磁盘上。"),
                 ready && tracked.All(file => VcsReader.CanCommitSvnFile(file) && LocalFilePath(repository, file.Path) is not null),
                 tracked.Length == files.Length ? "Delete" : "");
         AddMenuItem(menu, "SvnFileContextResolve", UiText.Get("标记为已解决…"),
-            async () => await ConfirmAndWrite("标记为已解决", "将所选冲突标记为已解决，并保留工作副本中的内容？",
-                token => VcsReader.ApplySvnFileCommandAsync(repository, ["resolve", "--accept", "working"], files, token)),
+            async () => await WriteSelectionAsync(repository, "标记为已解决",
+                token => VcsReader.ApplySvnFileCommandAsync(repository, ["resolve", "--accept", "working"], files, token), files,
+                "将所选冲突标记为已解决，并保留工作副本中的内容？"),
             ready && validPaths && files.All(file => file.Area == ChangeArea.Conflict));
         var folders = files.Select(file => Path.GetDirectoryName(file.Path) is { Length: > 0 } folder ? folder : ".")
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var ignore = new MenuItem { Header = UiText.Get("忽略"), IsEnabled = ready && validPaths && allUntracked && folders.Length == 1 };
         AddMenuItem(ignore, "SvnFileContextIgnore", UiText.Get("加入目录的 svn:ignore"),
-            async () => await Write(UiText.Get("加入目录的 svn:ignore"),
+            async () => await WriteSelectionAsync(repository, "加入目录的 svn:ignore",
                 token => VcsReader.IgnoreSvnFilesAsync(repository, files, folders[0], token)));
         menu.Items.Add(ignore);
         AddMenuItem(menu, "FileContextSavePatch", UiText.Get("另存为文件补丁…"),
@@ -198,26 +213,6 @@ public partial class VcsView
             () => CopyContextText(string.Join(Environment.NewLine, files.Select(file => file.Path))), shortcut: "Ctrl+C");
         AddMenuItem(menu, "FileContextCopyPath", UiText.Get("复制完整路径"),
             () => CopyContextText(string.Join(Environment.NewLine, paths)), validPaths, "Ctrl+Shift+C");
-
-        async Task Write(string title, Func<CancellationToken, Task> action)
-        {
-            if (_closed || HistoryView.IsChecked == true || !Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
-                return;
-            await RunWriteAsync(repository, title, async token =>
-            {
-                await action(token);
-                return UiText.Format("{0}已完成。", title);
-            });
-        }
-
-        async Task ConfirmAndWrite(string title, string prompt, Func<CancellationToken, Task> action, VcsChange[]? targets = null)
-        {
-            var caption = UiText.Get(title);
-            var details = $"{UiText.Get(prompt)}\n\n{GitFileSelectionLabel(targets ?? files)}";
-            if (WorkbenchMessage.Show(Window.GetWindow(this), details, caption, MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
-                await Write(caption, action);
-        }
     }
 
     private Task CopySvnFileUrlAsync(VcsRepository repository, Func<CancellationToken, Task<string>> resolve) =>

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -17,6 +18,17 @@ public partial class VcsView
     private int _diffContext = DiffOptions.Default.Context;
     private DiffOptions _loadedDiffOptions = DiffOptions.Default;
 
+    internal void RestoreDiffTools(DiffToolPreferences preferences)
+    {
+        _diffContext = Math.Clamp(preferences.Context, 0, 100);
+        IgnoreWhitespaceButton.IsChecked = preferences.IgnoreWhitespace;
+        WhitespaceCharactersButton.IsChecked = preferences.ShowWhitespace;
+        WrapDiffButton.IsChecked = preferences.Wrap;
+        FullContextButton.IsChecked = preferences.FullContext;
+        UpdateDiffTextDisplay();
+        SetDiffFocus(preferences.Focus);
+    }
+
     private bool IsDiffWrapped => WrapDiffButton?.IsChecked == true;
     private DiffOptions CurrentDiffOptions => new(
         FullContextButton?.IsChecked == true ? FullDiffContext : _diffContext,
@@ -24,6 +36,7 @@ public partial class VcsView
 
     private void ReloadDiffOptions(object sender, RoutedEventArgs e)
     {
+        RememberDiffTools();
         UpdateDiffTools();
         LoadFile(keepPreview: true);
     }
@@ -36,8 +49,25 @@ public partial class VcsView
 
     private void ChangeDiffWrapping(object sender, RoutedEventArgs e)
     {
+        RememberDiffTools();
         UpdateDiffTextDisplay();
         UpdateDiffColumnWidths();
+    }
+
+    private void RememberDiffTools()
+    {
+        if (_preferences is not { } preferences)
+            return;
+        try
+        {
+            preferences.RememberDiffTools(new(_diffContext, IgnoreWhitespaceButton.IsChecked == true,
+                WhitespaceCharactersButton.IsChecked == true, WrapDiffButton.IsChecked == true,
+                FullContextButton.IsChecked == true, _diffFocused));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ToolTip = UiText.Format("无法保存差异设置。{0}", error.Message);
+        }
     }
 
     private void UpdateDiffTextDisplay()

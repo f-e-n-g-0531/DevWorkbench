@@ -17,9 +17,9 @@ public partial class VcsView
 {
     private void SetUpContextMenus()
     {
-        Attach(ChangedFiles, FileMenu);
-        Attach(StagedFiles, FileMenu);
-        Attach(CommitList, CommitMenu);
+        Attach(ChangedFiles, (_, menu) => FileMenu(ChangedFiles, menu, menu.Tag));
+        Attach(StagedFiles, (_, menu) => FileMenu(StagedFiles, menu, menu.Tag));
+        Attach(CommitList, (_, menu) => CommitMenu(menu));
         ChangedFiles.PreviewMouseDown += HandleFileDoubleClick;
         StagedFiles.PreviewMouseDown += HandleFileDoubleClick;
         CommitList.PreviewMouseDown += ShowCommitOnDoubleClick;
@@ -137,14 +137,13 @@ public partial class VcsView
         CommitDetails.IsChecked = true;
     }
 
-    private void FileMenu(Control owner, ContextMenu menu)
+    private void FileMenu(ListBox list, ItemsControl menu, object? target)
     {
-        var list = (ListBox)owner;
         if (RepositoryTabs.SelectedItem is not VcsRepository repository)
             return;
         var staged = ReferenceEquals(list, StagedFiles);
         var history = !staged && HistoryView.IsChecked == true;
-        if (FolderPath(menu.Tag) is { } folder)
+        if (FolderPath(target) is { } folder)
         {
             var selection = list.SelectedItems.Cast<object>().Select(FolderPath).ToArray();
             var folders = selection.Length > 0 && selection.All(path => path is not null)
@@ -172,31 +171,7 @@ public partial class VcsView
             PopulateSvnWorkingFileMenu(menu, repository, selected);
             return;
         }
-        if (!staged && HistoryView.IsChecked != true && repository.Kind == RepositoryKind.Git)
-        {
-            PopulateGitUnstagedMenu(menu, repository, selected);
-            return;
-        }
-        var button = staged ? UnstageButton : StageButton;
-        if (HistoryView.IsChecked != true)
-        {
-            AddMenuItem(menu, "FileContextStage", (string)button.Content,
-                async () => await ChangeStageAsync(staged), button.IsEnabled);
-            if (selected is [VcsChange { IsSubmodule: true } module])
-                AddMenuItem(menu, "FileContextOpenSubmodule", UiText.Get("打开子模块仓库"),
-                    () => OpenSubmodule(repository, module.Path), RepositoryMenuState.Ready);
-            menu.Items.Add(new Separator());
-        }
-        AddMenuItem(menu, "FileContextCopyRelative", UiText.Get("复制相对路径"),
-            () => CopyContextText(string.Join(Environment.NewLine, selected.Select(file => file.Path))));
-        var localPaths = selected.Select(file => LocalFilePath(repository, file.Path)).ToArray();
-        AddMenuItem(menu, "FileContextCopyPath", UiText.Get("复制完整路径"),
-            () => CopyContextText(string.Join(Environment.NewLine, localPaths)), localPaths.All(path => path is not null));
-        if (localPaths is [string path])
-        {
-            AddMenuItem(menu, "FileContextReveal", UiText.Get("在资源管理器中显示"), () => RevealFile(path),
-                File.Exists(path) || Directory.Exists(path));
-        }
+        PopulateGitFileMenu(menu, repository, selected, staged);
     }
 
     private void DiffMenu(Control owner, ContextMenu menu)
@@ -351,7 +326,7 @@ public partial class VcsView
         }
     }
 
-    private void AddGitFolderDeleteMenu(ContextMenu menu, VcsRepository repository, string[]? folders = null)
+    private void AddGitFolderDeleteMenu(ItemsControl menu, VcsRepository repository, string[]? folders = null)
     {
         if (HistoryView.IsChecked == true || repository.Kind != RepositoryKind.Git || _working is null)
             return;
@@ -383,7 +358,7 @@ public partial class VcsView
             && RepositoryMenuState.Ready;
     }
 
-    private void AddDeleteUntrackedMenuItem(ContextMenu menu, VcsRepository repository, VcsChange[] files, bool ready)
+    private void AddDeleteUntrackedMenuItem(ItemsControl menu, VcsRepository repository, VcsChange[] files, bool ready)
     {
         var untracked = files.Where(file => file.Area == ChangeArea.Untracked).ToArray();
         if (untracked.Length == 0)

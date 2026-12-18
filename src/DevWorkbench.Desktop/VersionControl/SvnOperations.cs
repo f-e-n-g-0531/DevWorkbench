@@ -20,6 +20,13 @@ internal static partial class VcsReader
         return new(root, url, revision);
     }
 
+    internal static string SvnBranchPath(SvnLocation location)
+    {
+        var root = location.Root.TrimEnd('/');
+        var url = location.Url.TrimEnd('/');
+        return url == root ? "^/" : "^/" + url[(root.Length + 1)..];
+    }
+
     internal static async Task<SvnListing> BrowseSvnAsync(VcsRepository repository, SvnLocation? location,
         string? directory, CancellationToken token)
     {
@@ -53,10 +60,11 @@ internal static partial class VcsReader
             "postpone", "--", directory + "@HEAD", ".");
     }
 
-    internal static async Task<string> SvnIncomingAsync(VcsRepository repository, CancellationToken token)
+    internal static async Task<string> SvnIncomingAsync(VcsRepository repository, CancellationToken token, params string[] paths)
     {
-        var xml = await RepositoryCommand.CheckedAsync(repository, token, "status", "--show-updates", "--xml",
-            "--ignore-externals", "--", ".");
+        string[] targets = paths.Length == 0 ? ["."] : paths.Select(path => path + "@").ToArray();
+        var xml = await RepositoryCommand.CheckedAsync(repository, token, ["status", "--show-updates", "--xml",
+            "--ignore-externals", "--", .. targets]);
         var doc = XDocument.Parse(xml);
         var lines = new List<string>();
         foreach (var entry in doc.Descendants("entry"))

@@ -51,7 +51,8 @@ internal static partial class VcsReader
     {
         await RequireGitRootAsync(repository, token);
         var tool = await ConfiguredGitDiffToolAsync(repository, token);
-        await RepositoryCommand.CheckedAsync(repository, token, ["difftool", "--no-prompt", $"--tool={tool}", "--", .. GitFilePaths(files)]);
+        string[] options = files.All(file => file.Area == ChangeArea.Staged) ? ["--cached"] : [];
+        await RepositoryCommand.CheckedAsync(repository, token, ["difftool", "--no-prompt", $"--tool={tool}", .. options, "--", .. GitFilePaths(files)]);
     }
 
     private static async Task<string> ConfiguredGitDiffToolAsync(VcsRepository repository, CancellationToken token)
@@ -108,6 +109,33 @@ internal static partial class VcsReader
                 throw new IOException(result.Error.Trim());
             await output.WriteAsync(new VcsPatch(result.Output).GetBytes(), token);
         }
+    }
+
+    internal static async Task ExportGitHistoryPatchAsync(VcsRepository repository, VcsChange[] files,
+        VcsCommit? selected, string? parent, RevisionPair? comparison, Stream output, CancellationToken token)
+    {
+        await RequireGitRootAsync(repository, token);
+        foreach (var group in files.GroupBy(file => file.SourceCommit).Reverse())
+        {
+            var commit = group.Key ?? selected;
+            var from = group.Key is not null ? group.Key.FirstParent : comparison?.From ?? parent ?? commit?.FirstParent;
+            var to = comparison?.To ?? commit?.Id;
+            var tracked = GitFilePaths(group.Where(file => file.Area != ChangeArea.Untracked));
+            if (tracked.Length > 0)
+            {
+                string[] endpoints = comparison is { ToWorkingTree: true } ? [from!]
+                    : from is null ? ["--root", "-r", "-p", "--no-commit-id", to!] : [from, to!];
+                var patch = await ReadPatchAsync(repository, token, [from is null ? "diff-tree" : "diff", "--binary",
+                    "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
+                    "-M", .. endpoints, "--", .. tracked]);
+                await output.WriteAsync(patch.GetBytes(), token);
+            }
+            var untracked = group.Where(file => file.Area == ChangeArea.Untracked).ToArray();
+            if (untracked.Length > 0)
+                await ExportGitFilePatchAsync(repository, untracked, output, token);
+        }
+        if (output.Length == 0)
+            throw new InvalidDataException(UiText.Get("所选文件没有可导出的补丁。"));
     }
 
     internal static async Task ExportGitStashPatchAsync(VcsRepository repository, GitChoice stash, Stream output,

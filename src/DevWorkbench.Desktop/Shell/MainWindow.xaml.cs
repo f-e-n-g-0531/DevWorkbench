@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private bool _refreshingWorkspace;
     private HostInfo? _host;
     private WorkspaceRecord? _workspace;
+    private FolderDisplayNames _workspaceNames = new([]);
     private long _workspaceVersion;
     private bool _switching;
     private bool _connecting;
@@ -183,7 +184,7 @@ public partial class MainWindow : Window
 
     private void UpdateRepositoryMenus()
     {
-        var (kind, ready, gitCommit, svnAdd, svnCommit, svnCompare) = Vcs.RepositoryMenuState;
+        var (kind, ready, svnAdd, svnCommit, history) = Vcs.RepositoryMenuState;
         var active = ReferenceEquals(Navigation.SelectedItem, VcsTab);
         RepositoryScanDepthMenu.IsEnabled = CanChangeScanDepth;
         ProjectAuthenticationMenu.IsEnabled = active && kind is not null && ready && !_creatingRepository;
@@ -202,8 +203,16 @@ public partial class MainWindow : Window
         RepositoryActionsDivider.Visibility = showGit || showSvn ? Visibility.Visible : Visibility.Collapsed;
         AdvancedVcsDivider.Visibility = showGit ? Visibility.Visible : Visibility.Collapsed;
         SvnAdvancedDivider.Visibility = showSvn ? Visibility.Visible : Visibility.Collapsed;
-        GitCommitMenu.IsEnabled = gitCommit;
-        SvnCompare.IsEnabled = svnCompare;
+        GitCompare.IsEnabled = SvnCompare.IsEnabled = history;
+    }
+
+    private void PrepareRepositoryMenu(object sender, RoutedEventArgs e)
+    {
+        if (!ReferenceEquals(sender, e.OriginalSource)) return;
+        if (ReferenceEquals(sender, GitOperationsMenu))
+            Vcs.PrepareRepositoryMenu(GitWorkingMenu, GitPathsMenu, GitCommitMenu);
+        else
+            Vcs.PrepareRepositoryMenu(SvnWorkingMenu, SvnPathsMenu, SvnRevisionMenu);
     }
 
     private static void SetRepositoryMenu(MenuItem menu, bool visible, bool enabled)
@@ -218,8 +227,6 @@ public partial class MainWindow : Window
     private void QuickChooseRepository(object sender, RoutedEventArgs e) => Vcs.ChooseRepository();
 
     private void ShowGitSubmodules(object sender, RoutedEventArgs e) => Vcs.ShowGitSubmodules();
-    private void ShowGitTree(object sender, RoutedEventArgs e) => Vcs.ShowGitTree(sender, e);
-    private void RebaseInteractively(object sender, RoutedEventArgs e) => Vcs.RebaseInteractively(sender, e);
     private void ShowGitHubNotifications(object sender, RoutedEventArgs e) => Vcs.ShowGitHubNotifications(sender, e);
     private async void RunSvnAction(object sender, RoutedEventArgs e)
     {
@@ -228,11 +235,11 @@ public partial class MainWindow : Window
     }
 
     private async void UpdateSvn(object sender, RoutedEventArgs e) => await Vcs.UpdateSvnAsync();
-    private void ShowSvnChanges(object sender, RoutedEventArgs e) => Vcs.ShowSvnView(history: false);
-    private void ShowSvnHistory(object sender, RoutedEventArgs e) => Vcs.ShowSvnView(history: true);
+    private void ShowChanges(object sender, RoutedEventArgs e) => Vcs.ShowRepositoryView(history: false);
+    private void ShowHistory(object sender, RoutedEventArgs e) => Vcs.ShowRepositoryView(history: true);
     private void AddSvnFiles(object sender, RoutedEventArgs e) => Vcs.StageSelected(sender, e);
     private void CommitSvnFiles(object sender, RoutedEventArgs e) => Vcs.CommitSelected(sender, e);
-    private void CompareSvnRevisions(object sender, RoutedEventArgs e) => Vcs.CompareHistory(sender, e);
+    private void CompareRevisions(object sender, RoutedEventArgs e) => Vcs.CompareHistory(sender, e);
 
     private void ConfigureRepositoryAuthentication(object sender, RoutedEventArgs e) => Vcs.ConfigureAuthentication();
 
@@ -512,14 +519,13 @@ public partial class MainWindow : Window
 
     private async Task LoadRecentAsync(long version, CancellationToken token)
     {
-        var recent = await Client.ListRecentWorkspacesAsync(token);
+        var history = await Client.ListRecentWorkspacesAsync(token);
         if (!IsCurrent(version))
             return;
+        var recent = history.Where(item => item.Availability != WorkspaceAvailability.Missing).ToArray();
         RecentMenu.Items.Clear();
-        var entries = recent.Select(item => (Workspace: item, Name: WorkspaceDisplayName(item.Path))).ToArray();
-        var repeatedNames = entries.GroupBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var (item, name) in entries)
+        _workspaceNames = new(recent.Select(item => item.Path));
+        foreach (var item in recent)
         {
             var status = item.Availability == WorkspaceAvailability.Available ? "" : $"（{AvailabilityLabel(item.Availability)}）";
             var fullLabel = item.Path + status;
@@ -527,7 +533,7 @@ public partial class MainWindow : Window
             {
                 Header = new TextBlock
                 {
-                    Text = (repeatedNames.Contains(name) ? item.Path : name) + status,
+                    Text = _workspaceNames[item.Path] + status,
                     MaxWidth = 360,
                     TextTrimming = TextTrimming.CharacterEllipsis
                 },
@@ -539,7 +545,7 @@ public partial class MainWindow : Window
             entry.Click += Reopen;
             RecentMenu.Items.Add(entry);
         }
-        if (!_switching && recent.FirstOrDefault(item => item.Id == _workspace?.Id) is { } refreshed)
+        if (!_switching && history.FirstOrDefault(item => item.Id == _workspace?.Id) is { } refreshed)
             _workspace = refreshed;
         if (!_switching)
             ShowWorkspace();
@@ -613,7 +619,7 @@ public partial class MainWindow : Window
     {
         WorkspaceMenu.ToolTip = _workspace?.Path;
         WorkspaceMenuLabel.Text = _workspace is { } workspace
-            ? UiText.Format("工作区 · {0}", WorkspaceDisplayName(workspace.Path))
+            ? UiText.Format("工作区 · {0}", _workspaceNames[workspace.Path])
             : UiText.Get("工作区");
     }
 
@@ -626,12 +632,6 @@ public partial class MainWindow : Window
             Vcs.ShowWorkspace(_workspace);
         else if (ReferenceEquals(Navigation.SelectedItem, CodeReportTab))
             CodeReport.ShowWorkspace(_workspace, _reports);
-    }
-
-    private static string WorkspaceDisplayName(string path)
-    {
-        var folder = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
-        return folder.Length == 0 ? path : folder;
     }
 
     private void ShowNotice(string message = "")

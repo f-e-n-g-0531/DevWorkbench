@@ -235,13 +235,6 @@ internal sealed class RewordCommitDialog : WorkbenchDialog
 
 public partial class VcsView
 {
-    internal async void RebaseInteractively(object sender, RoutedEventArgs e)
-    {
-        if (RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git } repository
-            && CommitList.SelectedItem is HistoryRow row)
-            await RebaseFromCommitAsync(repository, row.Commit);
-    }
-
     private async Task RebaseFromCommitAsync(VcsRepository repository, VcsCommit commit, string? quickAction = null,
         VcsReference? expectedBranch = null)
     {

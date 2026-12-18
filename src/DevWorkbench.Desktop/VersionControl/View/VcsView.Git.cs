@@ -13,13 +13,6 @@ public partial class VcsView
     internal void ShowGitHubNotifications(object sender, RoutedEventArgs e) =>
         new GitHubNotificationsWindow { Owner = Window.GetWindow(this) }.ShowDialog();
 
-    internal void ShowGitTree(object sender, RoutedEventArgs e)
-    {
-        if (RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git } repository
-            && CommitList.SelectedItem is HistoryRow row)
-            new GitTreeWindow(repository, row.Commit) { Owner = Window.GetWindow(this) }.ShowDialog();
-    }
-
     internal async void RunGitAction(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string name } || !Enum.TryParse<GitAction>(name, out var action))

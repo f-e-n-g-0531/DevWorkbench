@@ -11,13 +11,14 @@
     <Window.Resources>
         <ResourceDictionary>
             <Style x:Key="WorkbenchMenuBarItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
-                <Setter Property="Padding" Value="0" />
-                <Setter Property="Margin" Value="-2,-5,-2,-5" />
+                <Setter Property="Padding" Value="8,5" />
+                <Setter Property="Margin" Value="1,0" />
+                <Setter Property="MinHeight" Value="32" />
             </Style>
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel Background="{DynamicResource WorkbenchEditor}">
-        <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="8,0" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
+        <Border DockPanel.Dock="Top" Background="{DynamicResource WorkbenchChrome}" Padding="12,3" BorderBrush="{DynamicResource WorkbenchLine}" BorderThickness="0,0,0,1">
             <DockPanel>
                 <Menu DockPanel.Dock="Right" Background="Transparent" Padding="0" VerticalAlignment="Center">
                     <MenuItem x:Name="GitFetch" Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction"
@@ -109,7 +110,19 @@
                         </MenuItem>
                     </MenuItem>
                     <Separator x:Name="AdvancedVcsDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
-                    <MenuItem x:Name="GitOperationsMenu" Header="Git" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                    <MenuItem x:Name="GitOperationsMenu" Header="Git" SubmenuOpened="PrepareRepositoryMenu" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowChanges" />
+                        <MenuItem Header="{local:Text '查看提交历史'}" Click="ShowHistory" />
+                        <MenuItem x:Name="GitCompare" Header="{local:Text '比较版本…'}" Click="CompareRevisions" />
+                        <MenuItem x:Name="GitWorkingMenu" Header="{local:Text '工作区操作'}" />
+                        <MenuItem x:Name="GitPathsMenu" Header="{local:Text '所选文件或文件夹'}" />
+                        <MenuItem x:Name="GitCommitMenu" Header="{local:Text '所选提交'}" />
+                        <Separator />
+                        <MenuItem Header="{local:Text '同步'}">
+                            <MenuItem Header="{local:Text '获取…'}" Tag="Fetch" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '拉取…'}" Tag="Pull" Click="RunGitAction" />
+                            <MenuItem Header="{local:Text '推送…'}" Tag="Push" Click="RunGitAction" />
+                        </MenuItem>
                         <MenuItem x:Name="GitBranchMenu" Header="{local:Text '分支'}">
                             <MenuItem x:Name="GitSwitchBranch" Header="{local:Text '切换分支…'}" Tag="SwitchBranch" Click="RunGitAction" />
                             <MenuItem x:Name="GitNewBranch" Header="{local:Text '新建分支…'}" Tag="NewBranch" Click="RunGitAction" />
@@ -126,14 +139,6 @@
                             <MenuItem Header="{local:Text '移除远端…'}" Tag="RemoveRemote" Click="RunGitAction" />
                         </MenuItem>
                         <Separator />
-                        <MenuItem x:Name="GitCommitMenu" Header="{local:Text '所选提交'}">
-                            <MenuItem Header="{local:Text '浏览文件树…'}" Click="ShowGitTree" />
-                            <MenuItem Header="{local:Text '检出提交…'}" Tag="CheckoutCommit" Click="RunGitAction" />
-                            <MenuItem Header="{local:Text '拣选提交…'}" Tag="CherryPick" Click="RunGitAction" />
-                            <MenuItem Header="{local:Text '撤销提交…'}" Tag="Revert" Click="RunGitAction" />
-                            <MenuItem Header="{local:Text '从此处交互式变基…'}" Click="RebaseInteractively" />
-                            <MenuItem Header="{local:Text '验证提交签名…'}" Tag="VerifySignature" Click="RunGitAction" />
-                        </MenuItem>
                         <MenuItem Header="{local:Text '标签'}">
                             <MenuItem Header="{local:Text '创建标签…'}" Tag="NewTag" Click="RunGitAction" />
                             <MenuItem Header="{local:Text '删除标签…'}" Tag="DeleteTag" Click="RunGitAction" />
@@ -145,6 +150,7 @@
                             <MenuItem x:Name="GitApplyStash" Header="{local:Text '应用贮藏…'}" Tag="ApplyStash" Click="RunGitAction">
                                 <MenuItem.Icon><local:WorkbenchIcon Data="{StaticResource IconApplyStash}" /></MenuItem.Icon>
                             </MenuItem>
+                            <MenuItem Header="{local:Text '重命名贮藏…'}" Tag="RenameStash" Click="RunGitAction" />
                             <MenuItem Header="{local:Text '弹出贮藏…'}" Tag="PopStash" Click="RunGitAction" />
                             <MenuItem Header="{local:Text '删除贮藏…'}" Tag="DropStash" Click="RunGitAction" />
                         </MenuItem>
@@ -181,12 +187,16 @@
                         <MenuItem Header="{local:Text 'GitHub 通知…'}" Click="ShowGitHubNotifications" />
                     </MenuItem>
                     <Separator x:Name="SvnAdvancedDivider" Height="18" VerticalAlignment="Center" Visibility="Collapsed" />
-                    <MenuItem x:Name="SvnMenu" Header="SVN" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
-                        <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowSvnChanges" />
-                        <MenuItem Header="{local:Text '查看修订历史'}" Click="ShowSvnHistory" />
+                    <MenuItem x:Name="SvnMenu" Header="SVN" SubmenuOpened="PrepareRepositoryMenu" Visibility="Collapsed" Style="{StaticResource WorkbenchMenuBarItem}">
+                        <MenuItem Header="{local:Text '查看工作区变更'}" Click="ShowChanges" />
+                        <MenuItem Header="{local:Text '查看修订历史'}" Click="ShowHistory" />
                         <MenuItem Header="{local:Text 'SVN 仓库浏览器…'}" Tag="Browse" Click="RunSvnAction" />
-                        <MenuItem x:Name="SvnCompare" Header="{local:Text '比较修订…'}" Click="CompareSvnRevisions" />
+                        <MenuItem x:Name="SvnCompare" Header="{local:Text '比较修订…'}" Click="CompareRevisions" />
+                        <MenuItem x:Name="SvnWorkingMenu" Header="{local:Text '工作区操作'}" />
+                        <MenuItem x:Name="SvnPathsMenu" Header="{local:Text '所选文件或文件夹'}" />
+                        <MenuItem x:Name="SvnRevisionMenu" Header="{local:Text '所选修订'}" />
                         <Separator />
+                        <MenuItem Header="{local:Text '更新工作副本'}" Click="UpdateSvn" />
                         <MenuItem Header="{local:Text '检查远端更新…'}" Tag="Incoming" Click="RunSvnAction" />
                         <MenuItem Header="{local:Text '信息与属性…'}" Tag="Details" Click="RunSvnAction" />
                         <MenuItem Header="{local:Text '复制仓库地址'}" Tag="CopyUrl" Click="RunSvnAction" />

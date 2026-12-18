@@ -52,7 +52,7 @@ internal static class RepositoryCommand
             StandardInputEncoding = svnPassword is not null ? StrictUtf8 : null,
             StandardOutputEncoding = patchBytes || binary ? Encoding.Latin1
                 : !git && !arguments.Contains("--xml") && arguments[0] is "info" or "proplist" or "merge" or "switch"
-                    or "lock" or "unlock" or "cleanup" or "update" ? NativeEncoding : Encoding.UTF8,
+                    or "lock" or "unlock" or "cleanup" or "update" or "status" ? NativeEncoding : Encoding.UTF8,
             StandardErrorEncoding = git ? Encoding.UTF8 : NativeEncoding
         };
         string[] defaults = git

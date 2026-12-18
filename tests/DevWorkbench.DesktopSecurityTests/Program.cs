@@ -4,8 +4,9 @@ var root = Path.Combine(Path.GetTempPath(), $"DevWorkbench-stash-tests-{Guid.New
 try
 {
     ChangeTreeChecks.Verify();
+    FolderDisplayNameChecks.Verify(root);
     FileComparisonChecks.Verify();
-    await StashActions.TestAsync(root);
+    await StashActions.TestAsync(Path.Combine(root, "stash"));
     return 0;
 }
 catch (Exception error)
