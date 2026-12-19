@@ -1,16 +1,22 @@
 # DevWorkbench 代码结构
 
-[返回首页](../README.md) · [构建与发布](build-and-release.md) · [宿主 API](task-host.md)
+[返回首页](../README.md) · [桌面使用指南](desktop.md) · [构建与发布](build-and-release.md) · [宿主 API](task-host.md)
+
+本文面向项目贡献者和需要扩展本地任务宿主的开发者。普通用户请从[桌面使用指南](desktop.md)开始。
 
 桌面端由 WPF 负责交互，Git 和 SVN 命令在桌面进程内发起。工作区身份、任务队列和快照存储由独立 Host 管理。
+
+## 分层和依赖方向
+
+工程依赖从底层契约逐步流向桌面界面。`Core` 不依赖其他项目，`Client` 只依赖 `Core`，`TaskHost` 只依赖 `Core`，桌面端组合客户端、存储和版本控制模块。跨层通信通过契约和客户端 API 完成，界面不直接访问宿主的 SQLite 或文件目录。
 
 ## 工程依赖
 
 | 工程 | 职责 |
 | --- | --- |
 | [DevWorkbench.Core](../src/DevWorkbench.Core/) | 工作区与快照契约、Windows 路径处理、命名管道协议。操作名集中在 `Wire.Operation`。 |
-| [DevWorkbench.Client](../src/DevWorkbench.Client/) | 连接和关闭本地宿主，发送请求，接收已校验的文件流。 |
-| [DevWorkbench.TaskHost](../src/DevWorkbench.TaskHost/) | 在 `HostApplication` 中组合工作区服务、SQLite 存储、文件存储和队列。 |
+| [DevWorkbench.Client](../src/DevWorkbench.Client/) | `TaskHostClient` 提供工作区、任务和快照 API，`TaskHostTransport` 集中处理命名管道、协议编解码、文件流和宿主进程校验。 |
+| [DevWorkbench.TaskHost](../src/DevWorkbench.TaskHost/) | `HostApplication` 只负责参数和进程级错误边界，`HostRuntime` 组合工作区服务、SQLite 存储、文件存储、队列和管道服务器，并统一管理它们的生命周期。 |
 | [DevWorkbench.Desktop](../src/DevWorkbench.Desktop/) | 在 `DesktopSession` 建立桌面服务，主窗口把各模块所需的依赖传给它们。 |
 
 ## 桌面端

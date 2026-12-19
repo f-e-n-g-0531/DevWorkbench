@@ -1,5 +1,7 @@
 # DevWorkbench and third-party notices
 
+[返回项目首页](README.md) · [项目许可证](LICENSE)
+
 Copyright (c) 2026 f-e-n-g-0531
 
 DevWorkbench is licensed under the [GNU Affero General Public License, version 3 only](LICENSE)
@@ -23,7 +25,7 @@ Each retains its own license and copyright notices.
 | CommunityToolkit.HighPerformance | 8.4.0 | MIT. Copyright © .NET Foundation and Contributors. See the [license](licenses/CommunityToolkit.HighPerformance-MIT.txt). |
 | DiffPlex | 1.9.0 | Apache-2.0. See the [license](licenses/DiffPlex-Apache-2.0.txt). |
 | Google.Protobuf | 3.30.2 | BSD-3-Clause. Copyright 2015 Google Inc. See the [license](licenses/Google.Protobuf-BSD.txt). |
-| Microsoft.ML.Tokenizers, Microsoft.ML.Tokenizers.Data.Cl100kBase and Microsoft.ML.Tokenizers.Data.O200kBase | 2.0.1 | MIT. Copyright © Microsoft Corporation. See the [.NET Foundation and Contributors license](licenses/Microsoft.Data.Sqlite-MIT.txt) and [upstream notices including OpenAI tiktoken and vocabularies](licenses/Microsoft.ML.Tokenizers-NOTICE.txt). |
+| Microsoft.ML.Tokenizers, Microsoft.ML.Tokenizers.Data.Cl100kBase and Microsoft.ML.Tokenizers.Data.O200kBase | 2.0.1 | MIT. Copyright © Microsoft Corporation. See the [MIT license](licenses/Microsoft.Data.Sqlite-MIT.txt) and [upstream notices including OpenAI tiktoken and vocabularies](licenses/Microsoft.ML.Tokenizers-NOTICE.txt). |
 | Microsoft.Data.Sqlite and Microsoft.Data.Sqlite.Core | 10.0.11 | MIT. Copyright © Microsoft Corporation. See the [.NET Foundation and Contributors license](licenses/Microsoft.Data.Sqlite-MIT.txt). |
 | PdfPig | 0.1.16 | Apache-2.0. See the [license](licenses/PdfPig-Apache-2.0.txt) and [upstream notices](licenses/PdfPig-NOTICES.txt). |
 | SharpCompress | 0.50.12 | MIT. Copyright (c) 2014 Adam Hathcock. See the [license](licenses/SharpCompress-MIT.txt). |

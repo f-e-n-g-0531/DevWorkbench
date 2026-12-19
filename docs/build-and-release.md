@@ -1,6 +1,15 @@
 # Windows 构建、验证与发布
 
-[返回首页](../README.md) · [桌面使用指南](desktop.md) · [GitHub Actions 工作流](../.github/workflows/windows.yml)
+[返回首页](../README.md) · [桌面使用指南](desktop.md) · [代码结构](architecture.md) · [GitHub Actions 工作流](../.github/workflows/windows.yml)
+
+本文面向项目贡献者和发布维护者。普通用户无需从源码构建，直接从[发行页](https://github.com/f-e-n-g-0531/DevWorkbench/releases)下载 ZIP 即可。
+
+## 流程概览
+
+1. 安装本地构建依赖并还原解决方案。
+2. 构建并发布指定 Windows 架构。
+3. 运行宿主验收、桌面冒烟和安全检查。
+4. 通过 GitHub Actions 生成预览版或正式版，并核对发布包哈希。
 
 ## 选择构建方式
 

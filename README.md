@@ -1,43 +1,75 @@
-# DevWorkbench · 工程台
+# DevWorkbench
 
-在 Windows 上管理同一工作区的多个 Git 和 SVN 仓库。你可以逐行检查并提交改动，也可以为每个仓库选定两个版本，把这次发布的改动和 QA 测试建议汇总成一份 Markdown 报告。
+DevWorkbench 是面向 Windows 的工程工作台，用于在同一个工作区中管理多个 Git 和 SVN 仓库。你可以查看和处理变更、比较历史版本、整理发布报告，也可以按需使用 AI 代码审查。
 
-[下载正式版](https://github.com/f-e-n-g-0531/DevWorkbench/releases/latest) · [查看预览版和历史版本](https://github.com/f-e-n-g-0531/DevWorkbench/releases) · [桌面使用指南](docs/desktop.md) · [从源码构建](docs/build-and-release.md)
+[下载正式版](https://github.com/f-e-n-g-0531/DevWorkbench/releases/latest) · [预览版与历史版本](https://github.com/f-e-n-g-0531/DevWorkbench/releases) · [桌面使用指南](docs/desktop.md)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/changes-light.png">
-  <img src="docs/images/changes-dark.png" alt="DevWorkbench 示例工作区，左侧为仓库分支和变更文件，右侧并排显示修改前后的代码">
+  <img src="docs/images/changes-dark.png" alt="DevWorkbench 示例工作区，左侧显示仓库和文件变更，右侧显示代码差异">
 </picture>
 
-## 第一次打开工作区
+## 主要功能
 
-1. 从发行页的 **Assets** 下载程序 ZIP。64 位 Windows 通常选文件名以 `win-x64.zip` 结尾的包，32 位选 `win-x86.zip`。安装与程序架构相同的 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)。
-2. 按需安装 [Git for Windows](https://git-scm.com/downloads/win) 或 [Subversion 命令行工具](https://subversion.apache.org/packages.html#windows)。在终端运行 `git --version` 或 `svn --version --quiet` 确认命令可用。
-3. 完整解压到可写目录，保留 `host/` 子目录。启动 `DevWorkbench.exe`，选择左上角的「工作区 → 打开工作区…」。
-4. 选择仓库目录或多个仓库的父目录。默认扫描根目录和一级子目录。仓库更深时，在「设置」调整当前工作区的扫描深度。
+- 在一个工作区中扫描和切换多个 Git、SVN 仓库
+- 查看工作区变更、提交历史、分支、标签和修订记录
+- 逐行或按差异块暂存 Git 变更，并导出补丁
+- 比较文本、图片、DDS、文档和压缩包等文件
+- 选择两个版本采集差异证据，生成 Markdown 发布报告和 QA 测试建议
+- 对文件、文件夹或提交记录发起 AI 代码审查
+- 保存工作区、窗口布局、认证和报告设置
 
-## 日常使用
+## 系统要求
 
-| 目标 | 操作 |
+- Windows x64 或 x86
+- 与程序架构匹配的 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
+- 使用 Git 功能时安装 [Git for Windows](https://git-scm.com/downloads/win)
+- 使用 SVN 功能时安装 [Subversion 命令行工具](https://subversion.apache.org/packages.html#windows)
+
+程序使用框架依赖部署。Git 和 SVN 是可选依赖，只在使用对应仓库时需要安装。
+
+## 安装和首次使用
+
+1. 从发行页下载与系统架构匹配的 ZIP。64 位系统通常选择文件名以 `win-x64.zip` 结尾的包，32 位系统选择 `win-x86.zip`。
+2. 将 ZIP 完整解压到可写目录，并保留 `host/` 子目录。
+3. 启动 `DevWorkbench.exe`，选择「工作区 → 打开工作区…」。
+4. 选择仓库目录或包含多个仓库的父目录。默认扫描根目录和一级子目录，深层仓库可在「设置 → 仓库扫描深度…」中调整。
+
+## 常用操作
+
+| 目标 | 操作入口 |
 | --- | --- |
-| 提交改动 | 在「版本变更」选择仓库。Git 双击文件即可暂存或取消暂存，提交时包含整个暂存区。SVN 按选中的路径提交。 |
-| 追溯一次修改 | 在「全部提交」按说明、作者、Git 哈希或 SVN 修订号查找。可比较两个版本、复制多行差异，也可对照图片和 DDS 资源。 |
-| 整理发布报告 | 在「代码报告」勾选项目，分别选择 A 基线、B 目标并采集差异。可直接导出差异证据，也可生成按模块合并的改动和 QA 测试建议。 |
-| 审查代码 | 在「版本变更」右击文件、文件夹或提交，选择「AI 代码审查」。在同名工作页查看问题、影响和修复建议。 |
+| 提交改动 | 在「版本变更」选择仓库。Git 先暂存需要提交的内容，SVN 选择提交路径。 |
+| 追溯修改 | 在「全部提交」按说明、作者、Git 哈希或 SVN 修订号搜索并比较版本。 |
+| 整理发布报告 | 在「代码报告」选择项目、A 基线和 B 目标，采集差异后导出 Markdown 或生成报告。 |
+| 审查代码 | 在「版本变更」中右击文件、文件夹或提交记录，选择「AI 代码审查」。 |
+| 检查更新 | 在「工程台 → 检查更新…」选择 Release 或 Preview。 |
 
-**AI 与数据**　查看差异、提交代码和采集差异证据都无需配置 AI。使用 AI 功能时，在「设置 → AI 配置…」选择服务和模型。确认发送后，所选范围内的源码差异和文件信息会传给该服务。工作区的 `.devworkbench/` 目录也可能含有源码，分享前请检查其内容。
+完整操作说明见[桌面使用指南](docs/desktop.md)。
 
-**应用更新**　在「工程台 → 检查更新…」选择 Release 或 Preview。应用下载并校验匹配当前架构的更新包后，点击「重启并更新」。
+## AI 与数据安全
 
-## 更多文档
+查看差异、提交代码和采集差异证据都不需要配置 AI。使用 AI 功能前，在「设置 → AI 配置…」选择服务、协议和模型。确认发送后，所选范围内的源码差异、注释和文件信息可能会传给该服务。
 
-- [桌面使用指南](docs/desktop.md)涵盖认证、快捷键、目录操作范围、报告历史和数据位置。
-- [代码结构](docs/architecture.md)说明模块职责、依赖与数据流。
-- [Windows 构建与发布](docs/build-and-release.md)介绍本地构建、测试以及 GitHub Actions 双渠道发布。
-- [宿主 API](docs/task-host.md)介绍工作区身份、命名管道、任务和快照。
+工作区的 `.devworkbench/` 目录可能包含源码、差异证据和报告。提交或分享工作区前，请检查其中的内容。认证信息和 AI 配置使用当前 Windows 用户的 DPAPI 加密保存。
+
+## 文档导航
+
+### 普通用户
+
+- [Windows 桌面使用指南](docs/desktop.md) 介绍工作区、版本控制、差异、报告、AI 审查、数据位置和更新。
+
+### 扩展开发者
+
+- [本地宿主 API](docs/task-host.md) 介绍宿主连接、工作区身份、任务、证据和差异快照。
+
+### 项目贡献者和维护者
+
+- [代码结构](docs/architecture.md) 说明工程边界、模块职责和数据流。
+- [Windows 构建、验证与发布](docs/build-and-release.md) 说明本地构建、验收、CI 和发布流程。
 
 ## 许可证
 
 Copyright (c) 2026 f-e-n-g-0531
 
-本项目采用 [GNU Affero General Public License 第 3 版](LICENSE)（`AGPL-3.0-only`）。第三方组件的许可条款见[第三方声明](THIRD-PARTY-NOTICES.md)。已发布版本的授权以该版本随附的许可证为准。
+本项目采用 [GNU Affero General Public License 第 3 版](LICENSE)（`AGPL-3.0-only`）。第三方组件的许可条款见[第三方声明](THIRD-PARTY-NOTICES.md)。已发布程序的授权以对应版本随附的许可证为准。

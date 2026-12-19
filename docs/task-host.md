@@ -1,10 +1,21 @@
 # 本地宿主 API 与工作区存储
 
-[返回首页](../README.md) · [代码结构](architecture.md) · [构建与验收](build-and-release.md) · [客户端实现](../src/DevWorkbench.Client/TaskHostClient.cs)
+[返回首页](../README.md) · [桌面使用指南](desktop.md) · [代码结构](architecture.md) · [构建与验收](build-and-release.md) · [客户端实现](../src/DevWorkbench.Client/TaskHostClient.cs)
+
+本文面向扩展开发者和需要集成本地宿主的工程维护者。普通用户不需要调用这些 API，请查看[桌面使用指南](desktop.md)。
 
 桌面通过本机命名管道连接任务宿主，使用它登记工作区、恢复最近记录和检查连接。生产宿主当前返回空的 `TaskKinds`。下文的任务、证据和快照 API 供开发者接入处理器时使用。桌面代码报告的实际保存位置见[桌面使用指南](desktop.md)。
 
 验收使用独立的 `DevWorkbench.TestHost.exe`。它在显式传入 `--data-root` 时注册 `test.controlled`，不会随桌面发行。验收目录保留每轮独立的 SQLite、正文和证据。
+
+## 目录
+
+- [从桌面客户端连接](#从桌面客户端连接)
+- [请求和文件传输](#请求和文件传输)
+- [工作区身份和存储](#工作区身份和存储)
+- [连接、重试和恢复](#连接重试和恢复)
+- [不可变差异快照](#不可变差异快照)
+- [注册任务处理器](#注册任务处理器)
 
 ## 从桌面客户端连接
 
