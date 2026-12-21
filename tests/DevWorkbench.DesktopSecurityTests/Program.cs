@@ -6,6 +6,7 @@ try
     ChangeTreeChecks.Verify();
     FolderDisplayNameChecks.Verify(root);
     FileComparisonChecks.Verify();
+    await BranchDeletionChecks.TestAsync(Path.Combine(root, "branches"));
     await StashActions.TestAsync(Path.Combine(root, "stash"));
     return 0;
 }

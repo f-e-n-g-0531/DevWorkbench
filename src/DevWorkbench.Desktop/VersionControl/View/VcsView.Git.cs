@@ -140,11 +140,13 @@ public partial class VcsView
                 var choices = VcsReader.GitBranchDeletionChoices(state, target);
                 if (choices.Length == 0)
                     throw new InvalidDataException(UiText.Get("当前仓库没有可删除的本地分支。"));
-                var delete = new GitDeleteBranchDialog(choices, fixedBranch: target is not null) { Owner = Window.GetWindow(this) };
+                var delete = new GitDeleteBranchDialog(repository, choices, fixedBranch: target is not null) { Owner = Window.GetWindow(this) };
                 if (delete.ShowDialog() == true && IsCurrent() && delete.Choice is { } selection)
                 {
                     var deleteUpstream = delete.DeleteUpstream;
-                    await RunWriteAsync(repository, title, token => VcsReader.DeleteLocalGitBranchAsync(repository, selection, deleteUpstream, token));
+                    var forceLocal = delete.ForceLocal;
+                    await RunWriteAsync(repository, title, token =>
+                        VcsReader.DeleteLocalGitBranchAsync(repository, selection, deleteUpstream, forceLocal, token), showResult: true);
                 }
                 return;
             }
@@ -220,11 +222,11 @@ public partial class VcsView
         }
         catch (OperationCanceledException)
         {
-            RecordOperation(repository, title, UiText.Get("读取 Git 仓库状态超时。"), VcsOperationResult.TimedOut);
+            ReportFailure(UiText.Get("读取 Git 仓库状态超时。"), VcsOperationResult.TimedOut);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
-            RecordOperation(repository, title, error.Message, VcsOperationResult.Failed);
+            ReportFailure(error.Message, VcsOperationResult.Failed);
         }
         finally
         {
@@ -233,6 +235,13 @@ public partial class VcsView
         }
 
         bool IsCurrent() => !_closed && workspace == _workspace?.Id && Equals(RepositoryTabs.SelectedItem, repository);
+
+        void ReportFailure(string message, VcsOperationResult result)
+        {
+            RecordOperation(repository, title, message, result);
+            if (action == GitAction.DeleteBranch && IsCurrent())
+                WorkbenchMessage.Show(Window.GetWindow(this), message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async Task RunGitOperationAsync(GitAction action, string title, VcsRepository repository,

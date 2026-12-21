@@ -46,7 +46,7 @@ dotnet build DevWorkbench.slnx -c Release --no-restore
 
 两项检查均以退出码 0 表示成功。宿主验收通过真实命名管道验证工作区身份、并发启动、任务、证据、重启和快照完整性。桌面冒烟的 `--isolated` 参数将测试窗口放到独立桌面。应用的 `--data-root` 参数只隔离用户数据。
 
-另有独立的 Git 贮藏和变更树检查，可在构建解决方案后运行。
+构建解决方案后，可单独运行 Git 分支删除、贮藏和变更树等检查。
 
 ```powershell
 & ./tests/DevWorkbench.DesktopSecurityTests/bin/Release/net10.0-windows/DevWorkbench.DesktopSecurityTests.exe

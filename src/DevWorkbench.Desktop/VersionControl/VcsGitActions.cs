@@ -53,7 +53,7 @@ internal sealed record GitPullRequest(GitRemoteBranch Source, bool Rebase, bool 
 internal sealed record GitPushRequest(GitLocalBranch Source, GitRemoteBranch Target, bool Tags, bool Force) : GitRemoteRequest;
 internal sealed record GitDeleteRemoteBranchRequest(VcsReference Reference, GitRemoteBranch Target) : GitRemoteRequest;
 internal sealed record GitTagCreation(string Name, string Message, string StartPoint, VcsReference? Source, string? Remote);
-internal sealed record GitBranchDeletion(VcsReference Branch, GitDeleteRemoteBranchRequest? Upstream)
+internal sealed record GitBranchDeletion(VcsReference Branch, GitDeleteRemoteBranchRequest? Upstream, VcsReference? ComparisonRef)
 {
     public string Label => Branch.Label;
 }
@@ -156,25 +156,38 @@ internal static partial class VcsReader
 
     internal static GitBranchDeletion[] GitBranchDeletionChoices(GitRepositoryState state, VcsReference? target)
     {
-        var trackingRefs = state.References.Where(reference => reference.Group == "远端分支")
+        var branches = state.References.Where(reference => reference.IsBranch)
             .ToDictionary(reference => reference.Name, StringComparer.Ordinal);
+        var head = state.References.FirstOrDefault(reference => reference.Current);
         var localBranches = state.LocalBranches.ToDictionary(branch => branch.Name, StringComparer.Ordinal);
         return state.References.Where(branch => branch.Group == "本地分支" && !branch.Current && branch.WorktreePath.Length == 0
                 && (target is null || branch.Name == target.Name))
             .Select(branch =>
             {
                 GitDeleteRemoteBranchRequest? upstream = null;
+                branches.TryGetValue(branch.Upstream, out var tracking);
                 if (localBranches.TryGetValue(branch.Label, out var local)
                     && local.UpstreamRef.StartsWith("refs/heads/", StringComparison.Ordinal)
                     && state.Remotes.Contains(local.UpstreamRemote, StringComparer.Ordinal)
-                    && trackingRefs.TryGetValue(branch.Upstream, out var tracking) && tracking.Target is not null)
+                    && tracking is { Group: "远端分支", Target: not null })
                     upstream = new(tracking, new(local.UpstreamRemote, local.UpstreamRef, tracking.Target));
-                return new GitBranchDeletion(branch, upstream);
+                // Like git branch -d, compare against a resolvable upstream, falling back to HEAD.
+                return new GitBranchDeletion(branch, upstream, tracking ?? head);
             }).OrderBy(deletion => deletion.Label, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
+    internal static async Task<int?> UnmergedCommitCountAsync(VcsRepository repository, GitBranchDeletion deletion,
+        CancellationToken token)
+    {
+        if (deletion.ComparisonRef?.Target is not { } baseline || deletion.Branch.Target is not { } tip)
+            return null;
+        var result = await RepositoryCommand.RunAsync(repository, token, ["rev-list", "--count", $"{baseline}..{tip}", "--"],
+            new Dictionary<string, string> { ["GIT_NO_LAZY_FETCH"] = "1" });
+        return result.ExitCode == 0 && int.TryParse(result.Output.Trim(), out var count) ? count : null;
+    }
+
     internal static async Task<string> DeleteLocalGitBranchAsync(VcsRepository repository, GitBranchDeletion deletion,
-        bool deleteUpstream, CancellationToken token)
+        bool deleteUpstream, bool forceLocal, CancellationToken token)
     {
         var current = await GitRepositoryAsync(repository, token);
         var branch = current.References.FirstOrDefault(reference => reference.Name == deletion.Branch.Name
@@ -193,7 +206,7 @@ internal static partial class VcsReader
             remoteArguments = await PrepareRemoteBranchDeletionAsync(repository, current, upstream, token);
         }
 
-        await RepositoryCommand.CheckedAsync(repository, token, "branch", "-d", "--", branch.Label);
+        await RepositoryCommand.CheckedAsync(repository, token, "branch", forceLocal ? "-D" : "-d", "--", branch.Label);
         if (upstream is null || remoteArguments is null)
             return UiText.Format("已删除本地分支 · {0}", branch.Label);
 
