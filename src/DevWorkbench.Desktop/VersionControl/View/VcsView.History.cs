@@ -9,13 +9,14 @@ namespace DevWorkbench.Desktop;
 
 public partial class VcsView
 {
-    private void ResetHistoryScope()
+    private void ResetHistoryScope(bool clearReferences = true)
     {
         _referenceName = null;
         _selectedBranchName = null;
         _historyCount = HistoryPageSize;
         ResetHistorySearch();
-        SetReferenceList([], null, []);
+        if (clearReferences)
+            SetReferenceList([], null, []);
         _updating = true;
         ChangeDetails.IsChecked = true;
         _updating = false;
@@ -226,6 +227,16 @@ public partial class VcsView
             if (branchToLocate is not null && branchTip is null)
                 RepositoryStatus.SetText(() => UiText.Get("找不到该分支的最新提交，请刷新后重试。"));
 
+            if (refresh && _revisionPair is { } pair)
+            {
+                UpdateComparisonLayout();
+                if (pair.ToWorkingTree)
+                    LoadWorkingTreeComparison(repository, pair, refresh: true);
+                else if (!HasReusablePreview)
+                    LoadFile(keepPreview: true);
+                return;
+            }
+
             // A commit and its parents identify the open comparison even when refs and graph lanes change.
             if (refresh && HasReusablePreview && string.Equals(scope, _referenceName, StringComparison.Ordinal))
             {
@@ -235,6 +246,7 @@ public partial class VcsView
                     return;
             }
 
+            _historySelectionPair = null;
             LoadHistorySelection(preferredParent);
         }, message =>
         {

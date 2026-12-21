@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace DevWorkbench.Desktop;
@@ -45,12 +46,34 @@ public partial class VcsView
         return rows.Matches;
     }
 
-    private void ApplyFileProjection(ChangeTreeProjection rows)
+    private void ApplyFileProjection(ChangeTreeProjection rows, bool refresh = false)
     {
         _updating = true;
-        ChangedFiles.ItemsSource = rows.Working;
-        StagedFiles.ItemsSource = rows.Staged;
+        ApplyRows(ChangedFiles, rows.Working);
+        ApplyRows(StagedFiles, rows.Staged);
         _updating = false;
+
+        void ApplyRows(ListBox list, object[] items)
+        {
+            if (refresh && list.ItemsSource is object[] current && current.SequenceEqual(items))
+                return;
+            var scroll = refresh ? FindFileScroll(list) : null;
+            var offset = scroll?.VerticalOffset ?? 0;
+            list.ItemsSource = items;
+            if (offset > 0 && items.Length > 0)
+                scroll!.ScrollToVerticalOffset(offset);
+        }
+    }
+
+    private static ScrollViewer? FindFileScroll(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if ((child as ScrollViewer ?? FindFileScroll(child)) is { } scroll)
+                return scroll;
+        }
+        return null;
     }
 
     private async void ShowFiles(VcsChange[] files, bool preserveSelection = false, bool refreshPreview = false)
@@ -111,7 +134,7 @@ public partial class VcsView
             ? ChangedFiles.SelectedItems.OfType<VcsChange>().Concat(StagedFiles.SelectedItems.OfType<VcsChange>()).ToArray()
             : [];
         var preview = _previewFile;
-        ApplyFileProjection(rows);
+        ApplyFileProjection(rows, refreshPreview);
         bool IsVisible(VcsChange file) => file.Area == ChangeArea.Staged
             ? rows.Staged.Contains(file) : rows.Working.Contains(file);
         _updating = true;
@@ -141,14 +164,19 @@ public partial class VcsView
             ?? files.FirstOrDefault();
         if (_previewFile is not null && !IsVisible(_previewFile))
             _previewFile = rows.Working.OfType<VcsChange>().FirstOrDefault() ?? rows.Staged.OfType<VcsChange>().FirstOrDefault();
-        if (_diffFocused && (preview?.Path != _previewFile?.Path || preview?.Area != _previewFile?.Area))
+        var moved = refreshPreview && preview is not null && _previewFile is { } next
+            && preview.Area != ChangeArea.History && next.Area != ChangeArea.History
+            && preview.Path == next.Path && preview.Area != next.Area;
+        if (_diffFocused && !moved && (preview?.Path != _previewFile?.Path || preview?.Area != _previewFile?.Area))
             SetDiffFocus(false);
         if (matchingPreview is not null && !FilesList(matchingPreview).SelectedItems.Contains(matchingPreview))
             FilesList(matchingPreview).SelectedItems.Add(matchingPreview);
         else if (_previewFile is not null && retained is null)
             FilesList(_previewFile).SelectedItem = _previewFile;
         _updating = false;
-        LoadFile(keepPreview: refreshPreview && matchingPreview is not null);
+        if (moved && _previewFile is { } destination)
+            FilesList(destination).ScrollIntoView(destination);
+        LoadFile(keepPreview: refreshPreview && (matchingPreview is not null || moved), moved: moved);
     }
 
     private void SelectFile(object sender, SelectionChangedEventArgs e)

@@ -81,7 +81,7 @@ public partial class VcsView
             await ConfirmSvnAsync(repository, "切换工作副本", UiText.Format(
                 "将整个工作副本从 {0} 切换到 {1}？本地修改会参与合并，可能产生冲突。",
                 target.Location.Url, target.Directory),
-                token => VcsReader.SwitchSvnAsync(repository, target.Location, target.Directory, token));
+                token => VcsReader.SwitchSvnAsync(repository, target.Location, target.Directory, token), switchWorkingCopy: true);
     }
 
     private void AddSvnIncoming(ItemsControl menu, VcsRepository repository, string[] paths) =>
@@ -118,7 +118,7 @@ public partial class VcsView
         ShowRepositoryOutput(repository, "信息与属性", token => VcsReader.SvnDetailsAsync(repository, path, token));
 
     private async Task ConfirmSvnAsync(VcsRepository repository, string title, string prompt,
-        Func<CancellationToken, Task<string>> operation)
+        Func<CancellationToken, Task<string>> operation, bool switchWorkingCopy = false)
     {
         var caption = UiText.Get(title);
         if (!CanRunSvn(repository) || WorkbenchMessage.Show(Window.GetWindow(this), $"{prompt}\n\n{repository.Path}",
@@ -128,7 +128,7 @@ public partial class VcsView
         {
             var result = await operation(token);
             return string.IsNullOrWhiteSpace(result) ? UiText.Format("{0}已完成。", caption) : result.TrimEnd();
-        }, showResult: true);
+        }, showResult: true, switchWorkingCopy: switchWorkingCopy);
     }
 
     private Task ChangeSvnLockAsync(VcsRepository repository, string path, bool unlock)

@@ -139,7 +139,7 @@ public partial class VcsView
         {
             await VcsReader.StageAsync(repository, chosen, unstage, token);
             return result;
-        });
+        }, workingOnly: true);
     }
 
     internal async void CommitSelected(object sender, RoutedEventArgs e)
@@ -185,26 +185,22 @@ public partial class VcsView
     }
 
     private async Task RunWriteAsync(VcsRepository repository, string operation,
-        Func<CancellationToken, Task<string>> write, bool committed = false, string? checkedOutBranch = null, bool showResult = false)
+        Func<CancellationToken, Task<string>> write, bool committed = false, string? checkedOutBranch = null,
+        bool showResult = false, bool workingOnly = false, bool switchWorkingCopy = false)
     {
         if (_closed || _writing)
             return;
 
         var workspace = _workspace?.Id;
-        var didCommit = false;
         _read.Cancel();
         _ = _workingChangesRequest?.CancelAsync();
         _writing = true;
         UpdateWriteControls();
-        var outcome = VcsOperationResult.Succeeded;
-        string result;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            result = await Task.Run(() => write(timeout.Token), timeout.Token);
-            if (committed)
+            var (outcome, result) = await ExecuteWriteAsync(write);
+            if (committed && outcome == VcsOperationResult.Succeeded)
             {
-                didCommit = true;
                 if (_draftRepository == repository)
                 {
                     AmendCommit.IsChecked = false;
@@ -213,43 +209,57 @@ public partial class VcsView
                 }
                 _drafts.Remove(repository);
             }
-        }
-        catch (OperationCanceledException)
-        {
-            outcome = VcsOperationResult.TimedOut;
-            result = UiText.Get("操作超时。列表将刷新，请核对当前状态和历史。");
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
-            or Win32Exception or XmlException)
-        {
-            outcome = VcsOperationResult.Failed;
-            result = error.Message;
-        }
-        finally
-        {
-            _writing = false;
-        }
-
-        RecordOperation(repository, operation, result, outcome);
-        if (_closed)
-            return;
-        UpdateWriteControls();
-        if (_workspace?.Id == workspace && Equals(RepositoryTabs.SelectedItem, repository))
-        {
+            RecordOperation(repository, operation, result, outcome);
+            if (_closed || _workspace?.Id != workspace || !Equals(RepositoryTabs.SelectedItem, repository))
+                return;
             if (outcome == VcsOperationResult.Succeeded && checkedOutBranch is not null)
             {
                 LocateBranch(checkedOutBranch, revealReference: true);
                 return;
             }
-            if (didCommit)
+            if (committed && outcome == VcsOperationResult.Succeeded)
             {
                 _rememberedCommit = null;
-                ResetHistoryScope();
+                ResetHistoryScope(clearReferences: false);
             }
             if (showResult)
                 WorkbenchMessage.Show(Window.GetWindow(this), result, operation, MessageBoxButton.OK,
                     outcome == VcsOperationResult.Succeeded ? MessageBoxImage.Information : MessageBoxImage.Warning);
-            LoadRepository();
+            if (switchWorkingCopy)
+                LoadRepository();
+            else if (HistoryView.IsChecked == true)
+                LoadRepository((ComparisonParent.SelectedItem as ParentChoice)?.Id, refresh: true);
+            else
+            {
+                _lastRepositoryRead = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (!workingOnly && repository.Kind == RepositoryKind.Svn)
+                    RefreshSvnBranch(repository);
+                await LoadWorkingAsync(repository, refresh: true, afterWrite: true, workingOnly: workingOnly);
+            }
+        }
+        finally
+        {
+            _writing = false;
+            if (!_closed)
+                UpdateWriteControls();
+        }
+    }
+
+    private static async Task<(VcsOperationResult Outcome, string Message)> ExecuteWriteAsync(Func<CancellationToken, Task<string>> write)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            return (VcsOperationResult.Succeeded, await Task.Run(() => write(timeout.Token), timeout.Token));
+        }
+        catch (OperationCanceledException)
+        {
+            return (VcsOperationResult.TimedOut, UiText.Get("操作超时。列表将刷新，请核对当前状态和历史。"));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or Win32Exception or XmlException)
+        {
+            return (VcsOperationResult.Failed, error.Message);
         }
     }
 

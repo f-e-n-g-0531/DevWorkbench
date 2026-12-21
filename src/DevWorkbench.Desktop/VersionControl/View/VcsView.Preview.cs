@@ -20,7 +20,7 @@ public partial class VcsView
             (mode, token) => VcsReader.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
     }
 
-    private async void LoadFile(bool keepPreview = false)
+    private async void LoadFile(bool keepPreview = false, bool moved = false)
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository repository || _previewFile is not { } file)
         {
@@ -39,7 +39,7 @@ public partial class VcsView
         _rememberedFile = file;
         if (VcsReader.CanPreviewImage(file))
         {
-            await LoadImagePreviewAsync(repository, file, commit, parent?.Id, pair, comparison, keepPreview);
+            await LoadImagePreviewAsync(repository, file, commit, parent?.Id, pair, comparison, keepPreview, moved);
             return;
         }
         var canCompare = VcsReader.CanCompareFileContents(file);
@@ -47,7 +47,7 @@ public partial class VcsView
         var versions = canCompare && file.Area == ChangeArea.History
             ? HistoryFileVersions(repository, file, commit, parent?.Id, pair) : default;
         keepPreview = keepPreview && (_previewPatch is not null || _fileComparison is not null)
-            && _diffFileLabel == file.Label && comparison == _diffComparison;
+            && _diffFileLabel == file.Label && (moved || comparison == _diffComparison);
         if (keepPreview)
         {
             _refreshingPreview = true;
@@ -121,11 +121,13 @@ public partial class VcsView
             RenderPatch(result.Preview, encoding, keepPosition: keepPreview);
         }, message =>
         {
-            if (keepPreview)
+            if (keepPreview && !moved)
             {
                 // Keep the readable comparison, but prevent applying it until a fresh read succeeds.
                 DiffStatus.ToolTip = message;
             }
+            else if (moved)
+                ResetDiff(message);
             else
             {
                 _refreshingPreview = false;

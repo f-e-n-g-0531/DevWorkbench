@@ -23,6 +23,8 @@ public partial class VcsView : UserControl
     private VcsOperationLog? _operations;
     private WorkspaceRecord? _workspace;
     private readonly RepositoryRead _read = new();
+    // Selecting a preview must not cancel the status read that validates the next write.
+    private readonly RepositoryRead _postWriteRead = new();
     private CancellationTokenSource? _workingChangesRequest;
     private CancellationTokenSource? _svnBranchRequest;
     private bool _svnBranchReady;
@@ -200,6 +202,7 @@ public partial class VcsView : UserControl
     {
         _closed = true;
         _read.Close();
+        _postWriteRead.Close();
         if (ImagePreviewHost.Content is ImageComparisonView imageComparison)
             imageComparison.CancelAnalysis();
         _ = _workingChangesRequest?.CancelAsync();
@@ -404,7 +407,7 @@ public partial class VcsView : UserControl
         LoadRepository();
     }
 
-    private async void LoadRepository(string? preferredParent = null, bool refresh = false, string? branchToLocate = null,
+    private void LoadRepository(string? preferredParent = null, bool refresh = false, string? branchToLocate = null,
         bool revealReference = false)
     {
         if (RepositoryTabs.SelectedItem is not VcsRepository repository)
@@ -437,16 +440,32 @@ public partial class VcsView : UserControl
             return;
         }
 
+        _ = LoadWorkingAsync(repository, refresh);
+    }
+
+    private Task LoadWorkingAsync(VcsRepository repository, bool refresh, bool afterWrite = false, bool workingOnly = false)
+    {
         _ = _workingChangesRequest?.CancelAsync();
         if (!refresh)
             RepositoryStatus.SetText(() => UiText.Get("正在读取工作区变更…"));
         var previousTree = refresh ? _fileTree : null;
-        await _read.RunAsync(async token =>
+        var previous = _working;
+        var query = FileFilter.Text;
+        var collapsed = new HashSet<(string Path, bool Staged)>(_collapsedFolders);
+        var reader = afterWrite ? _postWriteRead : _read;
+        return reader.RunAsync(async token =>
         {
             var status = VcsReader.WorkingAsync(repository, token);
-            VcsReference[] references = [];
+            VcsReference[]? references = null;
             SidebarSubmodule[] modules = [];
-            if (repository.Kind == RepositoryKind.Git)
+            var loadSidebar = repository.Kind == RepositoryKind.Git;
+            if (loadSidebar && workingOnly)
+            {
+                var current = await status;
+                loadSidebar = previous?.Index is not { } index || current.Index?.Head != index.Head
+                    || current.Index.Branch != index.Branch || previous.Context != current.Context;
+            }
+            if (loadSidebar)
             {
                 var refs = VcsReader.BrowseReferencesAsync(repository, token);
                 var submodules = ReadSidebarSubmodulesAsync(repository, token);
@@ -458,11 +477,13 @@ public partial class VcsView : UserControl
             token.ThrowIfCancellationRequested();
             var tree = previousTree is not null && previousTree.Files.SequenceEqual(result.Changes)
                 ? previousTree : new ChangeTree(result.Changes);
-            return (Status: result, References: references, Submodules: modules, Tree: tree);
+            var rows = tree == previousTree ? null : tree.Project(query, collapsed, token);
+            return (Status: result, References: references, Submodules: modules, Tree: tree, Rows: rows);
         }, data =>
         {
             var result = data.Status;
-            SetReferenceList(data.References, null, data.Submodules);
+            if (data.References is not null)
+                SetReferenceList(data.References, null, data.Submodules);
             _working = result;
             SetRepositoryTabStatus(repository, result.Changes.Length > 0);
             SetWorkingChangesIndicator(result.Changes.Length);
@@ -470,15 +491,33 @@ public partial class VcsView : UserControl
             var context = result.Context;
             RepositoryStatus.SetText(() => changeCount == 0 ? UiText.Format("{0} · 工作目录干净", context)
                 : UiText.Format("{0} · {1} 项变更", context, changeCount));
-            if (ReferenceEquals(data.Tree, _fileTree))
+            if (data.Rows is null)
                 LoadFile(keepPreview: true);
             else
             {
                 _fileTree = data.Tree;
-                ShowFiles(result.Changes, preserveSelection: refresh, refreshPreview: refresh);
+                var sameFilter = query == FileFilter.Text && collapsed.SetEquals(_collapsedFolders);
+                if (sameFilter || afterWrite)
+                {
+                    _fileFilterTimer.Stop();
+                    _fileProjectionVersion++;
+                    _ = _fileProjectionRequest?.CancelAsync();
+                    var rows = sameFilter ? data.Rows : data.Tree.Project(FileFilter.Text, _collapsedFolders);
+                    ApplyShownFiles(rows, preserveSelection: refresh, refreshPreview: refresh);
+                }
+                else
+                    ShowFiles(result.Changes, preserveSelection: refresh, refreshPreview: refresh);
             }
             UpdateWriteControls();
-        }, message => RepositoryStatus.Text = message);
+        }, message =>
+        {
+            if (afterWrite)
+            {
+                _read.Cancel();
+                ClearLists();
+            }
+            RepositoryStatus.Text = message;
+        });
     }
 
     private void SetSvnBranchLoading(VcsRepository repository)
@@ -584,6 +623,7 @@ public partial class VcsView : UserControl
 
     private void ClearLists()
     {
+        _postWriteRead.Cancel();
         _pendingHistorySelection?.Abort();
         _pendingHistorySelection = null;
         SetDiffFocus(false);

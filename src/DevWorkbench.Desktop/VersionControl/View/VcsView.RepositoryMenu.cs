@@ -162,6 +162,6 @@ public partial class VcsView
         {
             await operation(token);
             return UiText.Format("{0}已完成。", caption);
-        });
+        }, workingOnly: true);
     }
 }

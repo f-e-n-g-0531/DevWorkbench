@@ -361,6 +361,6 @@ public partial class VcsView
             if (discard)
                 return UiText.Format("已撤销{0}的未暂存改动。", target);
             return file.Area == ChangeArea.Staged ? UiText.Format("已取消暂存{0}。", target) : UiText.Format("已暂存{0}。", target);
-        });
+        }, workingOnly: !discard);
     }
 }

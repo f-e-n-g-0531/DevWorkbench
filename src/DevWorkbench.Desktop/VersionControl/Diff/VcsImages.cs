@@ -187,10 +187,10 @@ public partial class VcsView
     private ImagePreviewPair? _imagePreview;
 
     private async Task LoadImagePreviewAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
-        string? parent, RevisionPair? pair, string comparison, bool keepPreview)
+        string? parent, RevisionPair? pair, string comparison, bool keepPreview, bool moved)
     {
         keepPreview = keepPreview && _imagePreview is not null && _diffFileLabel == file.Label
-            && _diffComparison == comparison;
+            && (moved || _diffComparison == comparison);
 
         if (!keepPreview)
         {
@@ -214,7 +214,9 @@ public partial class VcsView
             UpdateDiffFocusButton();
         }, message =>
         {
-            if (keepPreview)
+            if (moved)
+                ResetDiff(message);
+            else if (keepPreview)
                 DiffStatus.ToolTip = message;
             else
                 DiffStatus.Text = message;
