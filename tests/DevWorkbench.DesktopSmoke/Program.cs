@@ -123,6 +123,7 @@ try
         Require(branches.Current.ExpandCollapseState == ExpandCollapseState.Expanded
             && tags.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Refreshing should preserve expansion state.");
         Console.WriteLine("PASS: window activation refreshed external changes and preserved branch and tag state");
+        await CheckReportRefresh(app, window, firstPath, token);
         // The inactive desktop can keep a popup open during a UI Automation close request.
         // The shared cleanup terminates only this test process and shuts down its isolated host.
         return 0;
@@ -348,6 +349,52 @@ static async Task CheckNavigation(AutomationElement window, CancellationToken to
         "Top navigation must show only Version Changes and Code Report.");
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
     Console.WriteLine("PASS: top navigation opened directly to Version Changes and lists Code Report");
+}
+
+static async Task CheckReportRefresh(Process app, AutomationElement window, string workspace, CancellationToken token)
+{
+    var config = Directory.CreateDirectory(Path.Combine(workspace, ".devworkbench")).FullName;
+    var baseline = (await RunTool("git", workspace, token, "rev-parse", "HEAD~2")).Trim();
+    var target = (await RunTool("git", workspace, token, "rev-parse", "HEAD~1")).Trim();
+    var svn = new { Id = "1", Label = "r1 · ^/", Scope = "", Caption = "SVN initial", SvnTarget = "^/@1" };
+    var selections = new Dictionary<string, object>
+    {
+        ["Git:."] = new
+        {
+            Included = true,
+            Baseline = new { Id = baseline, Label = "initial", Scope = "smoke", Caption = "Git initial" },
+            Target = new { Id = target, Label = "update", Scope = "smoke", Caption = "Git update" }
+        },
+        ["Svn:svn-working"] = new { Included = true, Baseline = svn, Target = svn }
+    };
+    await File.WriteAllTextAsync(Path.Combine(config, "code-report-projects.json"), JsonSerializer.Serialize(selections), token);
+    var tab = await Control(window, "CodeReportTab", token);
+    ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+    await Invoke(window, "GenerateButton", token);
+    await WaitValue(window, "Raw", "+git-committed", token);
+
+    // Change the object read by Git without changing the selected IDs or the workspace cache key.
+    await RunTool("git", workspace, token, "replace", target, "topic");
+    await Invoke(window, "GenerateButton", token);
+    await WaitValue(window, "Raw", "+topic-only", token);
+    await RunTool("git", workspace, token, "replace", "-d", target);
+    var filter = (TogglePattern)(await Control(window, "ExcludeAssets", token)).GetCurrentPattern(TogglePattern.Pattern);
+    filter.Toggle();
+    filter.Toggle();
+    await Invoke(window, "GenerateButton", token);
+    await WaitValue(window, "Raw", "+git-committed", token);
+    Console.WriteLine("PASS: explicit report collection bypasses both in-memory and saved evidence");
+
+    var targets = (await Control(window, "Projects", token)).FindAll(TreeScope.Descendants, new AndCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+        new PropertyCondition(AutomationElement.NameProperty, "B · 目标")));
+    ((InvokePattern)targets[1].GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+    var picker = await FindDialog(app, window, "B · 目标 · svn-working", token);
+    await SelectItem(await Control(picker, "VersionList", token), "r2  SVN update", token);
+    await Invoke(picker, "ChooseButton", token);
+    await Invoke(window, "GenerateButton", token);
+    await WaitValue(window, "Raw", "+svn-committed", token);
+    Console.WriteLine("PASS: saved SVN peg does not hide newer revisions in the report version picker");
 }
 
 static async Task CreateVcsFixture(string workspace, string root, string svnPath, CancellationToken token)

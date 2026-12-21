@@ -34,6 +34,7 @@
                 <Button x:Name="ScanButton" Tag="{StaticResource IconRefresh}" ContentTemplate="{StaticResource IconButtonContent}"
                          Content="{local:Text '扫描项目'}" Click="ScanProjects" Margin="0,0,6,0" Style="{StaticResource ToolbarButton}" />
                 <Button x:Name="GenerateButton" Click="GenerateReport" Margin="0,0,6,0"
+                        ToolTip="{local:Text '从仓库读取所选 A / B 版本的差异。要比较新提交，请先重新选择版本。'}"
                         Tag="{StaticResource IconCompare}" ContentTemplate="{StaticResource IconButtonContent}" Style="{StaticResource PrimaryButton}" />
                 <Button x:Name="AnalyzeButton" Content="{local:Text '生成 AI 报告'}" Click="AnalyzeReport"
                         Tag="{StaticResource IconChanges}" ContentTemplate="{StaticResource IconButtonContent}" />

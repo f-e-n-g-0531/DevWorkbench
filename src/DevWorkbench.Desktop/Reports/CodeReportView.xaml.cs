@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
 using System.Text;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Xml;
@@ -30,7 +29,7 @@ public partial class CodeReportView : UserControl
     public CodeReportView()
     {
         InitializeComponent();
-        GenerateButton.SetBinding(Button.ContentProperty, UiText.Bind(() => UiText.Get(_snapshot is null ? "采集差异" : "查看差异")));
+        GenerateButton.SetBinding(Button.ContentProperty, UiText.Bind(() => UiText.Get(_evidence.Length == 0 ? "采集差异" : "重新采集")));
         ReportStatus.SetText(() => UiText.Get("请先打开工作区。"));
         UpdateControls();
     }
@@ -259,11 +258,6 @@ public partial class CodeReportView : UserControl
     {
         if (_workspace is not { } workspace || _reportWorkspace is not { } session || _request is not null) return;
         CheckEncoding(session);
-        if (_snapshot is not null)
-        {
-            Results.SelectedIndex = 0;
-            return;
-        }
         var selected = _projects.Where(project => project.Included).ToArray();
         if (selected.Length == 0)
             return;
@@ -281,22 +275,12 @@ public partial class CodeReportView : UserControl
         var reports = session.Reports(workspace);
         await RunAsync(async token =>
         {
-            try
-            {
-                var saved = reports.Restore(ranges, filters, encoding, token);
-                if (saved?.Snapshot is not null)
-                    return saved;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
-            {
-                // A missing or damaged workspace copy can be replaced by this explicit collection.
-            }
-            token.ThrowIfCancellationRequested();
+            // Only workspace startup restores evidence. Explicit collection must retry even unchanged ranges.
             var snapshot = await VcsReader.CollectCodeReportAsync(ranges, encoding, filters, token);
             token.ThrowIfCancellationRequested();
             var evidence = snapshot.Projects.SelectMany(project => project.Files).ToArray();
-            var message = SaveReport(reports, snapshot, filters, null) ?? UiText.Format("{0} 个项目 · {1} 条文本证据 · {2} 条未采集正文",
-                ranges.Length, evidence.Count(entry => entry.Diff is not null), evidence.Count(entry => entry.Diff is null));
+            var message = SaveReport(reports, snapshot, filters, null) ?? UiText.Format("{0:HH:mm:ss} 采集完成 · {1} 个项目 · {2} 条文本证据 · {3} 条未采集正文",
+                DateTime.Now, ranges.Length, evidence.Count(entry => entry.Diff is not null), evidence.Count(entry => entry.Diff is null));
             return new WorkspaceCodeReports.SavedReport(snapshot.Markdown, "", snapshot, message);
         }, result => ShowSavedReport(result, showEvidence: true), UiText.Get("正在采集版本差异…"));
     }

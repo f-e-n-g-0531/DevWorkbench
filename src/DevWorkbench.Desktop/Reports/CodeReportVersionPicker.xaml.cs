@@ -44,8 +44,23 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
         if (catalog is null)
             return;
 
-        _catalog = catalog;
         var choices = catalog.Scopes.Concat(catalog.Tags).ToArray();
+        var initial = choices.FirstOrDefault(scope => scope.Name == _previous?.Scope);
+        if (_previous is { SvnTarget: { } target } previous)
+        {
+            // The saved peg pins the comparison, but must not cap the list of selectable revisions.
+            var saved = new VcsReference(previous.Scope, "^/" + previous.Scope, "SVN", target, Current: initial?.Current == true);
+            if (catalog.Svn is null || initial is not null && !initial.Target!.EndsWith("@" + catalog.Svn.Revision, StringComparison.Ordinal))
+                initial = saved;
+            else if (initial is null)
+            {
+                var latest = catalog.Svn.Directory(previous.Scope);
+                initial = await ReadAsync(async token => await VcsReader.IsSvnReportDirectoryAsync(_repository, latest.Target!, token)
+                    ? latest : saved) ?? saved;
+            }
+        }
+        initial ??= choices.FirstOrDefault(scope => scope.Current) ?? choices.FirstOrDefault();
+        _catalog = catalog;
         if (catalog.Svn is { } svn)
         {
             ScopeSearchLabel.Content = UiText.Get("搜索已加载的 SVN 路径");
@@ -54,11 +69,6 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
         else
             _scopeTree = BuildScopeTree(choices);
         FilterScopeList();
-        var initial = _previous is { SvnTarget: { } target } previous
-            ? new VcsReference(previous.Scope, "^/" + previous.Scope, "SVN", target,
-                Current: choices.Any(scope => scope.Current && scope.Name == previous.Scope))
-            : choices.FirstOrDefault(scope => scope.Name == _previous?.Scope)
-            ?? choices.FirstOrDefault(scope => scope.Current) ?? choices.FirstOrDefault();
         if (initial is null)
         {
             PickerStatus.Text = UiText.Get("此项目没有可选版本。");

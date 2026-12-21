@@ -61,8 +61,7 @@ internal static partial class VcsReader
 
             var folders = await ReadSvnCodeReportDirectoriesAsync(repository, $"{layoutUrl}@{peg}", token);
             var latest = $"{url}@{peg}";
-            var scope = await RepositoryCommand.RunAsync(repository, token, "info", "--show-item", "kind", "--", latest);
-            if (scope.ExitCode == 0 && scope.Output.Trim() == "dir")
+            if (await IsSvnReportDirectoryAsync(repository, latest, token))
                 current = current with { Target = latest };
             return new([current], [], Svn: new(root, peg, layoutPath, folders));
         }
@@ -70,6 +69,12 @@ internal static partial class VcsReader
         {
             return new([current], [], UiText.Format("无法列出 SVN 分支和标签。{0}", error.Message));
         }
+    }
+
+    internal static async Task<bool> IsSvnReportDirectoryAsync(VcsRepository repository, string target, CancellationToken token)
+    {
+        var info = await RepositoryCommand.RunAsync(repository, token, "info", "--show-item", "kind", "--", target);
+        return info.ExitCode == 0 && info.Output.Trim() == "dir";
     }
 
     internal static async Task<string[]> ReadSvnCodeReportDirectoriesAsync(VcsRepository repository, string target,

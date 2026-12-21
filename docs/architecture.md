@@ -40,5 +40,5 @@
 ## 从差异到报告
 
 1. [ReportWorkspace](../src/DevWorkbench.Desktop/Reports/ReportWorkspace.cs) 根据当前工作区的扫描深度查找仓库，加载项目选择、A/B 版本和排除规则。
-2. [WorkspaceCodeReports](../src/DevWorkbench.Desktop/Reports/WorkspaceCodeReports.cs) 校验输入范围和已保存内容。可复用时恢复上次的差异证据，避免重复采集。
+2. 打开工作区时，[WorkspaceCodeReports](../src/DevWorkbench.Desktop/Reports/WorkspaceCodeReports.cs) 校验输入范围和已保存内容，恢复匹配的差异证据。手动采集始终从仓库读取所选版本的差异，成功后替换当前证据。
 3. 用户确认发送后，[AiServiceClient](../src/DevWorkbench.Desktop/AI/AiServiceClient.cs) 调用所选服务，[CodeReportAi](../src/DevWorkbench.Desktop/Reports/CodeReportAi.cs) 校验响应并按模块合并结果。报告保存在工作区，具体路径见[桌面使用指南](desktop.md#数据位置与更新)。
