@@ -693,6 +693,12 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await WaitText(window, "RepositoryStatus", "smoke · 工作目录干净", token);
     await GitDialog("GitBranchMenu", "GitNewBranch", "新建分支", "ui-branch");
     await WaitText(window, "RepositoryStatus", "ui-branch · 工作目录干净", token);
+    await GitDialog("GitBranchMenu", "GitSwitchBranch", "切换分支", choice: "smoke");
+    await WaitText(window, "RepositoryStatus", "smoke · 工作目录干净", token);
+    Require((await RunTool("git", workspace, token, "branch", "--show-current")) == "smoke",
+        "Switching an existing branch from the changes view must update the working tree.");
+    await GitDialog("GitBranchMenu", "GitSwitchBranch", "切换分支", choice: "ui-branch");
+    await WaitText(window, "RepositoryStatus", "ui-branch · 工作目录干净", token);
     var remote = Path.Combine(root, "git-remote.git");
     await RunTool("git", root, token, "init", "--bare", remote);
     await GitDialog("GitRemoteMenu", "GitAddRemote", "添加远端", "origin", extra: remote);
@@ -718,7 +724,7 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await SelectItem(await Control(window, "ChangedFiles", token), "改动 @git.txt", token);
     await WaitValue(window, "RawDiff", "+git-uncommitted", token);
     Require(File.Exists(Path.Combine(workspace, "untracked.txt")), "Stash apply lost the stored untracked file.");
-    Console.WriteLine("PASS: amend, stash save/apply, branch creation/switching, remote add and fetch/push/pull against a bare Git repository");
+    Console.WriteLine("PASS: amend, stash save/apply, branch creation and switching, remote add and fetch/push/pull against a bare Git repository");
 
     const string patchPath = "partial.txt";
     var patchFile = Path.Combine(workspace, patchPath);
@@ -798,7 +804,7 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     Console.WriteLine("PASS: GBK and UTF-8 BOM preview and byte-exact hunk staging");
 
     async Task GitDialog(string? menuId, string commandId, string title, string? input = null, string? extra = null,
-        bool option = false)
+        bool option = false, string? choice = null)
     {
         if (menuId is null)
         {
@@ -813,6 +819,12 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
             ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
         }
         var dialog = await FindDialog(app, window, title, token);
+        if (choice is not null)
+        {
+            var picker = await Control(dialog, "GitActionChoice", token);
+            ((ExpandCollapsePattern)picker.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+            await SelectItem(dialog, choice, token);
+        }
         if (input is not null)
             SetCommitMessage(await Control(dialog, "GitActionInput", token), input);
         if (extra is not null)

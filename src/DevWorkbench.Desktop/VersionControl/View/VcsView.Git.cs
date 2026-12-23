@@ -131,7 +131,7 @@ public partial class VcsView
                     {
                         await VcsReader.GitActionAsync(repository, action, state, trackingRef, name, null, false, token);
                         return UiText.Format("{0}已完成。", title);
-                    }, checkedOutBranch: $"refs/heads/{name}");
+                    }, checkedOutBranch: HistoryView.IsChecked == true ? $"refs/heads/{name}" : null);
                 }
                 return;
             }
@@ -212,7 +212,7 @@ public partial class VcsView
                 : action is GitAction.AddRemote or GitAction.AddSubmodule ? new GitChoice(dialog.Extra, dialog.Extra) : dialog.Choice;
             var input = action == GitAction.SetBranchUpstream ? dialog.Choice?.Value ?? "" : dialog.Input;
             var option = dialog.Option;
-            var checkedOutBranch = action == GitAction.SwitchBranch ? choice?.Value : null;
+            var checkedOutBranch = action == GitAction.SwitchBranch && HistoryView.IsChecked == true ? choice?.Value : null;
             await RunWriteAsync(repository, title, async token =>
             {
                 var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, option, token);
