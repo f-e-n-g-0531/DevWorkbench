@@ -35,7 +35,7 @@ internal static partial class VcsReader
             {
                 File.Delete(pathspecFile);
             }
-            catch (IOException or UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
             }
         }
