@@ -15,9 +15,6 @@ public partial class App : Application
             return;
 
         CurrentTheme = theme;
-#pragma warning disable WPF0001
-        ThemeMode = theme == DesktopTheme.Light ? ThemeMode.Light : ThemeMode.Dark;
-#pragma warning restore WPF0001
         if (theme == DesktopTheme.Light)
         {
             _lightPalette ??= new ResourceDictionary { Source = new Uri("LightPalette.xaml", UriKind.Relative) };

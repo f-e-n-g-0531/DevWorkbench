@@ -22,11 +22,11 @@ DevWorkbench 是面向 Windows 的工程工作台，用于在同一个工作区�
 ## 系统要求
 
 - Windows x64 或 x86
-- 与程序架构匹配的 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
+- 与程序架构匹配的 [.NET Desktop Runtime 8.0 或更高版本](https://dotnet.microsoft.com/download/dotnet)
 - 使用 Git 功能时安装 [Git for Windows](https://git-scm.com/downloads/win)
 - 使用 SVN 功能时安装 [Subversion 命令行工具](https://subversion.apache.org/packages.html#windows)
 
-程序使用框架依赖部署。Git 和 SVN 是可选依赖，只在使用对应仓库时需要安装。
+程序使用框架依赖部署。未安装 8.0 时，程序会自动使用已安装的更高主版本。新安装时建议选择仍在安全支持期内的版本。Git 和 SVN 是可选依赖，只在使用对应仓库时需要安装。
 
 ## 安装和首次使用
 

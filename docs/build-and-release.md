@@ -18,11 +18,11 @@
 
 ## 本地构建
 
-在 Windows 上安装 PowerShell 7、.NET 10 SDK 和目标架构的 .NET 10 Desktop Runtime。在仓库根目录执行以下命令。
+在 Windows 上安装 PowerShell 7 和 .NET SDK 8.0 或更高版本。运行程序还需要与目标架构匹配的 .NET Desktop Runtime 8.0 或更高版本。在仓库根目录执行以下命令。
 
 ```powershell
-dotnet restore DevWorkbench.slnx
-dotnet build DevWorkbench.slnx -c Release --no-restore
+dotnet restore DevWorkbench.sln
+dotnet build DevWorkbench.sln -c Release --no-restore
 ./scripts/Publish-Windows.ps1 -RuntimeIdentifier win-x64 -OutputDirectory artifacts/publish/win-x64
 ```
 
@@ -35,12 +35,12 @@ dotnet build DevWorkbench.slnx -c Release --no-restore
 标签工作流在两个架构上执行宿主验收和桌面冒烟。需要本地复现时，先完成上面的构建，并确保 `git.exe`、`svn.exe`、`svnadmin.exe` 和 `svnlook.exe` 可从 PATH 运行。桌面冒烟需要 Windows 交互会话。
 
 ```powershell
-& ./tests/DevWorkbench.Acceptance/bin/Release/net10.0-windows/DevWorkbench.Acceptance.exe `
+& ./tests/DevWorkbench.Acceptance/bin/Release/net8.0-windows/DevWorkbench.Acceptance.exe `
   artifacts/publish/win-x64/host/DevWorkbench.TaskHost.exe `
-  tests/DevWorkbench.TestHost/bin/Release/net10.0-windows/DevWorkbench.TestHost.exe `
+  tests/DevWorkbench.TestHost/bin/Release/net8.0-windows/DevWorkbench.TestHost.exe `
   artifacts/acceptance
 
-& ./tests/DevWorkbench.DesktopSmoke/bin/Release/net10.0-windows/DevWorkbench.DesktopSmoke.exe `
+& ./tests/DevWorkbench.DesktopSmoke/bin/Release/net8.0-windows/DevWorkbench.DesktopSmoke.exe `
   --isolated artifacts/publish/win-x64 artifacts/desktop-smoke
 ```
 
@@ -49,7 +49,7 @@ dotnet build DevWorkbench.slnx -c Release --no-restore
 构建解决方案后，可单独运行 Git 分支删除、贮藏和变更树等检查。
 
 ```powershell
-& ./tests/DevWorkbench.DesktopSecurityTests/bin/Release/net10.0-windows/DevWorkbench.DesktopSecurityTests.exe
+& ./tests/DevWorkbench.DesktopSecurityTests/bin/Release/net8.0-windows/DevWorkbench.DesktopSecurityTests.exe
 ```
 
 ## 版本与渠道

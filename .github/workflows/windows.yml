@@ -38,7 +38,7 @@ jobs:
           Write-Host "Release commit is reachable from $branch."
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '8.0.x'
       - name: Verify release tag
         if: github.ref_type == 'tag'
         shell: pwsh
@@ -54,8 +54,8 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          dotnet restore DevWorkbench.slnx
-          dotnet build DevWorkbench.slnx -c Release --no-restore
+          dotnet restore DevWorkbench.sln
+          dotnet build DevWorkbench.sln -c Release --no-restore
       - name: Publish Windows package
         if: github.ref_type == 'tag'
         shell: pwsh
@@ -78,7 +78,7 @@ jobs:
               $reader.Dispose()
             }
           }
-      - name: Install .NET 10 Desktop Runtime x86
+      - name: Install .NET 8 Desktop Runtime x86
         if: github.ref_type == 'tag' && matrix.rid == 'win-x86'
         shell: pwsh
         run: |
@@ -86,12 +86,12 @@ jobs:
           $install = Join-Path $env:RUNNER_TEMP 'dotnet-install.ps1'
           $runtime = Join-Path $env:RUNNER_TEMP 'dotnet-x86'
           Invoke-WebRequest 'https://dot.net/v1/dotnet-install.ps1' -OutFile $install
-          & $install -Channel 10.0 -Runtime windowsdesktop -Architecture x86 -InstallDir $runtime -NoPath
-          & $install -Channel 10.0 -Runtime dotnet -Architecture x86 -InstallDir $runtime -NoPath
+          & $install -Channel 8.0 -Runtime windowsdesktop -Architecture x86 -InstallDir $runtime -NoPath
+          & $install -Channel 8.0 -Runtime dotnet -Architecture x86 -InstallDir $runtime -NoPath
           $runtimes = & (Join-Path $runtime 'dotnet.exe') --list-runtimes
-          if (-not ($runtimes -match '^Microsoft\.WindowsDesktop\.App 10\.0\.') -or
-              -not ($runtimes -match '^Microsoft\.NETCore\.App 10\.0\.')) {
-            throw 'The .NET 10 Desktop or Core Runtime x86 is missing.'
+          if (-not ($runtimes -match '^Microsoft\.WindowsDesktop\.App 8\.0\.') -or
+              -not ($runtimes -match '^Microsoft\.NETCore\.App 8\.0\.')) {
+            throw 'The .NET 8 Desktop or Core Runtime x86 is missing.'
           }
           "DOTNET_ROOT_X86=$runtime" >> $env:GITHUB_ENV
       - name: Install Subversion tools
@@ -114,16 +114,16 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          & ./tests/DevWorkbench.Acceptance/bin/Release/net10.0-windows/DevWorkbench.Acceptance.exe `
+          & ./tests/DevWorkbench.Acceptance/bin/Release/net8.0-windows/DevWorkbench.Acceptance.exe `
             (Join-Path $env:PUBLISH_DIRECTORY 'host/DevWorkbench.TaskHost.exe') `
-            tests/DevWorkbench.TestHost/bin/Release/net10.0-windows/DevWorkbench.TestHost.exe `
+            tests/DevWorkbench.TestHost/bin/Release/net8.0-windows/DevWorkbench.TestHost.exe `
             artifacts/acceptance
       - name: Run desktop smoke tests
         if: github.ref_type == 'tag'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          & ./tests/DevWorkbench.DesktopSmoke/bin/Release/net10.0-windows/DevWorkbench.DesktopSmoke.exe `
+          & ./tests/DevWorkbench.DesktopSmoke/bin/Release/net8.0-windows/DevWorkbench.DesktopSmoke.exe `
             --isolated $env:PUBLISH_DIRECTORY artifacts/desktop-smoke
       - name: Archive tested release
         if: github.ref_type == 'tag'

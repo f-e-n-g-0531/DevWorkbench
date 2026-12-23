@@ -4,6 +4,7 @@ var root = Path.Combine(Path.GetTempPath(), $"DevWorkbench-stash-tests-{Guid.New
 try
 {
     ChangeTreeChecks.Verify();
+    WindowLayoutChecks.Verify(Path.Combine(root, "layout"));
     FolderDisplayNameChecks.Verify(root);
     FileComparisonChecks.Verify();
     await BranchDeletionChecks.TestAsync(Path.Combine(root, "branches"));

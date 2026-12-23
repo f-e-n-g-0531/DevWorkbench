@@ -1,14 +1,24 @@
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 using System.Windows;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed record WindowMonitor(string DeviceName, string? DevicePath, double OffsetX, double OffsetY)
+internal sealed record WindowMonitor(
+    [property: JsonRequired] string DeviceName,
+    [property: JsonRequired] string? DevicePath,
+    [property: JsonRequired] double OffsetX,
+    [property: JsonRequired] double OffsetY)
 {
     internal bool HasValidOffsets => double.IsFinite(OffsetX) && double.IsFinite(OffsetY);
 }
 
-internal sealed record WindowLayout(double Left, double Top, double Width, double Height, bool Maximized,
+internal sealed record WindowLayout(
+    [property: JsonRequired] double Left,
+    [property: JsonRequired] double Top,
+    [property: JsonRequired] double Width,
+    [property: JsonRequired] double Height,
+    [property: JsonRequired] bool Maximized,
     WindowMonitor? Monitor = null)
 {
     private const uint NearestMonitor = 2;

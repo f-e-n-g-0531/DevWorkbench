@@ -19,7 +19,7 @@
 
 ## 从桌面客户端连接
 
-WPF 工程引用 `DevWorkbench.Client`，由它带入 `DevWorkbench.Core`。联合发布将宿主和原生 SQLite 放在桌面旁的 `host` 子目录。桌面程序以安装目录拼接宿主绝对路径并调用客户端。Windows 桌面端需要 .NET 10 Desktop Runtime。示例中的 `token` 来自界面操作。
+WPF 工程引用 `DevWorkbench.Client`，由它带入 `DevWorkbench.Core`。联合发布将宿主和原生 SQLite 放在桌面旁的 `host` 子目录。桌面程序以安装目录拼接宿主绝对路径并调用客户端。Windows 桌面端需要 .NET Desktop Runtime 8.0 或更高版本。示例中的 `token` 来自界面操作。
 
 ```csharp
 using DevWorkbench.Client;

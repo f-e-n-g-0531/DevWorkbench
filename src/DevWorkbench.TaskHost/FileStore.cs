@@ -115,7 +115,7 @@ internal sealed class FileStore
         new(path, mode, access, share, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
 
     private static async Task<string> ComputeHashAsync(Stream source, CancellationToken token) =>
-        Convert.ToHexStringLower(await SHA256.HashDataAsync(source, token).ConfigureAwait(false));
+        Convert.ToHexString(await SHA256.HashDataAsync(source, token).ConfigureAwait(false)).ToLowerInvariant();
 
     private string BlobPath(Guid id) => Path.Combine(directory, $"{id:N}.blob");
 

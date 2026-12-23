@@ -22,7 +22,7 @@ internal static class AiServiceClient
         Timeout = Timeout.InfiniteTimeSpan,
         MaxResponseContentBufferSize = MaximumResponseBytes
     };
-    private static readonly JsonSerializerOptions RequestJson = new(JsonSerializerOptions.Web)
+    private static readonly JsonSerializerOptions RequestJson = new(JsonSerializerDefaults.Web)
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull

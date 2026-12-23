@@ -11,13 +11,12 @@ internal sealed class DesktopPreferences(HostProfile profile)
     private string UpdateChannelPath { get; } = Path.Combine(profile.DataRoot, "desktop-update-channel.txt");
     private string ThemePath { get; } = Path.Combine(profile.DataRoot, "desktop-theme.txt");
     private string LanguagePath { get; } = Path.Combine(profile.DataRoot, "desktop-language.txt");
-    private static readonly JsonSerializerOptions LayoutJson = new() { RespectRequiredConstructorParameters = true };
 
     internal WindowLayout? ReadWindowLayout()
     {
         try
         {
-            return JsonSerializer.Deserialize<WindowLayout>(File.ReadAllText(WindowLayoutPath), LayoutJson);
+            return JsonSerializer.Deserialize<WindowLayout>(File.ReadAllText(WindowLayoutPath));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -26,7 +25,7 @@ internal sealed class DesktopPreferences(HostProfile profile)
     }
 
     internal void RememberWindowLayout(WindowLayout layout) =>
-        PreferenceFile.Write(WindowLayoutPath, JsonSerializer.Serialize(layout, LayoutJson));
+        PreferenceFile.Write(WindowLayoutPath, JsonSerializer.Serialize(layout));
 
     internal UpdateChannel ReadUpdateChannel() =>
         PreferenceFile.Read(UpdateChannelPath) == nameof(UpdateChannel.Preview) ? UpdateChannel.Preview : UpdateChannel.Release;

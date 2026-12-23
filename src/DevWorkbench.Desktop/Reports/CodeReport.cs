@@ -96,7 +96,7 @@ internal static partial class VcsReader
             var patch = await ComparePatchAsync(repository, pair, file, token).ConfigureAwait(false);
             if (!patch.IsRaw || string.IsNullOrWhiteSpace(patch.Content))
                 return new(id, file, null, null, "没有文本差异");
-            var sha = Convert.ToHexStringLower(SHA256.HashData(patch.GetBytes()));
+            var sha = Convert.ToHexString(SHA256.HashData(patch.GetBytes())).ToLowerInvariant();
             if (!patch.Content.Contains("\n@@ ", StringComparison.Ordinal)
                 && !patch.Content.Contains("\nProperty changes on:", StringComparison.Ordinal))
                 return new(id, file, null, sha, "没有文本差异");

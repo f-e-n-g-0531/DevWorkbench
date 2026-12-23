@@ -117,7 +117,7 @@ try
     var before = Files(profile);
     var (git, duplicateGit) = await CreateTwice(client, otherClient, gitId, definition, body, token);
     Require(git.CreatedUtc == duplicateGit.CreatedUtc && git.Id == gitId
-        && git.BodySha256 == Convert.ToHexStringLower(SHA256.HashData(body)), "Concurrent Git upload changed snapshot identity.");
+        && git.BodySha256 == Convert.ToHexString(SHA256.HashData(body)).ToLowerInvariant(), "Concurrent Git upload changed snapshot identity.");
     var gitFile = Files(profile).Except(before, StringComparer.OrdinalIgnoreCase).Single();
     using (var conflict = new MemoryStream([1, 2, 3]))
         await ExpectError("snapshot_conflict", () => client.CreateSnapshotAsync(gitId, definition, conflict, 3, token));

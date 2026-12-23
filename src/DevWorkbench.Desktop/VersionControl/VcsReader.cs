@@ -164,8 +164,8 @@ internal static partial class VcsReader
         var count = (limit + 1).ToString(CultureInfo.InvariantCulture);
         if (repository.Kind == RepositoryKind.Svn)
         {
-            var digits = search.StartsWith('r') || search.StartsWith('R') ? search.AsSpan(1) : search.AsSpan();
-            if (!author && long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var revision))
+            var start = search.StartsWith('r') || search.StartsWith('R') ? 1 : 0;
+            if (!author && long.TryParse(search.AsSpan(start), NumberStyles.None, CultureInfo.InvariantCulture, out var revision))
             {
                 var id = revision.ToString(CultureInfo.InvariantCulture);
                 var lookup = await RepositoryCommand.RunAsync(repository, token, "log", "--xml", "-r", id, "--", ".");

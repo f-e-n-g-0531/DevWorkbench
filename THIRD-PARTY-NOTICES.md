@@ -11,7 +11,7 @@ includes the build scripts. For a published binary, select its matching version 
 
 ## Runtime and command-line tools
 
-The Windows packages are framework-dependent. Install the [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
+The Windows packages are framework-dependent. Install the [.NET Desktop Runtime 8.0 or later](https://dotnet.microsoft.com/download/dotnet)
 and the Git or Subversion command-line tools separately. Those installations are governed by their own license terms.
 
 ## Redistributed components
