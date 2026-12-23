@@ -12,10 +12,10 @@ internal sealed record CodeReportFilters
 
     internal static CodeReportFilters Parse(bool enabled, string extensions, string directories)
     {
-        var suffixes = extensions.Split([' ', '\t', '\r', '\n', ',', ';', '，', '；'], StringSplitOptions.RemoveEmptyEntries)
+        var suffixes = extensions.Split(new char[] { ' ', '\t', '\r', '\n', ',', ';', '，', '；' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(item => item.StartsWith("*.") ? item[2..] : item.TrimStart('.'))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var folders = directories.Split(['\r', '\n', ',', ';', '，', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var folders = directories.Split(new char[] { '\r', '\n', ',', ';', '，', '；' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(item => item.Replace('\\', '/').TrimEnd('/'))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (suffixes.Any(item => item.Length == 0 || item.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))

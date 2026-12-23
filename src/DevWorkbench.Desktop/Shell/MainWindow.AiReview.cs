@@ -469,7 +469,7 @@ public partial class MainWindow
             if (pasteDialog.ShowDialog() != true)
                 return;
             var existing = models.Select(model => model.Id).ToHashSet(StringComparer.Ordinal);
-            foreach (var id in pasteText.Text.Split(['\r', '\n', '\t', ','], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            foreach (var id in pasteText.Text.Split(new char[] { '\r', '\n', '\t', ',' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
                 if (existing.Add(id))
                     models.Add(new(new(id)));
             if (defaultModel.SelectedItem is null)

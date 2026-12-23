@@ -99,7 +99,7 @@ internal static partial class VcsReader
         if (bytes.Length > 1024) return null;
         var data = bytes.GetBuffer().AsSpan(0, (int)bytes.Length);
         if (!data.StartsWith("version https://git-lfs.github.com/spec/v1"u8)) return null;
-        var lines = Encoding.ASCII.GetString(data).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var lines = Encoding.ASCII.GetString(data).Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
         const string prefix = "oid sha256:";
         if (lines.Length != 3 || lines[0] != "version https://git-lfs.github.com/spec/v1"
             || !lines[1].StartsWith(prefix, StringComparison.Ordinal)
