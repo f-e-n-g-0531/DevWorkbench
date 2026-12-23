@@ -1,3 +1,4 @@
+using System.IO;
 using DevWorkbench.Core;
 using DevWorkbench.Desktop;
 
@@ -23,7 +24,7 @@ internal static class DiscardChangesChecks
         for (var index = 0; index < count; index++)
             File.WriteAllText(Path.Combine(path, $"file-{index:D4}.txt"), "changed\n");
 
-        var state = await VcsReader.GitRepositoryAsync(repository, token);
+        var state = await VcsReader.WorkingAsync(repository, token);
         var selected = state.Changes.Where(file => file.Area == ChangeArea.Working).ToArray();
         if (selected.Length != count)
             throw new InvalidOperationException($"Expected {count} working changes, found {selected.Length}.");
