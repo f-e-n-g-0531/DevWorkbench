@@ -21,8 +21,11 @@ public partial class VcsView
         var ready = !_closed && RepositoryMenuState.Ready;
         var ordinaryChanges = !submodules && files.All(file => !file.IsDirectory && file.Area != ChangeArea.Conflict);
         var tracked = files.Where(file => file.Area != ChangeArea.Untracked).ToArray();
-        var canDiscard = tracked.Length > 0 && (tracked.All(file => !file.IsSubmodule && file.Area == ChangeArea.Working)
-            || tracked is [{ IsSubmodule: true, Area: ChangeArea.Working }]);
+        // A file-level discard must map one-to-one to the current selection.  Do not
+        // silently remove untracked or staged rows from a mixed selection because the
+        // user would then discard fewer files than were selected.
+        var canDiscard = files.Length > 0 && (files.All(file => !file.IsSubmodule && file.Area == ChangeArea.Working)
+            || files is [{ IsSubmodule: true, Area: ChangeArea.Working }]);
 
         if (single is { IsSubmodule: true } module)
             AddMenuItem(menu, "FileContextOpenSubmodule", UiText.Get("在新标签页打开子模块"),
@@ -91,8 +94,8 @@ public partial class VcsView
             {
                 var discardTitle = tracked is [{ IsSubmodule: true }] ? "撤销子模块变更…" : "撤销文件变更…";
                 AddMenuItem(menu, "FileContextDiscard", UiText.Get(discardTitle),
-                    async () => await DiscardGitChangesAsync(repository, tracked), ready && canDiscard,
-                    tracked.Length == files.Length ? "Delete" : "");
+                    async () => await DiscardGitChangesAsync(repository, files), ready && canDiscard,
+                    files.Length == 1 ? "Delete" : "");
             }
             menu.Items.Add(new Separator());
             AddMenuItem(menu, "FileContextStageAll", UiText.Get("暂存全部"), async () => await WriteSelectionAsync(repository, "暂存全部",
