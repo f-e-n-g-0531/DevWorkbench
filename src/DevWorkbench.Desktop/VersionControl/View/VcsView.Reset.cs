@@ -4,28 +4,6 @@ using System.Windows;
 
 namespace DevWorkbench.Desktop;
 
-internal enum GitResetMode { Soft, Mixed, Hard }
-
-internal static partial class VcsReader
-{
-    internal static async Task ResetGitBranchAsync(VcsRepository repository, GitRepositoryState expected,
-        VcsCommit commit, GitResetMode mode, CancellationToken token)
-    {
-        var current = await GitRepositoryAsync(repository, token);
-        ValidateGitActionState(expected, current);
-        if (current.Branch.Length == 0 || current.Operation is not null)
-            throw new InvalidDataException(UiText.Get("请先检出本地分支并结束当前 Git 操作。"));
-        var option = mode switch
-        {
-            GitResetMode.Soft => "--soft",
-            GitResetMode.Mixed => "--mixed",
-            GitResetMode.Hard => "--hard",
-            _ => throw new ArgumentOutOfRangeException(nameof(mode))
-        };
-        await RepositoryCommand.CheckedAsync(repository, token, "reset", option, "--no-recurse-submodules", commit.Id, "--");
-    }
-}
-
 public partial class VcsView
 {
     private async Task ResetBranchToCommitAsync(VcsRepository repository, VcsCommit commit, VcsReference expectedBranch)
@@ -39,7 +17,7 @@ public partial class VcsView
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var state = await VcsReader.GitRepositoryAsync(repository, timeout.Token);
+            var state = await GitRepositoryState.ReadAsync(repository, timeout.Token);
             if (!IsCurrent())
                 return;
             if (state.Branch != expectedBranch.Label || state.Head != expectedBranch.Target || state.Operation is not null)
@@ -51,7 +29,7 @@ public partial class VcsView
             var mode = dialog.Mode;
             await RunWriteAsync(repository, operation, async token =>
             {
-                await VcsReader.ResetGitBranchAsync(repository, state, commit, mode, token);
+                await GitBranches.ResetGitBranchAsync(repository, state, commit, mode, token);
                 return UiText.Format("已将「{0}」重置到 {1}。", state.Branch, commit.Abbreviation);
             }, checkedOutBranch: expectedBranch.Name);
         }

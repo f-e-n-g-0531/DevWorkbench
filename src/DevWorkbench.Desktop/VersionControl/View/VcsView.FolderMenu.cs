@@ -27,7 +27,7 @@ public partial class VcsView
         if (ready && folders is [var scope] && (repository.Kind == RepositoryKind.Git ||
             !history && files.All(file => file.Path != scope || file.Area != ChangeArea.Untracked)))
             AddMenuItem(menu, "FolderContextHistory", UiText.Get("文件夹历史…"), () =>
-                ShowRepositoryOutput(repository, "文件夹历史", token => VcsReader.FolderHistoryAsync(repository, scope, token)));
+                ShowRepositoryOutput(repository, "文件夹历史", token => VcsFileHistory.FolderHistoryAsync(repository, scope, token)));
 
         if (!history && _working is { } working && ready)
         {
@@ -63,7 +63,7 @@ public partial class VcsView
         {
             var stageTitle = staged ? "取消暂存文件夹" : "暂存文件夹";
             AddMenuItem(menu, "FolderContextStage", UiText.Get(stageTitle),
-                async () => await WriteSelectionAsync(repository, stageTitle, token => VcsReader.StageAsync(repository, files, staged, token)));
+                async () => await WriteSelectionAsync(repository, stageTitle, token => RepositoryCommit.StageAsync(repository, files, staged, token)));
             if (!staged)
             {
                 var tracked = files.Where(file => file.Area == ChangeArea.Working && !file.IsSubmodule).ToArray();
@@ -73,15 +73,15 @@ public partial class VcsView
 
                 if (tracked.Length > 0 && tracked.Length != files.Length)
                     AddMenuItem(menu, "FolderStageTracked", UiText.Get("仅暂存已跟踪文件"),
-                        async () => await WriteSelectionAsync(repository, "仅暂存已跟踪文件", token => VcsReader.StageAsync(repository, tracked, false, token)));
+                        async () => await WriteSelectionAsync(repository, "仅暂存已跟踪文件", token => RepositoryCommit.StageAsync(repository, tracked, false, token)));
                 var untracked = files.Where(file => file.Area == ChangeArea.Untracked && !file.IsDirectory && !file.IsSubmodule).ToArray();
                 if (untracked.Length > 0)
                 {
                     var ignore = new MenuItem { Header = UiText.Format("忽略 {0} 个未跟踪文件", untracked.Length) };
                     AddMenuItem(ignore, "FolderIgnoreShared", UiText.Get("加入 .gitignore"), async () =>
-                        await WriteSelectionAsync(repository, "加入 .gitignore", token => VcsReader.IgnoreGitFilesAsync(repository, untracked, false, token)));
+                        await WriteSelectionAsync(repository, "加入 .gitignore", token => VcsGitFiles.IgnoreGitFilesAsync(repository, untracked, false, token)));
                     AddMenuItem(ignore, "FolderIgnoreLocal", UiText.Get("仅在本地忽略"), async () =>
-                        await WriteSelectionAsync(repository, "仅在本地忽略", token => VcsReader.IgnoreGitFilesAsync(repository, untracked, true, token)));
+                        await WriteSelectionAsync(repository, "仅在本地忽略", token => VcsGitFiles.IgnoreGitFilesAsync(repository, untracked, true, token)));
                     menu.Items.Add(ignore);
                 }
                 AddStopTracking(menu, repository, files);
@@ -95,7 +95,7 @@ public partial class VcsView
             if (files.All(file => !file.IsDirectory && !file.IsSubmodule && file.Area is ChangeArea.Working or ChangeArea.Staged))
                 AddMenuItem(menu, "FolderExternalDiff", UiText.Get("外部对比"), async () =>
                     await RunGitFileQueryAsync(repository, UiText.Get("外部对比"),
-                        token => VcsReader.GitExternalDiffAsync(repository, files, token), TimeSpan.FromMinutes(30)));
+                        token => VcsGitFiles.GitExternalDiffAsync(repository, files, token), TimeSpan.FromMinutes(30)));
             if (files.All(file => !file.IsDirectory && !file.IsSubmodule && file.Area != ChangeArea.Conflict))
                 AddMenuItem(menu, "FolderContextSavePatch", UiText.Get("另存为文件补丁…"),
                     async () => await SaveSelectedGitPatchAsync(repository, files));
@@ -106,7 +106,7 @@ public partial class VcsView
             var untracked = files.Where(file => file.Area == ChangeArea.Untracked).ToArray();
             if (untracked.Length > 0)
                 AddMenuItem(menu, "FolderContextStage", UiText.Get("加入版本控制"),
-                    async () => await WriteSelectionAsync(repository, "加入版本控制", token => VcsReader.AddSvnFolderChangesAsync(repository, untracked, token)));
+                    async () => await WriteSelectionAsync(repository, "加入版本控制", token => VcsSvnFiles.AddSvnFolderChangesAsync(repository, untracked, token)));
             if (!untracked.Any(file => file.IsDirectory && folders.Contains(file.Path.TrimEnd('/'), StringComparer.Ordinal)))
             {
                 AddSvnIncoming(menu, repository, folders);
@@ -123,10 +123,10 @@ public partial class VcsView
             if (parents is [var parentDirectory])
                 AddMenuItem(menu, "SvnFolderContextIgnore", UiText.Get("加入目录的 svn:ignore"),
                     async () => await WriteSelectionAsync(repository, "加入目录的 svn:ignore", token =>
-                        VcsReader.IgnoreSvnFilesAsync(repository, untrackedFolders, parentDirectory, token)));
+                        VcsSvnFiles.IgnoreSvnFilesAsync(repository, untrackedFolders, parentDirectory, token)));
 
             AddSvnLists(menu, repository, files);
-            var tracked = files.Where(VcsReader.CanCommitSvnFile).OrderByDescending(file => file.Path.Length).ToArray();
+            var tracked = files.Where(RepositoryCommit.CanCommitSvnFile).OrderByDescending(file => file.Path.Length).ToArray();
             if (tracked.Length > 0)
             {
                 AddMenuItem(menu, "SvnFolderContextCommit", UiText.Get("提交所选文件…"), async () =>
@@ -149,11 +149,11 @@ public partial class VcsView
                     var prompt = UiText.Get("还原所选项目的本地变更？撤销新增登记后，文件仍保留在磁盘上。");
                     if (WorkbenchMessage.Show(Window.GetWindow(this), $"{prompt}\n\n{GitFileSelectionLabel(tracked)}", title,
                             MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
-                        await WriteSelectionAsync(repository, "撤销文件变更", token => VcsReader.ApplySvnFileCommandAsync(repository, ["revert"], tracked, token));
+                        await WriteSelectionAsync(repository, "撤销文件变更", token => VcsSvnFiles.ApplySvnFileCommandAsync(repository, ["revert"], tracked, token));
                 });
                 AddMenuItem(menu, "FolderContextSavePatch", UiText.Get("另存为文件补丁…"), async () =>
                     await SavePatchAsync(repository, UiText.Get("保存文件补丁"), "changes.patch",
-                        (output, token) => VcsReader.ExportSvnWorkingPatchAsync(repository, tracked, output, token)));
+                        (output, token) => PatchExport.ExportSvnWorkingPatchAsync(repository, tracked, output, token)));
             }
             var conflicts = files.Where(file => file.Area == ChangeArea.Conflict).ToArray();
             if (conflicts.Length > 0)
@@ -164,12 +164,12 @@ public partial class VcsView
                     if (WorkbenchMessage.Show(Window.GetWindow(this), $"{prompt}\n\n{GitFileSelectionLabel(conflicts)}", title,
                             MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
                         await WriteSelectionAsync(repository, "标记为已解决", token =>
-                            VcsReader.ApplySvnFileCommandAsync(repository, ["resolve", "--accept", "working"], conflicts, token));
+                            VcsSvnFiles.ApplySvnFileCommandAsync(repository, ["resolve", "--accept", "working"], conflicts, token));
                 });
             if (folders is [var folder] && untracked.All(file => !string.Equals(FolderPath(file), folder, StringComparison.Ordinal)))
                 AddMenuItem(menu, "FolderContextCopySvnUrl", UiText.Get("复制仓库地址"),
                     async () => await CopySvnFileUrlAsync(repository, token =>
-                        VcsReader.SvnWorkingFileUrlAsync(repository, new(folder, "", ChangeArea.Working), token)));
+                        VcsSvnFiles.SvnWorkingFileUrlAsync(repository, new(folder, "", ChangeArea.Working), token)));
         }
     }
 }

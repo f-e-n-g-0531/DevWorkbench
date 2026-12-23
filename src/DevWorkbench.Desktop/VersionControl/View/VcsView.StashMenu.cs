@@ -55,7 +55,7 @@ public partial class VcsView
         AddAction(GitAction.RenameStash, "重命名贮藏…", "StashContextRename", "F2");
         AddMenuItem(menu, "StashContextSavePatch", UiText.Get("贮藏另存为补丁…"),
             async () => await SavePatchAsync(repository, UiText.Get("保存贮藏补丁"), stash.Name + ".patch",
-                (output, token) => VcsReader.ExportGitStashPatchAsync(repository,
+                (output, token) => PatchExport.ExportGitStashPatchAsync(repository,
                     new GitChoice(stash.Name, stash.Label, stash.Target), output, token)), ready);
         menu.Items.Add(new Separator());
         AddAction(GitAction.DropStash, "删除贮藏…", "StashContextDrop", "Delete");

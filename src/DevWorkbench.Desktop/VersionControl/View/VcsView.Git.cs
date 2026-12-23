@@ -35,9 +35,9 @@ public partial class VcsView
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var state = await VcsReader.GitRepositoryAsync(repository, timeout.Token);
+            var state = await GitRepositoryState.ReadAsync(repository, timeout.Token);
             var submodules = action is GitAction.UpdateSubmodule or GitAction.SyncSubmodule
-                ? await VcsReader.GitSubmodulesAsync(repository, timeout.Token) : [];
+                ? await VcsSubmodules.GitSubmodulesAsync(repository, timeout.Token) : [];
             if (!IsCurrent())
                 return;
             if (submodulePath is not null)
@@ -72,15 +72,15 @@ public partial class VcsView
                 if (isRemote && action is (GitAction.Pull or GitAction.Push or GitAction.CreatePullRequest
                         or GitAction.DeleteRemoteBranch or GitAction.TrackBranch))
                 {
-                    remoteBranch = await VcsReader.ResolveRemoteBranchAsync(repository, state, selected, timeout.Token);
+                    remoteBranch = await GitRemotes.ResolveRemoteBranchAsync(repository, state, selected, timeout.Token);
                     if (!IsCurrent())
                         return;
                 }
                 if (action == GitAction.CreatePullRequest)
                 {
                     var url = remoteBranch is not null
-                        ? await VcsReader.PullRequestUrlAsync(repository, remoteBranch.Remote, remoteBranch.Name, timeout.Token)
-                        : await VcsReader.PullRequestUrlAsync(repository, state, localBranch!, timeout.Token);
+                        ? await GitRemotes.PullRequestUrlAsync(repository, remoteBranch.Remote, remoteBranch.Name, timeout.Token)
+                        : await GitRemotes.PullRequestUrlAsync(repository, state, localBranch!, timeout.Token);
                     if (IsCurrent())
                     {
                         using var browser = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.AbsoluteUri)
@@ -101,7 +101,7 @@ public partial class VcsView
                         var folder = picker.FolderName;
                         await RunWriteAsync(repository, title, async token =>
                         {
-                            await VcsReader.GitActionAsync(repository, action, state, new(selected.Name, selected.Label, selected.Target),
+                            await VcsGitActions.ExecuteAsync(repository, action, state, new(selected.Name, selected.Label, selected.Target),
                                 folder, selected.Target, detached, token);
                             return UiText.Format("已创建工作树 · {0}", folder);
                         });
@@ -130,7 +130,7 @@ public partial class VcsView
                     var trackingRef = new GitChoice(source.Name, source.Label, source.Target);
                     await RunWriteAsync(repository, title, async token =>
                     {
-                        await VcsReader.GitActionAsync(repository, action, state, trackingRef, name, null, autostash, token);
+                        await VcsGitActions.ExecuteAsync(repository, action, state, trackingRef, name, null, autostash, token);
                         return UiText.Format("{0}已完成。", title);
                     }, checkedOutBranch: HistoryView.IsChecked == true ? $"refs/heads/{name}" : null, showFailure: true);
                 }
@@ -138,7 +138,7 @@ public partial class VcsView
             }
             if (action == GitAction.DeleteBranch)
             {
-                var choices = VcsReader.GitBranchDeletionChoices(state, target);
+                var choices = GitBranches.GitBranchDeletionChoices(state, target);
                 if (choices.Length == 0)
                     throw new InvalidDataException(UiText.Get("当前仓库没有可删除的本地分支。"));
                 var delete = new GitDeleteBranchDialog(repository, choices, fixedBranch: target is not null) { Owner = Window.GetWindow(this) };
@@ -147,7 +147,7 @@ public partial class VcsView
                     var deleteUpstream = delete.DeleteUpstream;
                     var forceLocal = delete.ForceLocal;
                     await RunWriteAsync(repository, title, token =>
-                        VcsReader.DeleteLocalGitBranchAsync(repository, selection, deleteUpstream, forceLocal, token), showResult: true);
+                        GitBranches.DeleteLocalGitBranchAsync(repository, selection, deleteUpstream, forceLocal, token), showResult: true);
                 }
                 return;
             }
@@ -176,7 +176,7 @@ public partial class VcsView
                     if (tag.ShowDialog() == true && IsCurrent())
                     {
                         var request = new GitTagCreation(tag.TagName, tag.Message, startPoint, target, tag.Remote);
-                        await RunWriteAsync(repository, title, token => VcsReader.CreateGitTagAsync(repository, state, request, token));
+                        await RunWriteAsync(repository, title, token => GitBranches.CreateGitTagAsync(repository, state, request, token));
                     }
                     return;
                 }
@@ -190,7 +190,7 @@ public partial class VcsView
                     var destination = checkout && HistoryView.IsChecked == true ? $"refs/heads/{name}" : null;
                     await RunWriteAsync(repository, title, async token =>
                     {
-                        await VcsReader.GitActionAsync(repository, action, state, source, name, startPoint, checkout, token);
+                        await VcsGitActions.ExecuteAsync(repository, action, state, source, name, startPoint, checkout, token);
                         return UiText.Format("{0}已完成。", title);
                     }, checkedOutBranch: destination, showFailure: checkout);
                 }
@@ -204,7 +204,7 @@ public partial class VcsView
             {
                 await RunWriteAsync(repository, title, async token =>
                 {
-                    await VcsReader.GitRemoteActionAsync(repository, state, new GitDeleteRemoteBranchRequest(target, remoteBranch), token);
+                    await GitRemotes.ExecuteAsync(repository, state, new GitDeleteRemoteBranchRequest(target, remoteBranch), token);
                     return UiText.Format("已删除远端分支 · {0}", remoteBranch.Label);
                 });
                 return;
@@ -216,7 +216,7 @@ public partial class VcsView
             var checkedOutBranch = action == GitAction.SwitchBranch && HistoryView.IsChecked == true ? choice?.Value : null;
             await RunWriteAsync(repository, title, async token =>
             {
-                var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, option, token);
+                var result = await VcsGitActions.ExecuteAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, option, token);
                 return action is GitAction.VerifySignature or GitAction.RenameStash or GitAction.FastForwardBranch
                     or GitAction.Merge or GitAction.Rebase or GitAction.CherryPick or GitAction.Revert
                     && !string.IsNullOrWhiteSpace(result) ? result.TrimEnd() : UiText.Format("{0}已完成。", title);
@@ -267,10 +267,10 @@ public partial class VcsView
         await RunWriteAsync(repository, title, async token =>
         {
             if (request is not null)
-                await VcsReader.GitRemoteActionAsync(repository, state, request, token);
+                await GitRemotes.ExecuteAsync(repository, state, request, token);
             else
             {
-                var output = await VcsReader.GitActionAsync(repository, action, state, null, message, null, includeNewFiles, token);
+                var output = await VcsGitActions.ExecuteAsync(repository, action, state, null, message, null, includeNewFiles, token);
                 if (!string.IsNullOrWhiteSpace(output)) return output;
             }
             return UiText.Format("{0}已完成。", title);

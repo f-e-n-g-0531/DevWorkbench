@@ -59,7 +59,7 @@ public partial class VcsView
         StagedFiles.Visibility = stageCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         var conflict = git && state?.HasConflicts == true;
         var selected = ChangedFiles.SelectedItems.OfType<VcsChange>().ToArray();
-        var svnCount = selected.Count(VcsReader.CanCommitSvnFile);
+        var svnCount = selected.Count(RepositoryCommit.CanCommitSvnFile);
         var ready = !_writing && working && state is not null;
         var amend = git && AmendCommit.IsChecked == true;
 
@@ -101,7 +101,7 @@ public partial class VcsView
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var previous = await VcsReader.GitCommitMessageAsync(repository, index.Head, timeout.Token);
+            var previous = await RepositoryCommit.GitCommitMessageAsync(repository, index.Head, timeout.Token);
             if (!_closed && _working?.Index == index && _draftRepository == repository && AmendCommit.IsChecked == true
                 && CommitMessage.Text.Length == 0 && CommitDescription.Text.Length == 0)
             {
@@ -139,7 +139,7 @@ public partial class VcsView
         var operation = unstage ? UiText.Get("取消暂存") : git ? UiText.Get("暂存文件") : UiText.Get("加入版本控制");
         await RunWriteAsync(repository, operation, async token =>
         {
-            await VcsReader.StageAsync(repository, chosen, unstage, token);
+            await RepositoryCommit.StageAsync(repository, chosen, unstage, token);
             return result;
         }, workingOnly: true);
     }
@@ -159,7 +159,7 @@ public partial class VcsView
         var sign = repository.Kind == RepositoryKind.Git && SignCommit.IsChecked == true;
         return RunWriteAsync(repository, amend ? UiText.Get("修订提交") : UiText.Get("提交"), async token =>
         {
-            var result = await VcsReader.CommitAsync(repository, state.Index, selected, message, token, amend, sign);
+            var result = await RepositoryCommit.CommitAsync(repository, state.Index, selected, message, token, amend, sign);
             var output = result.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             var headline = repository.Kind == RepositoryKind.Git ? output.FirstOrDefault() : output.LastOrDefault();
             return headline is null ? UiText.Get("提交成功。") : UiText.Format("提交成功 · {0}", headline.Trim());
@@ -179,7 +179,7 @@ public partial class VcsView
             return;
 
         await RunWriteAsync(repository, UiText.Get("更新工作副本"),
-            token => VcsReader.UpdateSvnAsync(repository, token, revision?.Id));
+            token => SvnOperations.UpdateSvnAsync(repository, token, revision?.Id));
     }
 
     private async Task RunWriteAsync(VcsRepository repository, string operation,

@@ -21,6 +21,15 @@ sealed class ControlledTask : IWorkTaskHandler
         if (context.Task.InputJson == "\"fail\"")
             throw new InvalidOperationException("Controlled failure");
 
+        if (context.Task.InputJson == "\"pages\"")
+        {
+            for (var i = 0; i < 15; i++)
+            {
+                using var item = new MemoryStream([(byte)i]);
+                await context.PublishEvidenceAsync("log", $"page-{i}", item, cancellationToken);
+            }
+            return;
+        }
         if (context.Snapshot is { } snapshot)
         {
             await context.PublishEvidenceAsync("diff-copy", "input.diff", snapshot.Body, cancellationToken);

@@ -23,6 +23,7 @@ internal static class Wire
         internal const string Shutdown = "shutdown";
         internal const string WorkspaceOpen = "workspace.open";
         internal const string WorkspaceReopen = "workspace.reopen";
+        internal const string WorkspaceInspect = "workspace.inspect";
         internal const string WorkspaceRecent = "workspace.recent";
         internal const string TaskSubmit = "task.submit";
         internal const string TaskGet = "task.get";
@@ -71,7 +72,8 @@ internal static class Wire
         return JsonSerializer.Deserialize<T>(payload, Json) ?? throw new JsonException("Expected a JSON frame.");
     }
 
-    internal static async Task CopyExactlyAsync(Stream source, Stream destination, long length, CancellationToken token)
+    internal static async Task CopyExactlyAsync(Stream source, Stream destination, long length, CancellationToken token,
+        TimeSpan? readTimeout = null)
     {
         if (length < 0)
             throw new InvalidDataException("Invalid IPC body length.");
@@ -79,13 +81,16 @@ internal static class Wire
         if (length == 0)
             return;
 
+        using var idle = readTimeout.HasValue ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
         var buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(length, 65536));
         try
         {
             while (length > 0)
             {
-                var count = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(length, buffer.Length)), token)
+                idle?.CancelAfter(readTimeout!.Value);
+                var count = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(length, buffer.Length)), idle?.Token ?? token)
                     .ConfigureAwait(false);
+                idle?.CancelAfter(Timeout.InfiniteTimeSpan);
                 if (count == 0)
                     throw new EndOfStreamException("Incomplete IPC body.");
                 await destination.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);

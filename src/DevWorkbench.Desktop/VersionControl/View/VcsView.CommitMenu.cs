@@ -6,29 +6,6 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
-internal static partial class VcsReader
-{
-    internal static async Task<string> GitCommitInfoAsync(VcsRepository repository, VcsCommit[] commits, CancellationToken token) =>
-        (await RepositoryCommand.CheckedAsync(repository, token, ["show", "--no-patch", "--no-show-signature", "--no-notes",
-            "--no-decorate", "--no-color", "--format=medium", .. commits.Select(commit => commit.Id), "--"])).TrimEnd();
-
-    internal static async Task ExportGitCommitPatchAsync(VcsRepository repository, VcsCommit commit, string? parent,
-        Stream output, CancellationToken token)
-    {
-        string[] flags = ["--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-M"];
-        parent ??= commit.FirstParent;
-        var patch = parent is null
-            ? await ReadPatchAsync(repository, token, ["diff-tree", "--root", "-r", "-p", "--no-commit-id", .. flags, commit.Id, "--"])
-            : await ReadPatchAsync(repository, token, ["diff", .. flags, parent, commit.Id, "--"]);
-        if (patch.Content.Length == 0)
-            throw new InvalidDataException(UiText.Get("此提交没有可导出的文件变更。"));
-        await output.WriteAsync(patch.GetBytes(), token);
-    }
-
-    internal static Task<VcsPatch> SvnRevisionPatchAsync(VcsRepository repository, VcsCommit commit, CancellationToken token) =>
-        ReadPatchAsync(repository, token, "diff", "--internal-diff", "-c", commit.Id, "--", ".");
-}
-
 public partial class VcsView
 {
     private void CommitMenu(ItemsControl menu)
@@ -101,7 +78,7 @@ public partial class VcsView
 
             AddMenuItem(menu, "CommitContextSavePatch", UiText.Get("另存为补丁…"),
                 async () => await SavePatchAsync(repository, UiText.Get("另存为补丁…").TrimEnd('…'), $"{commit.Abbreviation}.patch",
-                    (output, token) => VcsReader.ExportGitCommitPatchAsync(repository, commit, reviewParent, output, token)), ready);
+                    (output, token) => PatchExport.ExportGitCommitPatchAsync(repository, commit, reviewParent, output, token)), ready);
             menu.Items.Add(new Separator());
             AddMenuItem(menu, "CommitContextCompareWorkingTree", UiText.Get("与工作区变更比较"),
                 () => LoadWorkingTreeComparison(repository, new(commit.Id, "", ToWorkingTree: true)), ready);
@@ -145,10 +122,7 @@ public partial class VcsView
                 async () => await SavePatchAsync(repository, UiText.Get("另存为补丁…").TrimEnd('…'),
                     $"{commit.Abbreviation}.patch", async (output, token) =>
                     {
-                        var patch = await VcsReader.SvnRevisionPatchAsync(repository, commit, token);
-                        if (patch.Content.Length == 0)
-                            throw new InvalidDataException(UiText.Get("此提交没有可导出的文件变更。"));
-                        await output.WriteAsync(patch.GetBytes(), token);
+                        await PatchExport.ExportSvnRevisionPatchAsync(repository, commit, output, token);
                     }), ready);
         }
         menu.Items.Add(new Separator());
@@ -165,7 +139,7 @@ public partial class VcsView
     private Task CopyGitCommitInfoAsync(VcsRepository repository, VcsCommit[] commits) =>
         RunGitFileQueryAsync(repository, UiText.Get("复制提交信息"), async token =>
         {
-            var info = await VcsReader.GitCommitInfoAsync(repository, commits, token);
+            var info = await VcsFileHistory.GitCommitInfoAsync(repository, commits, token);
             await Dispatcher.InvokeAsync(() =>
             {
                 if (!_closed)

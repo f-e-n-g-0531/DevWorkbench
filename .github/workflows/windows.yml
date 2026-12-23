@@ -56,6 +56,17 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet restore DevWorkbench.sln
           dotnet build DevWorkbench.sln -c Release --no-restore
+      - name: Run desktop regression tests with both Git line ending modes
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:GIT_CONFIG_COUNT = '1'
+          $env:GIT_CONFIG_KEY_0 = 'core.autocrlf'
+          foreach ($mode in 'true','false') {
+            $env:GIT_CONFIG_VALUE_0 = $mode
+            & ./tests/DevWorkbench.DesktopSecurityTests/bin/Release/net8.0-windows/DevWorkbench.DesktopSecurityTests.exe
+          }
       - name: Publish Windows package
         if: github.ref_type == 'tag'
         shell: pwsh
@@ -109,6 +120,10 @@ jobs:
           }
           & (Join-Path $bin 'svn.exe') --version --quiet
           $bin | Add-Content -LiteralPath $env:GITHUB_PATH
+      - name: Run desktop regression tests with SVN
+        if: github.ref_type == 'tag' && matrix.rid == 'win-x64'
+        shell: pwsh
+        run: ./tests/DevWorkbench.DesktopSecurityTests/bin/Release/net8.0-windows/DevWorkbench.DesktopSecurityTests.exe --svn
       - name: Run host acceptance tests
         if: github.ref_type == 'tag'
         shell: pwsh

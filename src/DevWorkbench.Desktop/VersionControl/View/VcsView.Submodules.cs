@@ -19,9 +19,9 @@ public partial class VcsView
     {
         try
         {
-            var modules = await VcsReader.GitSubmodulesAsync(repository, token).ConfigureAwait(false);
+            var modules = await VcsSubmodules.GitSubmodulesAsync(repository, token).ConfigureAwait(false);
             return modules.Select(module => new SidebarSubmodule(module.Value,
-                    VcsReader.FindSubmoduleDirectory(repository.Path, module.Value) is not null))
+                    VcsSubmodules.FindSubmoduleDirectory(repository.Path, module.Value) is not null))
                 .OrderBy(module => module.Path, StringComparer.OrdinalIgnoreCase).ToArray();
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
@@ -130,7 +130,7 @@ public partial class VcsView
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var modules = await VcsReader.ReadSubmodulesAsync(parent, timeout.Token);
+            var modules = await VcsSubmodules.ReadSubmodulesAsync(parent, timeout.Token);
             if (!IsCurrent())
                 return;
             var dialog = new GitSubmodulesWindow(parent, modules) { Owner = Window.GetWindow(this) };
@@ -162,7 +162,7 @@ public partial class VcsView
     {
         if (_workspace is not { } workspace)
             return;
-        if (VcsReader.FindSubmoduleDirectory(parent.Path, relative) is not { } path)
+        if (VcsSubmodules.FindSubmoduleDirectory(parent.Path, relative) is not { } path)
         {
             RepositoryStatus.Text = UiText.Get("子模块尚未检出，请先初始化或更新。");
             return;
@@ -174,7 +174,7 @@ public partial class VcsView
         if (child is null)
         {
             child = new(path, RepositoryKind.Git) { Credentials = _credentials };
-            SetRepositories([.. tabs, child], parent);
+            SetRepositories([.. _discoveryOrder, child], parent);
         }
         try
         {
@@ -207,10 +207,10 @@ public partial class VcsView
                 || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || seen.Contains(path))
                 continue;
             var relative = Path.GetRelativePath(root, path);
-            if (VcsReader.FindSubmoduleDirectory(root, relative) is not { } resolved || !seen.Add(resolved))
+            if (VcsSubmodules.FindSubmoduleDirectory(root, relative) is not { } resolved || !seen.Add(resolved))
                 continue;
             var candidate = new VcsRepository(resolved, RepositoryKind.Git);
-            if (await VcsReader.IsGitSubmoduleAsync(candidate, token))
+            if (await VcsSubmodules.IsGitSubmoduleAsync(candidate, token))
                 result.Add(candidate);
         }
         return result.ToArray();

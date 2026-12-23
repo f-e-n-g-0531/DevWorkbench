@@ -11,12 +11,18 @@ internal sealed record AiReviewConfirmation(string ServiceAddress, string Servic
 {
     internal string PayloadSize => AiReviewWorkflow.FormatPayloadSize(PayloadBytes);
 
-    internal static AiReviewConfirmation Create(string scope, AiReviewSettings settings, string patch)
+    internal static AiReviewConfirmation Create(string scope, AiReviewSettings settings, string patch, string? language = null)
     {
         if (settings.ActiveProfile is not { IsConfigured: true, RequestAddress: { } address, DefaultModel: { } model } profile)
             throw new InvalidDataException(UiText.Get("请先配置 AI 接口地址和模型。"));
+        AiCodeReview.CheckCapacity(patch.Length);
+        var payload = patch.Length == 0 ? [] : AiCodeReview.CreateRequestBody(profile, model, patch, language ?? AiReviewWorkflow.ReviewLanguage);
+        if (payload.Length > 0 && (payload.Length > 8 * 1024 * 1024
+            || AiTokenBudget.ForModel(model).CountTokens(Encoding.UTF8.GetString(payload))
+                + (long)(model.MaxOutputTokens ?? 4096) + 1024 > (model.ContextTokens ?? 64000)))
+            throw new InvalidDataException(UiText.Get("审查内容超过容量，请缩小选择范围。"));
         return new(address.AbsoluteUri, address.Host, model.Label, scope,
-            AiReviewWorkflow.BuildRepositoryScopeHint(scope), Encoding.UTF8.GetByteCount(patch));
+            AiReviewWorkflow.BuildRepositoryScopeHint(scope), payload.Length);
     }
 }
 
@@ -46,14 +52,16 @@ internal static class AiReviewWorkflow
             AiServiceClient.CheckInputSize(patch);
 
             progress?.Report(new(AiReviewStage.Confirming, UiText.Get("本地差异已收集，等待发送确认…")));
-            var confirmation = AiReviewConfirmation.Create(scope, settings, patch);
+            var language = ReviewLanguage;
+            var confirmation = await Task.Run(() => AiReviewConfirmation.Create(scope, settings, patch, language), budget.Token);
+            budget.Token.ThrowIfCancellationRequested();
             if (!await confirm(confirmation, budget.Token))
                 return Result(AiReviewStage.Cancelled, UiText.Get("已取消发送，未发送任何内容。"));
 
             budget.Token.ThrowIfCancellationRequested();
             sent = true;
             progress?.Report(new(AiReviewStage.WaitingForAi, UiText.Get("正在等待 AI 审查…")));
-            var report = await AiCodeReview.ReviewAsync(settings.ActiveProfile!, patch, ReviewLanguage, budget.Token);
+            var report = await AiCodeReview.ReviewAsync(settings.ActiveProfile!, patch, language, budget.Token);
             budget.Token.ThrowIfCancellationRequested();
             return Result(AiReviewStage.Completed, UiText.Get("审查完成。"), report);
         }
@@ -127,7 +135,7 @@ internal static class AiReviewWorkflow
 
     private static string ShortId(string id) => id.Length <= 10 ? id : id[..10];
 
-    private static string ReviewLanguage => UiText.Language == UiText.English ? "English" : "Simplified Chinese";
+    internal static string ReviewLanguage => UiText.Language == UiText.English ? "English" : "Simplified Chinese";
 
     private static AiReviewRunResult Result(AiReviewStage stage, string message, AiReviewReport? report = null) =>
         new(stage, report, message);

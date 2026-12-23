@@ -29,7 +29,7 @@ internal sealed partial class SvnBrowserDialog : WorkbenchDialog
         Status.Text = UiText.Get("正在读取…");
         Entries.IsEnabled = Root.IsEnabled = Up.IsEnabled = false;
         UpdateButtons();
-        await _read.RunAsync(token => VcsReader.BrowseSvnAsync(_repository, location, directory, token), listing =>
+        await _read.RunAsync(token => SvnOperations.BrowseSvnAsync(_repository, location, directory, token), listing =>
         {
             _listing = listing;
             Address.Text = listing.Directory;
@@ -53,7 +53,7 @@ internal sealed partial class SvnBrowserDialog : WorkbenchDialog
         Switch.IsEnabled = ready && Selected is not { Folder: false } && TargetUrl() != _listing!.Location.Url;
     }
 
-    private string TargetUrl() => VcsReader.SvnChild(_listing!.Directory, Selected?.Name ?? "");
+    private string TargetUrl() => VcsHistoryFiles.SvnChild(_listing!.Directory, Selected?.Name ?? "");
     private void SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateButtons();
     private void FilterChanged(object sender, TextChangedEventArgs e)
     {

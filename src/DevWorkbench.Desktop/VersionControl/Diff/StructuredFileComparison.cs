@@ -176,8 +176,32 @@ internal static class StructuredFileComparison
         XNamespace office = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
         var body = new OfficePackage(archive).Read("content.xml").Root?.Element(office + "body")
             ?? throw new InvalidDataException();
+        var remaining = 2 * 1024 * 1024;
         return body.Descendants().Where(node => node.Name == text + "p" || node.Name == text + "h")
-            .Take(MaxItems + 1).Select(node => node.Value).ToArray();
+            .Take(MaxItems + 1).Select(Paragraph).ToArray();
+
+        string Paragraph(XElement paragraph)
+        {
+            var value = new System.Text.StringBuilder();
+            foreach (var node in paragraph.DescendantNodes())
+            {
+                if (node is XElement space && space.Name == text + "s")
+                {
+                    if (!int.TryParse((string?)space.Attribute(text + "c") ?? "1", out var count)
+                        || count < 1 || count > remaining) throw new InvalidDataException();
+                    value.Append(' ', count);
+                    remaining -= count;
+                    continue;
+                }
+                var part = node is XText literal ? literal.Value
+                    : node is XElement element && element.Name == text + "tab" ? "\t"
+                    : node is XElement line && line.Name == text + "line-break" ? "\n" : "";
+                if (part.Length > remaining) throw new InvalidDataException();
+                value.Append(part);
+                remaining -= part.Length;
+            }
+            return value.ToString();
+        }
     }
 
     private static Dictionary<string, string> Slides(ZipArchive archive, CancellationToken token)

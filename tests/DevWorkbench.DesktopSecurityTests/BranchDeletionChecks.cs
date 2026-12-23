@@ -12,9 +12,9 @@ internal static class BranchDeletionChecks
         var repository = new VcsRepository(path, RepositoryKind.Git);
         Task<string> Git(params string[] args) => RepositoryCommand.CheckedAsync(repository, token, args);
         async Task<GitBranchDeletion[]> Choices() =>
-            VcsReader.GitBranchDeletionChoices(await VcsReader.GitRepositoryAsync(repository, token), null);
+            GitBranches.GitBranchDeletionChoices(await GitRepositoryState.ReadAsync(repository, token), null);
         Task<string> Delete(GitBranchDeletion choice, bool force = false, bool upstream = false) =>
-            VcsReader.DeleteLocalGitBranchAsync(repository, choice, upstream, force, token);
+            GitBranches.DeleteLocalGitBranchAsync(repository, choice, upstream, force, token);
 
         await Git("init", "-q", "-b", "main");
         await Git("config", "user.name", "Branch Test");
@@ -23,7 +23,7 @@ internal static class BranchDeletionChecks
         await Git("commit", "-qm", "base", "--allow-empty");
         await Git("branch", "merged");
         var merged = (await Choices()).Single();
-        Check(merged.Label == "merged" && await VcsReader.UnmergedCommitCountAsync(repository, merged, token) == 0,
+        Check(merged.Label == "merged" && await GitBranches.UnmergedCommitCountAsync(repository, merged, token) == 0,
             "Expected only the merged branch, excluding the current branch.");
         await Delete(merged);
         Check((await Choices()).Length == 0, "Normal deletion failed for a merged branch.");
@@ -32,7 +32,7 @@ internal static class BranchDeletionChecks
         await Git("commit", "-qm", "unique", "--allow-empty");
         await Git("switch", "-q", "main");
         var local = (await Choices()).Single();
-        Check(local.ComparisonRef?.Label == "main" && await VcsReader.UnmergedCommitCountAsync(repository, local, token) == 1,
+        Check(local.ComparisonRef?.Label == "main" && await GitBranches.UnmergedCommitCountAsync(repository, local, token) == 1,
             "Missing unmerged commit warning against HEAD.");
         await Refuse<IOException>(() => Delete(local));
         Check((await Choices()).Single() == local, "Normal deletion changed an unmerged branch.");
@@ -55,7 +55,7 @@ internal static class BranchDeletionChecks
         await Git("merge", "--ff-only", "tracked");
         var tracked = (await Choices()).Single();
         Check(tracked.ComparisonRef?.Label == "origin/published" &&
-            await VcsReader.UnmergedCommitCountAsync(repository, tracked, token) == 1, "Expected comparison against upstream.");
+            await GitBranches.UnmergedCommitCountAsync(repository, tracked, token) == 1, "Expected comparison against upstream.");
         await Refuse<IOException>(() => Delete(tracked, upstream: true));
         await Delete(tracked, force: true);
         Check((await Git("ls-remote", "--heads", "origin", "published")).Length > 0, "Local deletion removed the upstream.");
@@ -72,10 +72,10 @@ internal static class BranchDeletionChecks
         await File.WriteAllTextAsync(changelog, "feature version\n", token);
         await Git("commit", "-qam", "update changelog");
         await File.WriteAllTextAsync(changelog, "local edit\n", token);
-        var state = await VcsReader.GitRepositoryAsync(repository, token);
+        var state = await GitRepositoryState.ReadAsync(repository, token);
         try
         {
-            await VcsReader.GitActionAsync(repository, GitAction.SwitchBranch, state,
+            await VcsGitActions.ExecuteAsync(repository, GitAction.SwitchBranch, state,
                 new GitChoice("refs/heads/main", "main"), "", null, false, token);
             throw new InvalidOperationException("Checkout unexpectedly overwrote a local change.");
         }

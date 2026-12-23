@@ -133,7 +133,7 @@ internal sealed class GitDeleteBranchDialog : WorkbenchDialog
         int? count;
         try
         {
-            count = await VcsReader.UnmergedCommitCountAsync(repository, choice, check.Token);
+            count = await GitBranches.UnmergedCommitCountAsync(repository, choice, check.Token);
         }
         catch (Exception error) when (error is OperationCanceledException or IOException or UnauthorizedAccessException or Win32Exception)
         {

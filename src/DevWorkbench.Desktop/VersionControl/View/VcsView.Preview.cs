@@ -17,7 +17,7 @@ public partial class VcsView
             return;
         var encoding = CurrentDiffEncoding;
         ShowFileDetails(version.Path, "文件内容",
-            (mode, token) => VcsReader.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
+            (mode, token) => VcsHistoryFiles.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
     }
 
     private async void LoadFile(bool keepPreview = false, bool moved = false)
@@ -37,13 +37,13 @@ public partial class VcsView
         var comparison = pair?.Label ?? (parent is not null ? $"{parent.Label} → {commit!.Abbreviation}"
             : commit?.Abbreviation ?? file.Group);
         _rememberedFile = file;
-        if (VcsReader.CanPreviewImage(file))
+        if (VcsImages.CanPreviewImage(file))
         {
             await LoadImagePreviewAsync(repository, file, commit, parent?.Id, pair, comparison, keepPreview, moved);
             return;
         }
-        var canCompare = VcsReader.CanCompareFileContents(file);
-        var format = canCompare ? VcsReader.KnownFileComparisonFormat(file.Path) : null;
+        var canCompare = VcsFileComparison.CanCompareFileContents(file);
+        var format = canCompare ? VcsFileComparison.KnownFileComparisonFormat(file.Path) : null;
         var versions = canCompare && file.Area == ChangeArea.History
             ? HistoryFileVersions(repository, file, commit, parent?.Id, pair) : default;
         keepPreview = keepPreview && (_previewPatch is not null || _fileComparison is not null)
@@ -64,11 +64,21 @@ public partial class VcsView
             ? _decodedComparison : null);
         await _read.RunAsync<(VcsPatch? Patch, DecodedDiff? Preview, FileComparison? Files)>(async token =>
         {
-            if (format is { } known)
+            if (format is { } known && known != FileComparisonFormat.Binary)
                 return (null, null, await CompareContents(known, token));
-            var patch = pair is null
-                ? await VcsReader.PatchAsync(repository, file, commit, token, parent?.Id, options).ConfigureAwait(false)
-                : await VcsReader.ComparePatchAsync(repository, pair, file, token, options).ConfigureAwait(false);
+            VcsPatch patch;
+            try
+            {
+                patch = pair is null
+                    ? await PatchPreview.PatchAsync(repository, file, commit, token, parent?.Id, options).ConfigureAwait(false)
+                    : await PatchPreview.ComparePatchAsync(repository, pair, file, token, options).ConfigureAwait(false);
+            }
+            catch (PreviewLimitException) when (canCompare)
+            {
+                var fallback = await CompareContents(FileComparisonFormat.DetectText, token);
+                return (fallback.TextPreview, fallback.TextPreview is { } text
+                    ? await DecodeDiffAsync(repository, text, encoding, token) : null, fallback);
+            }
             FileComparison? decoded = null;
             if (canCompare && (patch.IsBinary || patch.Content.Contains('\0')))
             {
@@ -139,7 +149,7 @@ public partial class VcsView
         }, defer: !keepPreview && IsRapidSelection(ref _lastFileRead));
 
         async Task<FileComparison> CompareContents(FileComparisonFormat kind, CancellationToken token) =>
-            await VcsReader.ReadFileComparisonAsync(repository, file, versions, pair?.ToWorkingTree == true,
+            await VcsFileComparison.ReadFileComparisonAsync(repository, file, versions, pair?.ToWorkingTree == true,
                 kind, previousComparison, token, encoding, options).ConfigureAwait(false);
     }
 
@@ -179,9 +189,9 @@ public partial class VcsView
     private static async Task<DecodedDiff> DecodeDiffAsync(VcsRepository repository, VcsPatch patch, DiffEncoding encoding,
         CancellationToken token)
     {
-        var text = VcsReader.DisplayPatch(patch, encoding, repository.Kind, out var errors);
+        var text = PatchPreview.DisplayPatch(patch, encoding, repository.Kind, out var errors);
         var paired = DiffLine.Parse(text, token);
-        await VcsReader.CompleteHunkTitlesAsync(repository, patch, paired, encoding, token).ConfigureAwait(false);
+        await VcsHunkTitles.CompleteHunkTitlesAsync(repository, patch, paired, encoding, token).ConfigureAwait(false);
         return new(text, paired, DiffLine.ToInline(paired, token), errors);
     }
 

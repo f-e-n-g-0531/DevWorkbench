@@ -281,7 +281,7 @@ internal sealed class ImageComparisonView : Grid
         RefreshViewports();
     }
 
-    private double PixelScale => Math.Max(1d, Math.Max(
+    private double PixelScale => 1d / Math.Max(1d, Math.Max(
         Math.Max(PreviewScale(_images.Before), PreviewScale(_images.After)),
         _mode == ImageComparisonMode.Difference && _difference is { } diff
             ? Math.Max(_imageSize.Width / diff.Bitmap.PixelWidth, _imageSize.Height / diff.Bitmap.PixelHeight) : 1d))

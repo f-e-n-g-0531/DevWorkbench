@@ -4,129 +4,9 @@ using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Input;
-using System.Xml.Linq;
 using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
-
-internal sealed record HistoryFileVersion(string Revision, string Path, string? SvnUrl = null)
-{
-    internal string Label => Revision.Length >= 40 ? Revision[..10] : $"r{Revision}";
-}
-
-internal static partial class VcsReader
-{
-    internal static async Task<string> SvnHistoryFileTargetAsync(VcsRepository repository, HistoryFileVersion version,
-        CancellationToken token)
-    {
-        if (version.Revision == "BASE")
-            return version.Path + "@BASE";
-        var url = version.SvnUrl;
-        if (url is null)
-        {
-            var info = await RepositoryCommand.CheckedAsync(repository, token, "info", "--xml", "-r", version.Revision, "--", ".");
-            url = XDocument.Parse(info).Descendants("url").FirstOrDefault()?.Value
-                ?? throw new InvalidDataException(UiText.Get("无法确定 SVN 工作副本对应的仓库地址。"));
-        }
-        return $"{SvnChild(url, version.Path)}@{version.Revision}";
-    }
-
-    internal static async Task ExportHistoryFileAsync(VcsRepository repository, HistoryFileVersion version,
-        Stream output, CancellationToken token, int? previewLimit = null)
-    {
-        var args = repository.Kind == RepositoryKind.Git
-            ? new[] { "cat-file", "blob", $"{version.Revision}:{version.Path}" }
-            : new[] { "cat", "--ignore-keywords", "-r", version.Revision, "--",
-                await SvnHistoryFileTargetAsync(repository, version, token) };
-        var result = await RepositoryCommand.RunAsync(repository, token, args, null, outputStream: output, outputLimit: previewLimit);
-        if (result.ExitCode != 0)
-            throw new IOException(result.Error.Trim());
-    }
-
-    internal static async Task<string> HistoryFileDetailsAsync(VcsRepository repository, HistoryFileVersion version,
-        string mode, DiffEncoding encoding, CancellationToken token)
-    {
-        if (mode == "文件内容")
-        {
-            using var preview = new MemoryStream();
-            await ExportHistoryFileAsync(repository, version, preview, token, previewLimit: 2 * 1024 * 1024);
-            var text = Encoding.Latin1.GetString(preview.GetBuffer(), 0, (int)preview.Length);
-            return text.Contains('\0') ? UiText.Get("文件无法以 UTF-8 文本预览。")
-                : VcsPatch.DecodeSourceLine(text, encoding);
-        }
-
-        var blame = mode == "逐行追踪";
-        if (repository.Kind == RepositoryKind.Git)
-            return blame
-                ? await RepositoryCommand.CheckedAsync(repository, token, "blame", "--date=short", version.Revision, "--", version.Path)
-                : await RepositoryCommand.CheckedAsync(repository, token, "log", "--max-count=100", "--format=%h  %as  %an  %s", "--no-notes",
-                    "--follow", version.Revision, "--", version.Path);
-
-        var target = await SvnHistoryFileTargetAsync(repository, version, token);
-        return blame
-            ? await RepositoryCommand.CheckedAsync(repository, token, "blame", "--", target)
-            : await RepositoryCommand.CheckedAsync(repository, token, "log", "--limit", "100", "--", target);
-    }
-
-    internal static async Task RestoreHistoryFileAsync(VcsRepository repository, HistoryFileVersion version,
-        CancellationToken token)
-    {
-        if (repository.Kind == RepositoryKind.Git)
-        {
-            await RequireGitRootAsync(repository, token);
-            var kind = await RepositoryCommand.CheckedAsync(repository, token, "cat-file", "-t", $"{version.Revision}:{version.Path}");
-            if (kind.Trim() != "blob")
-                throw new InvalidDataException(UiText.Get("所选修订中没有此文件。"));
-            await RepositoryCommand.CheckedAsync(repository, token, "restore", $"--source={version.Revision}", "--worktree",
-                "--overlay", "--no-recurse-submodules", "--", version.Path);
-            return;
-        }
-        var svnTarget = await SvnHistoryFileTargetAsync(repository, version, token);
-        var svnKind = await RepositoryCommand.CheckedAsync(repository, token, "info", "--show-item", "kind", "--", svnTarget);
-        if (svnKind.Trim() != "file")
-            throw new InvalidDataException(UiText.Get("所选修订中没有此文件。"));
-        var output = await RepositoryCommand.CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone",
-            "--depth", "empty", "-r", version.Revision, "--", $"{version.Path}@");
-        await CheckSvnResultAsync(repository, output, token);
-    }
-
-    internal static async Task CompareHistoryFileExternallyAsync(VcsRepository repository, VcsChange file,
-        HistoryFileVersion? before, HistoryFileVersion? after, string? workingFile, CancellationToken token)
-    {
-        var git = repository.Kind == RepositoryKind.Git ? repository : new(repository.Path, RepositoryKind.Git);
-        var tool = await ConfiguredGitDiffToolAsync(git, token);
-        var temporary = Directory.CreateTempSubdirectory("DevWorkbench-diff-");
-        try
-        {
-            var extension = Path.GetExtension(file.Path);
-            var name = extension.Length <= 16 && extension.Skip(1).All(char.IsAsciiLetterOrDigit) ? "file" + extension : "file";
-            var left = Path.Combine(temporary.CreateSubdirectory("before").FullName, name);
-            var right = Path.Combine(temporary.CreateSubdirectory("after").FullName, name);
-            await WriteVersionAsync(left, before);
-            if (workingFile is not null)
-                File.Copy(workingFile, right);
-            else
-                await WriteVersionAsync(right, after);
-
-            var result = await RepositoryCommand.RunAsync(git, token, "-c", "core.autocrlf=false", "difftool", "--no-index",
-                "--no-prompt", $"--tool={tool}", "--", left, right);
-            if (result.ExitCode > 1)
-                throw new IOException(result.Error.Trim());
-        }
-        finally
-        {
-            temporary.Delete(recursive: true);
-        }
-
-        async Task WriteVersionAsync(string path, HistoryFileVersion? version)
-        {
-            await using var output = File.Create(path);
-            if (version is not null)
-                await ExportHistoryFileAsync(repository, version, output, token);
-        }
-    }
-}
 
 public partial class VcsView
 {
@@ -154,7 +34,7 @@ public partial class VcsView
                 && (before is not null || after is not null || workingFile is not null) };
             AddMenuItem(external, "FileContextExternalDiff", UiText.Get("使用 Git 配置的工具"),
                 async () => await RunGitFileQueryAsync(repository, UiText.Get("外部对比"),
-                    token => VcsReader.CompareHistoryFileExternallyAsync(repository, file, before, after, workingFile, token),
+                    token => VcsHistoryFiles.CompareHistoryFileExternallyAsync(repository, file, before, after, workingFile, token),
                     TimeSpan.FromMinutes(30)));
             menu.Items.Add(external);
             var location = File.Exists(local) || Directory.Exists(local) ? local : Path.GetDirectoryName(local);
@@ -212,15 +92,15 @@ public partial class VcsView
             AddMenuItem(menu, "FileContextSaveAs", UiText.Get("另存为…"),
                 async () => await SaveRepositoryFileAsync(repository, UiText.Get("另存为…"), Path.GetFileName(version!.Path),
                     UiText.Get("所有文件 (*.*)|*.*"),
-                    (output, token) => VcsReader.ExportHistoryFileAsync(repository, version!, output, token)),
+                    (output, token) => VcsHistoryFiles.ExportHistoryFileAsync(repository, version!, output, token)),
                 ready && ordinaryFile && version is not null);
             if (!git && version is not null)
                 AddMenuItem(menu, "FileContextCopySvnUrl", UiText.Get("复制仓库地址"),
                     async () => await CopySvnFileUrlAsync(repository,
-                        token => VcsReader.SvnHistoryFileTargetAsync(repository, version, token)), ready);
+                        token => VcsHistoryFiles.SvnHistoryFileTargetAsync(repository, version, token)), ready);
 
             void Inspect(string tab) => ShowFileDetails(version!.Path, tab,
-                (mode, token) => VcsReader.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
+                (mode, token) => VcsHistoryFiles.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
         }
 
         AddMenuItem(menu, "FileContextSavePatch", UiText.Get("另存为文件补丁…"),
@@ -244,7 +124,7 @@ public partial class VcsView
             OpenGitWorkingFile(repository, path);
         else if (version is not null)
             ShowFileDetails(version.Path, "文件内容",
-                (mode, token) => VcsReader.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
+                (mode, token) => VcsHistoryFiles.HistoryFileDetailsAsync(repository, version, mode, encoding, token));
         else
             return false;
         return true;
@@ -257,15 +137,12 @@ public partial class VcsView
             {
                 if (repository.Kind == RepositoryKind.Git)
                 {
-                    await VcsReader.ExportGitHistoryPatchAsync(repository, files, commit, parent, comparison, output, token);
+                    await PatchExport.ExportGitHistoryPatchAsync(repository, files, commit, parent, comparison, output, token);
                     return;
                 }
                 foreach (var file in files)
                 {
-                    var patch = comparison is null ? await VcsReader.PatchAsync(repository, file, commit, token)
-                        : await VcsReader.ComparePatchAsync(repository, comparison, file, token);
-                    if (patch.IsRaw && patch.Content.Length > 0)
-                        await output.WriteAsync(patch.GetBytes(), token);
+                    await PatchExport.ExportSvnHistoryPatchAsync(repository, file, file.SourceCommit ?? commit, comparison, output, token);
                 }
                 if (output.Length == 0)
                     throw new InvalidDataException(UiText.Get("所选文件没有可导出的补丁。"));
@@ -305,7 +182,7 @@ public partial class VcsView
             return;
         await RunWriteAsync(repository, title, async token =>
         {
-            await VcsReader.RestoreHistoryFileAsync(repository, version, token);
+            await VcsHistoryFiles.RestoreHistoryFileAsync(repository, version, token);
             return UiText.Format("{0}已完成。", title);
         });
     }

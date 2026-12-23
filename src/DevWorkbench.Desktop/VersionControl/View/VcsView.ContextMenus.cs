@@ -237,7 +237,7 @@ public partial class VcsView
                 return;
             try
             {
-                await File.WriteAllBytesAsync(dialog.FileName, source.GetBytes());
+                await AtomicExport.WriteAsync(dialog.FileName, path => File.WriteAllBytesAsync(path, source.GetBytes()));
                 RecordOperation(repository, UiText.Get("保存文件补丁"), UiText.Get("已保存文件补丁。"));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -333,7 +333,7 @@ public partial class VcsView
 
         folders ??= ChangedFiles.SelectedItems.Cast<object>().Select(FolderPath).OfType<string>().ToArray();
         var files = _working.Changes.Where(file => file is { Area: ChangeArea.Untracked, IsDirectory: false, IsSubmodule: false }
-            && folders.Any(folder => VcsReader.IsWithinGitFolder(file.Path, folder))).ToArray();
+            && folders.Any(folder => VcsUntrackedFiles.IsWithinGitFolder(file.Path, folder))).ToArray();
         if (files.Length == 0)
             return;
 
@@ -349,7 +349,7 @@ public partial class VcsView
                 return;
             await RunWriteAsync(repository, title, async token =>
             {
-                await VcsReader.DeleteUntrackedGitFolderFilesAsync(repository, folders, files, token);
+                await VcsUntrackedFiles.DeleteUntrackedGitFolderFilesAsync(repository, folders, files, token);
                 return UiText.Format("已删除 {0} 个未跟踪项。", files.Length);
             });
         }, CanDelete(), "Delete");
@@ -380,7 +380,7 @@ public partial class VcsView
                 return;
             await RunWriteAsync(repository, title, async token =>
             {
-                await VcsReader.DeleteUntrackedFilesAsync(repository, untracked, token);
+                await VcsUntrackedFiles.DeleteUntrackedFilesAsync(repository, untracked, token);
                 return UiText.Format("已删除 {0} 个未跟踪项。", untracked.Length);
             });
         }, ready && untracked.All(file => !file.IsSubmodule && LocalFilePath(repository, file.Path) is { } path

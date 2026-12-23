@@ -374,9 +374,9 @@
             <ComboBoxItem Content="{local:Text '最近使用'}" Tag="recent-use" />
             <ComboBoxItem Content="{local:Text '使用频率'}" Tag="use-frequency" />
         </ComboBox>
-        <ListBox x:Name="RepositoryTabs" Background="Transparent" BorderThickness="0" Padding="8,4,8,2"
+        <ListBox x:Name="RepositoryTabs" MaxHeight="128" Background="Transparent" BorderThickness="0" Padding="8,4,8,2"
                  SelectionChanged="SelectRepository"
-                 ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  ScrollViewer.CanContentScroll="False" AutomationProperties.Name="{local:Text '仓库标签'}">
             <ListBox.ItemsPanel>
                 <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>

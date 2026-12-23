@@ -14,7 +14,7 @@ public partial class AiReviewView : UserControl
     private AiReviewRetry? _retry;
     private bool _closing;
     private string? _workspaceRoot;
-    private CodeReportFilters? _filters;
+    private DiffFilters? _filters;
 
     public AiReviewView() => InitializeComponent();
 
@@ -25,6 +25,13 @@ public partial class AiReviewView : UserControl
         if (_workspaceRoot == root)
             return;
         CancelPending();
+        _request = null;
+        CancelReview.IsEnabled = false;
+        ReviewScope.Text = "";
+        ReviewScope.ToolTip = null;
+        ReviewResult.Document.Blocks.Clear();
+        ReviewResult.Visibility = ReviewProgress.Visibility = Visibility.Collapsed;
+        ReviewStatus.Text = UiText.Get("暂无审查任务。");
         _retry = null;
         RetryReview.IsEnabled = false;
         _workspaceRoot = root;
@@ -39,7 +46,7 @@ public partial class AiReviewView : UserControl
         {
             try
             {
-                _filters = CodeReportFilters.Read(CodeReportFilters.ReviewLocation(root));
+                _filters = DiffFilters.Read(DiffFilters.ReviewLocation(root));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
             {
@@ -63,7 +70,7 @@ public partial class AiReviewView : UserControl
         var next = _filters with { Enabled = ExcludeAssets.IsChecked == true };
         try
         {
-            CodeReportConfig.Write(root, CodeReportFilters.ReviewLocation(root), next);
+            WorkspaceConfigFile.Write(root, DiffFilters.ReviewLocation(root), next);
             _filters = next;
             FilterStatus.Text = "";
         }
@@ -78,7 +85,7 @@ public partial class AiReviewView : UserControl
     {
         if (IsRunning || _workspaceRoot is not { } root)
             return;
-        var dialog = new CodeReportFilterDialog(root, _filters ?? new(), review: true) { Owner = Window.GetWindow(this) };
+        var dialog = new DiffFilterDialog(root, _filters ?? new(), review: true) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true)
             return;
         _filters = dialog.Filters;
@@ -99,6 +106,7 @@ public partial class AiReviewView : UserControl
             var batch = new AiReviewBatch(_filters);
             var patch = await Task.Run(() => collect(batch, token), token);
             token.ThrowIfCancellationRequested();
+            if (_workspaceRoot != root) throw new OperationCanceledException(token);
             excluded = batch.Excluded;
             if (excluded > 0)
             {
@@ -165,11 +173,11 @@ public partial class AiReviewView : UserControl
         RetryReview.IsEnabled = false;
         CancelReview.IsEnabled = true;
         SetStage(AiReviewStage.Collecting, UiText.Get("正在收集差异…"), 20);
-        var progress = new Progress<AiReviewProgress>(item => ShowProgress(request.Token, item));
+        var progress = new Progress<AiReviewProgress>(item => ShowProgress(request, item));
         try
         {
             var result = await AiReviewWorkflow.RunAsync(scope, settings, collect, confirm, request.Token, progress);
-            if (_closing || request.IsCancellationRequested)
+            if (_closing || !ReferenceEquals(_request, request))
                 return;
             ShowResult(result, retainForRetry);
         }
@@ -180,15 +188,14 @@ public partial class AiReviewView : UserControl
                 _request = null;
                 UpdateFilterControls();
                 CancelReview.IsEnabled = false;
-                if (!request.IsCancellationRequested)
-                    ReviewProgress.Visibility = Visibility.Collapsed;
+                ReviewProgress.Visibility = Visibility.Collapsed;
             }
         }
     }
 
-    private void ShowProgress(CancellationToken token, AiReviewProgress progress)
+    private void ShowProgress(CancellationTokenSource request, AiReviewProgress progress)
     {
-        if (_closing || token.IsCancellationRequested)
+        if (_closing || !ReferenceEquals(_request, request) || request.IsCancellationRequested)
             return;
         var percent = progress.Stage switch
         {

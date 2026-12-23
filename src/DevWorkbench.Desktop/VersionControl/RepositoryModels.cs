@@ -72,3 +72,6 @@ internal sealed record VcsWorkingState(VcsChange[] Changes, string Context, GitI
     internal int StagedCount { get; } = Changes.Count(file => file.Area == ChangeArea.Staged);
     internal bool HasConflicts { get; } = Changes.Any(file => file.Area == ChangeArea.Conflict);
 }
+
+internal sealed record CommitOverviewData(string Author, string Authored, string Committer, string Committed,
+    string Revision, string[] References, string Message);

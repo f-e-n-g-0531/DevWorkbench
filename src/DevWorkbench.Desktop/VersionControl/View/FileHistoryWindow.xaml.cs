@@ -53,7 +53,7 @@ internal partial class FileHistoryWindow : Window
         request.CancelAfter(TimeSpan.FromSeconds(40));
         try
         {
-            var result = await Task.Run(() => VcsReader.FileHistoryAsync(_repository, _start, _limit + 1, request.Token), request.Token);
+            var result = await Task.Run(() => VcsFileHistory.FileHistoryAsync(_repository, _start, _limit + 1, request.Token), request.Token);
             request.Token.ThrowIfCancellationRequested();
             var previous = (Entries.SelectedItem as FileHistoryEntry)?.Commit.Id;
             _entries = result.Take(_limit).ToArray();

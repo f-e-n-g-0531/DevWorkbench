@@ -14,9 +14,9 @@ internal static class CheckoutStashChecks
             (await RepositoryCommand.CheckedAsync(repo, token, args)).TrimEnd();
         async Task Checkout(string name, GitAction action = GitAction.SwitchBranch, string input = "")
         {
-            var state = await VcsReader.GitRepositoryAsync(repo, token);
+            var state = await GitRepositoryState.ReadAsync(repo, token);
             var reference = state.References.Single(r => r.Name == name);
-            await VcsReader.GitActionAsync(repo, action, state,
+            await VcsGitActions.ExecuteAsync(repo, action, state,
                 action == GitAction.CheckoutCommit ? null : new GitChoice(name, reference.Label, reference.Target),
                 input, reference.Target, true, token);
         }
@@ -92,7 +92,8 @@ internal static class CheckoutStashChecks
         async Task VerifyChanges()
         {
             Check(await Git("show", ":CHANGELOG.md") == "staged" &&
-                File.ReadAllText(file) == "staged\nunstaged\n" && await Git("rev-parse", "refs/stash") == previous,
+                File.ReadAllText(file) == ((await Git("config", "--get", "core.autocrlf")) == "true"
+                    ? "staged\r\nunstaged\r\n" : "staged\nunstaged\n") && await Git("rev-parse", "refs/stash") == previous,
                 "Checkout changed staged or unstaged edits or left the wrong stash.");
         }
     }

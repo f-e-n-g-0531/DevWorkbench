@@ -146,7 +146,7 @@ public partial class VcsView
         var filtered = branchHistory?.Filtered.ToHashSet(StringComparer.Ordinal);
         await _read.RunAsync(async token =>
         {
-            var historyRead = VcsReader.HistoryAsync(repository, token, scope, count, search, author, hidden, filtered, stashId);
+            var historyRead = RepositoryHistory.HistoryAsync(repository, token, scope, count, search, author, hidden, filtered, stashId);
             var submodulesRead = repository.Kind == RepositoryKind.Git
                 ? ReadSidebarSubmodulesAsync(repository, token) : Task.FromResult(Array.Empty<SidebarSubmodule>());
             await Task.WhenAll(historyRead, submodulesRead).ConfigureAwait(false);
@@ -159,7 +159,7 @@ public partial class VcsView
                 && !history.Commits.Any(commit => commit.Id == target))
             {
                 loadedCount = HistoryLimit;
-                history = await VcsReader.HistoryAsync(repository, token, scope, loadedCount, search, author, hidden, filtered, stashId)
+                history = await RepositoryHistory.HistoryAsync(repository, token, scope, loadedCount, search, author, hidden, filtered, stashId)
                     .ConfigureAwait(false);
                 branch = history.References.FirstOrDefault(item => item.Name == branchToLocate);
             }
@@ -167,7 +167,7 @@ public partial class VcsView
             if (branch?.Target is { } requested && !history.Commits.Any(commit => commit.Id == requested))
             {
                 loadedCount = HistoryPageSize;
-                history = await VcsReader.HistoryAsync(repository, token, branch.Name, loadedCount,
+                history = await RepositoryHistory.HistoryAsync(repository, token, branch.Name, loadedCount,
                     hiddenBranches: hidden).ConfigureAwait(false);
                 branch = history.Scope?.Name == branch.Name ? history.Scope : null;
             }
@@ -339,8 +339,8 @@ public partial class VcsView
         ResetDiff(UiText.Get("正在读取变更文件…"));
         await _read.RunAsync(async token =>
         {
-            var files = VcsReader.RevisionFilesAsync(repository, commit, token, parent?.Id);
-            var details = VcsReader.CommitDetailsAsync(repository, commit, token);
+            var files = VcsCompare.RevisionFilesAsync(repository, commit, token, parent?.Id);
+            var details = RepositoryHistory.CommitDetailsAsync(repository, commit, token);
             await Task.WhenAll(files, details);
             return (Files: await files, Details: await details);
         }, result =>

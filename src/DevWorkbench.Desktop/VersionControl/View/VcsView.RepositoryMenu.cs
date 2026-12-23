@@ -47,22 +47,22 @@ public partial class VcsView
         }
         else
             AddMenuItem(menu, "SvnLists", UiText.Get("查看变更列表…"), () => ShowRepositoryOutput(repository,
-                "查看变更列表", token => VcsReader.SvnListsAsync(repository, token)));
+                "查看变更列表", token => VcsSvnFiles.SvnListsAsync(repository, token)));
         if (HistoryView.IsChecked == true || _working is not { } state) return;
         menu.Items.Add(new Separator());
         var changes = state.Changes;
         var untracked = changes.Where(file => file.Area == ChangeArea.Untracked).ToArray();
         var tracked = changes.Where(file => file.Area == ChangeArea.Working).ToArray();
         var review = git ? changes.Where(file => file.Area == ChangeArea.Staged).ToArray()
-            : tracked.Where(VcsReader.CanCommitSvnFile).ToArray();
+            : tracked.Where(RepositoryCommit.CanCommitSvnFile).ToArray();
         if (git)
         {
             var staged = review;
             AddMenuItem(menu, "GitStageAll", UiText.Get("暂存全部"),
-                async () => await WriteSelectionAsync(repository, "暂存全部", token => VcsReader.StageAllGitFilesAsync(repository, token)),
+                async () => await WriteSelectionAsync(repository, "暂存全部", token => VcsGitFiles.StageAllGitFilesAsync(repository, token)),
                 !state.HasConflicts && tracked.Length + untracked.Length > 0);
             AddMenuItem(menu, "GitStageTracked", UiText.Get("仅暂存已跟踪文件"),
-                async () => await WriteSelectionAsync(repository, "仅暂存已跟踪文件", token => VcsReader.StageAsync(repository, tracked, false, token)),
+                async () => await WriteSelectionAsync(repository, "仅暂存已跟踪文件", token => RepositoryCommit.StageAsync(repository, tracked, false, token)),
                 tracked.Length > 0);
             AddMenuItem(menu, "GitUnstageAll", UiText.Get("取消全部暂存"), async () => await UnstageAllAsync(repository),
                 staged.Length > 0 && !state.HasConflicts);
@@ -88,12 +88,12 @@ public partial class VcsView
                 () => CommitSelected(CommitButton, new RoutedEventArgs()), CommitButton.IsEnabled);
             AddMenuItem(menu, "SvnAddAll", UiText.Get("全部加入版本控制…"),
                 async () => await WriteSelectionAsync(repository, "全部加入版本控制",
-                    token => VcsReader.AddSvnFolderChangesAsync(repository, untracked, token), untracked,
+                    token => VcsSvnFiles.AddSvnFolderChangesAsync(repository, untracked, token), untracked,
                     "将全部未跟踪项加入版本控制？目录会递归添加。"), untracked.Length > 0);
             var versioned = review;
             AddMenuItem(menu, "SvnWorkingPatch", UiText.Get("导出工作副本补丁…"), async () =>
                 await SavePatchAsync(repository, UiText.Get("保存文件补丁"), "changes.patch",
-                    (output, token) => VcsReader.ExportSvnWorkingPatchAsync(repository, versioned, output, token)), versioned.Length > 0);
+                    (output, token) => PatchExport.ExportSvnWorkingPatchAsync(repository, versioned, output, token)), versioned.Length > 0);
         }
         AddMenuItem(menu, "WorkingReview", UiText.Get(git ? "审查全部已暂存文件" : "审查全部可提交变更"),
             () => ReviewFiles(repository, review), review.Length > 0);
@@ -136,16 +136,16 @@ public partial class VcsView
     }
 
     private Task UnstageAllAsync(VcsRepository repository) => _working is { HasConflicts: false } state
-        ? WriteSelectionAsync(repository, "取消全部暂存", token => VcsReader.StageAsync(repository,
+        ? WriteSelectionAsync(repository, "取消全部暂存", token => RepositoryCommit.StageAsync(repository,
             state.Changes.Where(file => file.Area == ChangeArea.Staged).ToArray(), true, token)) : Task.CompletedTask;
 
     private void AddStopTracking(ItemsControl menu, VcsRepository repository, VcsChange[] files)
     {
         if (_working is not { } state) return;
-        var targets = VcsReader.StopTrackingCandidates(files, state.Changes);
+        var targets = VcsGitFiles.StopTrackingCandidates(files, state.Changes);
         if (targets.Length == 0) return;
         AddMenuItem(menu, "GitStopTracking", UiText.Format("停止跟踪 {0} 个文件（保留本地）…", targets.Length),
-            async () => await WriteSelectionAsync(repository, "停止跟踪", token => VcsReader.StopTrackingAsync(repository, targets, token),
+            async () => await WriteSelectionAsync(repository, "停止跟踪", token => VcsGitFiles.StopTrackingAsync(repository, targets, token),
                 targets, "将以下文件的删除操作放入暂存区？磁盘文件会保留，提交后仓库中将不再包含这些文件。"), RepositoryMenuState.Ready);
     }
 

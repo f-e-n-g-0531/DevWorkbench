@@ -24,7 +24,7 @@ internal sealed record FileComparisonSide(long Length, string? Hash, byte[] Byte
 internal sealed record FileComparison(FileComparisonFormat Format, FileComparisonSide Before, FileComparisonSide After,
     FileComparisonRow[] Rows, string Notice, VcsPatch? TextPreview = null);
 
-internal static partial class VcsReader
+internal static class VcsFileComparison
 {
     private const int HexPreviewBytes = 4096;
     private const int StructuredPreviewBytes = 16 * 1024 * 1024;
@@ -123,11 +123,11 @@ internal static partial class VcsReader
                 using var target = new ComparisonStream(limit);
                 if (local)
                 {
-                    await using var input = OpenWorkingPreview(repository, file.Path);
+                    await using var input = WorkingFileAccess.OpenWorkingPreview(repository, file.Path);
                     await input.CopyToAsync(target, token);
                 }
                 else
-                    await ExportHistoryFileAsync(repository, version!, target, token);
+                    await VcsHistoryFiles.ExportHistoryFileAsync(repository, version!, target, token);
                 return target.Complete();
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException

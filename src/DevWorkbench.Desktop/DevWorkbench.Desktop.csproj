@@ -25,9 +25,8 @@
     <MakeDir Directories="$(TargetDir)host" />
     <Copy SourceFiles="@(TaskHostBuildFiles)" DestinationFolder="$(TargetDir)host" SkipUnchangedFiles="true" />
     <ItemGroup>
-      <TaskHostNativeFiles Include="$(MSBuildThisFileDirectory)../DevWorkbench.TaskHost/bin/$(Configuration)/$(TargetFramework)/runtimes/win-x64/native/*" />
+      <TaskHostNativeFiles Include="$(MSBuildThisFileDirectory)../DevWorkbench.TaskHost/bin/$(Configuration)/$(TargetFramework)/runtimes/**/native/e_sqlite3.dll" />
     </ItemGroup>
-    <MakeDir Directories="$(TargetDir)host/runtimes/win-x64/native" />
-    <Copy SourceFiles="@(TaskHostNativeFiles)" DestinationFolder="$(TargetDir)host/runtimes/win-x64/native" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(TaskHostNativeFiles)" DestinationFolder="$(TargetDir)host/runtimes/%(TaskHostNativeFiles.RecursiveDir)" SkipUnchangedFiles="true" />
   </Target>
 </Project>

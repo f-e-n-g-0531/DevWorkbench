@@ -30,7 +30,7 @@ internal sealed record CodeReportSelection(bool Included, CodeReportRevision? Ba
     }
 
     internal static void Save(string root, Dictionary<string, CodeReportSelection> selections) =>
-        CodeReportConfig.Write(root, Location(root), selections);
+        WorkspaceConfigFile.Write(root, Location(root), selections);
 
     // Keep SVN targets relative to the active repository, including the original peg revision.
     internal static CodeReportRevision? Normalize(CodeReportRevision? revision, bool git)
@@ -51,6 +51,6 @@ internal sealed record CodeReportSelection(bool Included, CodeReportRevision? Ba
             || !long.TryParse(target.AsSpan(peg + 1), NumberStyles.None, CultureInfo.InvariantCulture, out _)
             || revision.Scope.Split('/', '\\').Any(part => part is "." or ".."))
             throw new InvalidDataException();
-        return revision with { SvnTarget = VcsReader.SvnChild("^/", revision.Scope) + target[peg..] };
+        return revision with { SvnTarget = VcsHistoryFiles.SvnChild("^/", revision.Scope) + target[peg..] };
     }
 }

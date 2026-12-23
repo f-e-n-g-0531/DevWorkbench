@@ -40,7 +40,7 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
     private async void LoadCatalog(object sender, RoutedEventArgs e)
     {
         Loaded -= LoadCatalog;
-        var catalog = await ReadAsync(token => VcsReader.ReadCodeReportVersionCatalogAsync(_repository, token));
+        var catalog = await ReadAsync(token => CodeReportVersions.ReadCatalogAsync(_repository, token));
         if (catalog is null)
             return;
 
@@ -55,7 +55,7 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
             else if (initial is null)
             {
                 var latest = catalog.Svn.Directory(previous.Scope);
-                initial = await ReadAsync(async token => await VcsReader.IsSvnReportDirectoryAsync(_repository, latest.Target!, token)
+                initial = await ReadAsync(async token => await CodeReportVersions.IsSvnReportDirectoryAsync(_repository, latest.Target!, token)
                     ? latest : saved) ?? saved;
             }
         }
@@ -135,7 +135,7 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
         timeout.CancelAfter(TimeSpan.FromSeconds(25));
         try
         {
-            var names = await Task.Run(() => VcsReader.ReadSvnCodeReportDirectoriesAsync(_repository, svn.Directory(path).Target!, timeout.Token),
+            var names = await Task.Run(() => CodeReportVersions.ReadSvnCodeReportDirectoriesAsync(_repository, svn.Directory(path).Target!, timeout.Token),
                 timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
             node.Children.Clear();
@@ -228,7 +228,7 @@ internal sealed partial class CodeReportVersionPicker : WorkbenchDialog
 
         var skip = _versions.Count;
         var oldest = _versions.LastOrDefault()?.Id;
-        var page = await ReadAsync(token => VcsReader.ReadCodeReportVersionsAsync(_repository, catalog, scope, skip, oldest, token));
+        var page = await ReadAsync(token => CodeReportVersions.ReadPageAsync(_repository, catalog, scope, skip, oldest, token));
         if (page is null)
             return;
 

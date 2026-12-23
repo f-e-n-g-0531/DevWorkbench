@@ -16,8 +16,22 @@ internal sealed record GitSubmodule(string Path, string RecordedCommit, string C
     };
 }
 
-internal static partial class VcsReader
+internal static class VcsSubmodules
 {
+    internal static async Task<GitChoice[]> GitSubmodulesAsync(VcsRepository repository, CancellationToken token)
+    {
+        if (!File.Exists(Path.Combine(repository.Path, ".gitmodules")))
+            return [];
+        var output = await RepositoryCommand.RunAsync(repository, token, "config", "--file", ".gitmodules", "--null",
+            "--get-regexp", "^submodule\\..*\\.path$");
+        if (output.ExitCode == 1 && output.Error.Length == 0)
+            return [];
+        if (output.ExitCode != 0)
+            throw new IOException(output.Error.Trim());
+        return output.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(entry => entry.Split('\n', 2))
+            .Where(fields => fields.Length == 2).Select(fields => new GitChoice(fields[1], fields[1])).ToArray();
+    }
+
     internal static async Task<bool> IsGitSubmoduleAsync(VcsRepository repository, CancellationToken token)
     {
         try
@@ -68,7 +82,7 @@ internal static partial class VcsReader
         }
     }
 
-    private static string? SubmoduleDirectory(string root, string relative)
+    internal static string? SubmoduleDirectory(string root, string relative)
     {
         if (Path.IsPathRooted(relative) || relative.Split('/', '\\').Any(segment =>
                 segment.Length == 0 || segment.EndsWith('.') || segment.EndsWith(' ')

@@ -4,6 +4,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection.PortableExecutable;
 using System.Windows;
+using System.Security.Cryptography;
+using System.Text;
 using DevWorkbench.Client;
 using DevWorkbench.Core;
 
@@ -11,6 +13,9 @@ namespace DevWorkbench.Desktop;
 
 internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
 {
+    private const string ManifestVariable = "DEVWORKBENCH_UPDATE_MANIFEST";
+    private const string ReadyVariable = "DEVWORKBENCH_UPDATE_READY";
+    private string? _manifest;
     private const string Launcher = "DevWorkbench.exe";
     private const string WorkerVariable = "DEVWORKBENCH_UPDATE_WORKER";
     private static readonly string HostExecutable = Path.Combine("host", "DevWorkbench.TaskHost.exe");
@@ -47,6 +52,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             update.VerifyPackageArchitecture();
             if (ReadVersion(Path.Combine(update.Payload, Launcher)) != release.Version)
                 throw new InvalidDataException(UiText.Get("更新包中的程序版本与发行版本不一致。"));
+            update._manifest = await Task.Run(() => PackageDigest(update.Payload, token), token);
             File.Delete(zip);
             token.ThrowIfCancellationRequested();
             return update;
@@ -62,6 +68,8 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
 
     internal void StartWorker(string dataRoot)
     {
+        using var reservation = TryLockInstallation()
+            ?? throw new IOException(UiText.Get("其他窗口正在更新此安装目录。"));
         var workerDirectory = WorkerDirectory(id);
         try
         {
@@ -74,6 +82,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
                 UseShellExecute = false,
                 WorkingDirectory = workerDirectory
             };
+            start.Environment[ManifestVariable] = _manifest ?? throw new InvalidOperationException();
             start.ArgumentList.Add("--apply-update");
             start.ArgumentList.Add(_install);
             start.ArgumentList.Add(id.ToString("N"));
@@ -102,9 +111,11 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             }
             desktopExited = true;
 
-            using var installationLock = TryLockInstallation();
-            if (installationLock is null)
-                return 1;
+            using var installationLock = await WaitForLockAsync(timeout.Token);
+            var digest = Environment.GetEnvironmentVariable(ManifestVariable);
+            Environment.SetEnvironmentVariable(ManifestVariable, null);
+            if (digest is null || !string.Equals(digest, PackageDigest(Payload, timeout.Token), StringComparison.Ordinal))
+                throw new InvalidDataException(UiText.Get("更新包文件已变化，请重新下载。"));
 
             var installedVersion = ReadVersion(Path.Combine(_install, Launcher));
             var targetVersion = ReadVersion(Path.Combine(Payload, Launcher));
@@ -138,7 +149,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
                     replaced.Add((destination, backup));
                 }
 
-                Restart(dataRoot);
+                await RestartAndVerifyAsync(dataRoot);
             }
             catch
             {
@@ -175,11 +186,15 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
             {
                 try
                 {
-                    Restart(dataRoot);
+                    using var recoveryTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    using var recoveryLock = await WaitForLockAsync(recoveryTimeout.Token);
+                    using var restarted = Restart(dataRoot);
                 }
-                catch (Exception restartError) when (restartError is Win32Exception or InvalidOperationException or IOException)
+                catch (Exception restartError) when (restartError is Win32Exception or InvalidOperationException
+                    or IOException or UnauthorizedAccessException or OperationCanceledException)
                 {
-                    WorkbenchMessage.Show(restartError.Message, UiText.Get("DevWorkbench 无法重启"), MessageBoxButton.OK, MessageBoxImage.Error);
+                    WorkbenchMessage.Show(restartError is OperationCanceledException
+                        ? UiText.Get("等待安装目录解锁超时。") : restartError.Message, UiText.Get("DevWorkbench 无法重启"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             }
             return 1;
@@ -188,6 +203,30 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
         {
             if (!rollbackFailed)
                 Discard();
+        }
+    }
+
+    internal static string PackageDigest(string root, CancellationToken token)
+    {
+        using var manifest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        {
+            token.ThrowIfCancellationRequested();
+            var name = Path.GetRelativePath(root, file);
+            manifest.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
+            using var content = File.OpenRead(file);
+            manifest.AppendData(SHA256.HashData(content));
+        }
+        return Convert.ToHexString(manifest.GetHashAndReset());
+    }
+
+    private async Task<FileStream> WaitForLockAsync(CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (TryLockInstallation() is { } handle) return handle;
+            await Task.Delay(250, token);
         }
     }
 
@@ -251,13 +290,44 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
         }
     }
 
-    private void Restart(string dataRoot)
+    private Process Restart(string dataRoot, string? ready = null)
     {
         var start = new ProcessStartInfo(Path.Combine(_install, Launcher)) { WorkingDirectory = _install, UseShellExecute = false };
         start.ArgumentList.Add("--data-root");
         start.ArgumentList.Add(dataRoot);
         start.Environment[WorkerVariable] = $"{id:N}:{Environment.ProcessId}";
-        using var desktop = Process.Start(start) ?? throw new InvalidOperationException(UiText.Get("无法重新打开 DevWorkbench。"));
+        start.Environment[ReadyVariable] = ready;
+        return Process.Start(start) ?? throw new InvalidOperationException(UiText.Get("无法重新打开 DevWorkbench。"));
+    }
+
+    private async Task RestartAndVerifyAsync(string dataRoot)
+    {
+        var name = $"Local\\DevWorkbench-Ready-{Guid.NewGuid():N}";
+        using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, name);
+        using var desktop = Restart(dataRoot, name);
+        var timer = Stopwatch.StartNew();
+        while (!desktop.HasExited && timer.Elapsed < TimeSpan.FromSeconds(45))
+        {
+            if (ready.WaitOne(0)) return;
+            await Task.Delay(100);
+        }
+        if (!desktop.HasExited)
+        {
+            desktop.Kill(entireProcessTree: true);
+            await desktop.WaitForExitAsync();
+        }
+        throw new IOException(UiText.Get("新版本未能完成启动，正在恢复原版本。"));
+    }
+
+    internal static void SignalReady()
+    {
+        var name = Environment.GetEnvironmentVariable(ReadyVariable);
+        Environment.SetEnvironmentVariable(ReadyVariable, null);
+        if (name is not null && name.StartsWith("Local\\DevWorkbench-Ready-", StringComparison.Ordinal)
+            && EventWaitHandle.TryOpenExisting(name, out var ready))
+        {
+            using (ready) ready.Set();
+        }
     }
 
     internal static void CleanWorkerAfterRestart()
@@ -271,7 +341,7 @@ internal sealed class DesktopUpdateInstaller(string installDirectory, Guid id)
         _ = Task.Run(async () =>
         {
             using var process = FindProcess(pid);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             try
             {
                 if (process is not null)

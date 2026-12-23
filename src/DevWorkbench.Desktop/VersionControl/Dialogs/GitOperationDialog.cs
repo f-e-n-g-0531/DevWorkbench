@@ -139,13 +139,18 @@ internal sealed class GitOperationDialog : WorkbenchDialog
             }
             case GitAction.Pull:
             {
-                var rebase = new CheckBox { Content = UiText.Get("使用变基代替合并"), IsChecked = true };
+                var strategy = new ComboBox
+                {
+                    ItemsSource = new[] { UiText.Get("仅快进"), UiText.Get("合并"), UiText.Get("变基") },
+                    SelectedIndex = 0
+                };
                 var autostash = new CheckBox { Content = UiText.Get("临时贮藏并重新应用本地变更"), IsChecked = true };
                 AddField(primary, UiText.Get("远端"));
                 secondary.DisplayMemberPath = nameof(GitRemoteBranch.Label);
                 AddField(secondary, UiText.Get("分支"));
                 AddField(new TextBlock { Text = state.Branch, VerticalAlignment = VerticalAlignment.Center }, UiText.Get("拉取到"));
-                AddOption(rebase, "GitActionOption");
+                AutomationProperties.SetAutomationId(strategy, "GitActionOption");
+                AddField(strategy, UiText.Get("拉取策略"));
                 AddOption(autostash, "GitPullAutostash");
                 primary.SelectionChanged += (_, _) => SelectPullBranches();
                 secondary.SelectionChanged += (_, _) => confirm.IsEnabled = secondary.SelectedItem is GitRemoteBranch;
@@ -158,7 +163,7 @@ internal sealed class GitOperationDialog : WorkbenchDialog
                 {
                     if (secondary.SelectedItem is not GitRemoteBranch source)
                         return;
-                    Request = new GitPullRequest(source, rebase.IsChecked == true, autostash.IsChecked == true);
+                    Request = new GitPullRequest(source, (GitPullStrategy)strategy.SelectedIndex, autostash.IsChecked == true);
                     DialogResult = true;
                 };
                 Loaded += (_, _) => primary.Focus();
@@ -252,12 +257,12 @@ internal sealed class GitOperationDialog : WorkbenchDialog
                 return;
             var options = state.RemoteBranches(remote).ToList();
             var upstream = state.CurrentBranch;
-            var preferred = upstream?.UpstreamRemote == remote && IsBranchRef(upstream.UpstreamRef)
-                ? upstream.UpstreamRef : $"refs/heads/{state.Branch}";
-            if (options.All(branch => branch.Ref != preferred) && (options.Count == 0 || upstream?.UpstreamRef == preferred))
+            var tracked = upstream?.UpstreamRemote == remote && IsBranchRef(upstream.UpstreamRef);
+            var preferred = tracked ? upstream!.UpstreamRef : $"refs/heads/{state.Branch}";
+            if (options.All(branch => branch.Ref != preferred) && (tracked || options.Count == 0 && state.UsesDefaultFetch(remote)))
                 options.Add(new(remote, preferred));
             secondary.ItemsSource = options;
-            secondary.SelectedItem = options.FirstOrDefault(branch => branch.Ref == preferred) ?? options.FirstOrDefault();
+            secondary.SelectedItem = options.FirstOrDefault(branch => branch.Ref == preferred);
         }
 
         void SelectPushTargets()
@@ -278,14 +283,16 @@ internal sealed class GitOperationDialog : WorkbenchDialog
             foreach (var remote in state.Remotes)
             {
                 var branches = state.RemoteBranches(remote).ToList();
+                // A same-name destination on a remapped remote may create a new branch.
+                var canDefault = tracked || state.UsesDefaultFetch(remote) || branches.Any(branch => branch.Ref == localRef);
                 if (branches.All(branch => branch.Ref != localRef))
                     branches.Add(new(remote, localRef));
                 if (remote == preferredRemote && branches.All(branch => branch.Ref != preferredRef))
                     branches.Add(new(remote, preferredRef));
-                targets.AddRange(branches.Select(branch => new PushDestination(branch, remote == preferredRemote && branch.Ref == preferredRef)));
+                targets.AddRange(branches.Select(branch => new PushDestination(branch, canDefault && remote == preferredRemote && branch.Ref == preferredRef)));
             }
             secondary.ItemsSource = targets.OrderByDescending(target => target.IsDefault).ToArray();
-            secondary.SelectedIndex = 0;
+            secondary.SelectedItem = targets.FirstOrDefault(target => target.IsDefault);
         }
 
         static bool IsBranchRef(string name) => name.StartsWith("refs/heads/", StringComparison.Ordinal);

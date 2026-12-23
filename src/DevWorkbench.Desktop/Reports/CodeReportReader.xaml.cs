@@ -1,3 +1,4 @@
+using System.Text;
 using System.IO;
 using System.Net;
 using System.Windows;
@@ -101,5 +102,26 @@ internal partial class CodeReportReader : UserControl
         }
         Formatted.Document = document;
         Formatted.ScrollToHome();
+    }
+
+    internal static async Task<string> SaveMarkdownAsync(Window owner, string markdown, string fileName)
+    {
+        var dialog = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.SaveFile)
+        {
+            Filter = UiText.Get("Markdown 文件 (*.md)|*.md"),
+            DefaultExt = ".md",
+            FileName = fileName
+        };
+        if (dialog.ShowDialog(owner) != true)
+            return "";
+        try
+        {
+            await AtomicExport.WriteAsync(dialog.FileName, path => File.WriteAllTextAsync(path, markdown, Encoding.UTF8));
+            return UiText.Format("已导出 {0}", Path.GetFileName(dialog.FileName));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return UiText.Format("无法导出报告。{0}", error.Message);
+        }
     }
 }

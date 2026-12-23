@@ -5,6 +5,7 @@
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="../../src/DevWorkbench.Desktop/Assets/DevWorkbench.ico" Link="Assets/DevWorkbench.ico" />
     <ProjectReference Include="../../src/DevWorkbench.Desktop/DevWorkbench.Desktop.csproj" />
   </ItemGroup>
 </Project>

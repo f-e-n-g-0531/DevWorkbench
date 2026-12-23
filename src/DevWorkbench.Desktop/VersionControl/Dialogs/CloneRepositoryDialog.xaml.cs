@@ -123,9 +123,9 @@ internal sealed partial class CloneRepositoryDialog : WorkbenchDialog
         {
             var source = RepositoryUrl.Text.Trim();
             if (_svn)
-                await VcsReader.TestSvnConnectionAsync(parent, source, svnAuthentication, check.Token);
+                await RepositorySetup.TestSvnConnectionAsync(parent, source, svnAuthentication, check.Token);
             else
-                await VcsReader.TestGitConnectionAsync(parent, source, privateKey, check.Token);
+                await RepositorySetup.TestGitConnectionAsync(parent, source, privateKey, check.Token);
             if (!_closed)
                 SetConnectionStatus(UiText.Get("连接成功"), "WorkbenchSuccess");
         }

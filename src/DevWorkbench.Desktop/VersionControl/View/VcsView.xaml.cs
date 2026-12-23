@@ -268,62 +268,6 @@ public partial class VcsView : UserControl
             }, message => RepositoryStatus.Text = message);
     }
 
-    private void SelectRepositorySort(object sender, SelectionChangedEventArgs e)
-    {
-        if (_updating || _workspace is not { } workspace || RepositorySort.SelectedItem is not ComboBoxItem { Tag: string sort })
-            return;
-        _preferences?.RememberRepositoryTabSort(workspace.Id, sort);
-        _repositoryTabUsage = _preferences?.ReadRepositoryTabUsage(workspace.Id) ?? new();
-        if (RepositoryTabs.ItemsSource is VcsRepository[] repositories)
-            SetRepositories(repositories, RepositoryTabs.SelectedItem as VcsRepository);
-    }
-
-    private VcsRepository[] SortRepositories(VcsRepository[] repositories) =>
-        ((RepositorySort.SelectedItem as ComboBoxItem)?.Tag as string) switch
-        {
-            "name-ascending" => [.. repositories.OrderBy(repository => repository.Name, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(repository => repository.Path, StringComparer.OrdinalIgnoreCase)],
-            "name-descending" => [.. repositories.OrderByDescending(repository => repository.Name, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(repository => repository.Path, StringComparer.OrdinalIgnoreCase)],
-            "recent-use" => [.. repositories.OrderByDescending(repository => UsageFor(repository)?.LastUsed ?? DateTimeOffset.MinValue)
-                .ThenBy(repository => repository.Name, StringComparer.OrdinalIgnoreCase)],
-            "use-frequency" => [.. repositories.OrderByDescending(repository => UsageFor(repository)?.UseCount ?? 0)
-                .ThenByDescending(repository => UsageFor(repository)?.LastUsed ?? DateTimeOffset.MinValue)
-                .ThenBy(repository => repository.Name, StringComparer.OrdinalIgnoreCase)],
-            _ => repositories
-        };
-
-    private RepositoryTabUsage? UsageFor(VcsRepository repository) =>
-        _repositoryTabUsage.GetValueOrDefault(RepositoryKey(repository));
-
-    private void SetRepositories(VcsRepository[] repositories, VcsRepository? selection = null)
-    {
-        if (!ReferenceEquals(RepositoryTabs.ItemsSource, repositories))
-            VcsRepository.UpdateNames(repositories);
-        repositories = SortRepositories(repositories);
-        if (!Equals(RepositoryTabs.SelectedItem, selection))
-        {
-            SetDiffFocus(false);
-            ResetWorkingChangesIndicator();
-        }
-        _updating = true;
-        var tabsChanged = RepositoryTabs.ItemsSource is not VcsRepository[] current || !current.SequenceEqual(repositories);
-        if (tabsChanged)
-        {
-            _repositoriesWithChanges.IntersectWith(repositories);
-            RepositoryTabs.ItemsSource = repositories;
-        }
-        RepositoryTabs.SelectedItem = selection;
-        _updating = false;
-        RepositoryBar.Visibility = repositories.Length > 0 && !_diffFocused ? Visibility.Visible : Visibility.Collapsed;
-        WorkingView.IsEnabled = HistoryView.IsEnabled = selection is not null;
-        Browser.Visibility = selection is null ? Visibility.Collapsed : Visibility.Visible;
-        if (selection is null)
-            ClearLists();
-        UpdateWriteControls();
-        RefreshOtherRepositoryTabs(restart: tabsChanged, force: true);
-    }
-
     private bool HasReusablePreview => !_refreshingPreview && DiffStatus.ToolTip is null &&
         (_previewPatch is not null || _imagePreview is { Before.Error: null, After.Error: null }
             || _fileComparison is { Before.Error: null, After.Error: null });
@@ -364,40 +308,6 @@ public partial class VcsView : UserControl
         else
             LoadRepository((ComparisonParent.SelectedItem as ParentChoice)?.Id, refresh: true);
     }
-
-    private void SelectRepository(object sender, SelectionChangedEventArgs e)
-    {
-        if (_updating || _workspace is not { } workspace || RepositoryTabs.SelectedItem is not VcsRepository repository)
-            return;
-        _repositorySelectionVersion++;
-        try
-        {
-            _repositoryTabUsage = _preferences?.RememberRepositoryTabUse(workspace.Id, RepositoryKey(repository)) ?? new();
-            if ((RepositorySort.SelectedItem as ComboBoxItem)?.Tag as string is "recent-use" or "use-frequency"
-                && RepositoryTabs.ItemsSource is VcsRepository[] repositories)
-                SetRepositories(repositories, repository);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            ToolTip = UiText.Format("无法保存仓库使用记录。{0}", error.Message);
-        }
-        ResetWorkingChangesIndicator();
-        try
-        {
-            _preferences?.RememberRepository(workspace.Id, RepositoryKey(repository));
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            ToolTip = UiText.Format("无法保存仓库选择。{0}", error.Message);
-        }
-        _rememberedCommit = null;
-        _rememberedFile = null;
-        FileFilter.Clear();
-        ResetHistoryScope();
-        LoadRepository();
-    }
-
-    private static string RepositoryKey(VcsRepository repository) => $"{repository.Kind}\n{repository.Path}";
 
     private void SelectView(object sender, RoutedEventArgs e)
     {
@@ -467,7 +377,7 @@ public partial class VcsView : UserControl
             }
             if (loadSidebar)
             {
-                var refs = VcsReader.BrowseReferencesAsync(repository, token);
+                var refs = RepositoryHistory.BrowseReferencesAsync(repository, token);
                 var submodules = ReadSidebarSubmodulesAsync(repository, token);
                 await Task.WhenAll(status, refs, submodules);
                 references = await refs;
@@ -496,6 +406,7 @@ public partial class VcsView : UserControl
             else
             {
                 _fileTree = data.Tree;
+                _latestFiles = _fileTree.Files;
                 var sameFilter = query == FileFilter.Text && collapsed.SetEquals(_collapsedFolders);
                 if (sameFilter || afterWrite)
                 {
@@ -546,7 +457,7 @@ public partial class VcsView : UserControl
         }
         _svnBranchReady = true;
         SvnBranchBar.Visibility = Visibility.Visible;
-        SvnBranchPath.Text = VcsReader.SvnBranchPath(location);
+        SvnBranchPath.Text = SvnOperations.SvnBranchPath(location);
         SvnBranchPath.ToolTip = location.Url;
         SvnSwitchBranch.IsEnabled = RepositoryMenuState.Ready;
     }
@@ -558,7 +469,7 @@ public partial class VcsView : UserControl
         _svnBranchRequest = request;
         try
         {
-            var location = await VcsReader.SvnLocationAsync(repository, request.Token);
+            var location = await SvnOperations.SvnLocationAsync(repository, request.Token);
             if (!_closed && !request.IsCancellationRequested && Equals(RepositoryTabs.SelectedItem, repository))
                 SetSvnBranch(repository, location);
         }

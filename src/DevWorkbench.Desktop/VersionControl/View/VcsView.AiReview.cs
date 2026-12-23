@@ -3,25 +3,6 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed class AiReviewBatch(CodeReportFilters filters)
-{
-    internal int Excluded { get; private set; }
-
-    internal async Task<string> CollectAsync(VcsRepository repository, VcsChange[] files, DiffEncoding encoding,
-        CancellationToken token, VcsCommit? commit = null, string? parent = null, RevisionPair? comparison = null)
-    {
-        // A rename patch can contain text from both paths.
-        var included = files.Where(file => !filters.Excludes(file.Path, file.IsDirectory)
-            && (file.OldPath is null || !filters.Excludes(file.OldPath, file.IsDirectory))).ToArray();
-        Excluded += files.Length - included.Length;
-        if (repository.Kind == RepositoryKind.Svn && commit is not null)
-            included = included.Where(file => !file.IsDirectory).ToArray();
-        if (included.Length == 0)
-            return "";
-        return await AiCodeReview.CollectAsync(repository, included, encoding, token, commit, parent, comparison);
-    }
-}
-
 public partial class VcsView
 {
     private VcsChange[] PendingReviewFiles()
@@ -30,7 +11,7 @@ public partial class VcsView
             return [];
         return RepositoryTabs.SelectedItem is VcsRepository { Kind: RepositoryKind.Git }
             ? state.Changes.Where(file => file.Area == ChangeArea.Staged).ToArray()
-            : ChangedFiles.SelectedItems.OfType<VcsChange>().Where(VcsReader.CanCommitSvnFile).ToArray();
+            : ChangedFiles.SelectedItems.OfType<VcsChange>().Where(RepositoryCommit.CanCommitSvnFile).ToArray();
     }
 
     private void ReviewPendingCommit()
@@ -67,7 +48,7 @@ public partial class VcsView
             var patches = new List<string>();
             foreach (var commit in commits)
             {
-                var files = await VcsReader.RevisionFilesAsync(repository, commit, token, parent);
+                var files = await VcsCompare.RevisionFilesAsync(repository, commit, token, parent);
                 var text = await batch.CollectAsync(repository, files, encoding, token, commit, parent);
                 if (text.Length > 0)
                     patches.Add($"Revision: {commit.Id}{Environment.NewLine}" + text);

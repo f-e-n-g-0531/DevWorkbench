@@ -172,7 +172,9 @@ internal sealed class StateStore
     internal EvidenceRecord[] ListEvidence(Wire.EvidencePage page) =>
         Query("""
             SELECT id, task_id, kind, name, sha256, length, created FROM evidence
-            WHERE task_id = $task AND id > $after ORDER BY id LIMIT $limit
+            WHERE task_id = $task AND rowid > CASE WHEN $after = '' THEN 0 ELSE
+                (SELECT rowid FROM evidence WHERE task_id = $task AND id = $after) END
+            ORDER BY rowid LIMIT $limit
             """, ReadEvidence, ("$task", page.TaskId), ("$after", page.AfterId?.ToString() ?? ""), ("$limit", page.Limit));
 
     internal HashSet<Guid> ReferencedFileIds() =>

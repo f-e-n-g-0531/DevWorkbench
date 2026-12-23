@@ -32,8 +32,21 @@ internal static class StashActions
         var state = await Read();
         var older = state.Stashes[1];
         var newer = state.Stashes[0];
+        var linked = new VcsRepository(path + "-linked", RepositoryKind.Git);
+        await Git("worktree", "add", "--detach", linked.Path, "HEAD");
+        var linkedState = await GitRepositoryState.ReadAsync(linked, token);
+        using (File.Open(Path.Combine(path, ".git", "devworkbench-stash.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            await ExpectFailure<IOException>(() => VcsGitActions.ExecuteAsync(linked, GitAction.DropStash,
+                linkedState, older, "", null, false, token));
+            await ExpectFailure<IOException>(() => GitStashes.StashGitFilesAsync(linked,
+                [new("tracked.txt", "M", ChangeArea.Working)], "blocked", token));
+        }
+        Check((await Read()).Stashes.SequenceEqual(state.Stashes), "Linked worktree bypassed the stash lock.");
+        await Git("worktree", "remove", linked.Path);
         await using var patch = new MemoryStream();
-        await VcsReader.ExportGitStashPatchAsync(repository, older, patch, token);
+        await PatchExport.ExportGitStashPatchAsync(repository, older, patch, token);
         var patchPath = Path.Combine(path, ".git", "older.patch");
         File.WriteAllBytes(patchPath, patch.ToArray());
         await Git("apply", "--check", patchPath);
@@ -59,22 +72,22 @@ internal static class StashActions
         var renamed = await Read();
         Check(renamed.Stashes.Select(item => item.ObjectId).SequenceEqual([older.ObjectId, newer.ObjectId])
             && renamed.Stashes[0].Label.EndsWith("renamed", StringComparison.Ordinal), "Rename changed stash contents or lost another entry.");
-        var history = await VcsReader.HistoryAsync(repository, token, older.Value, stashId: older.ObjectId);
+        var history = await RepositoryHistory.HistoryAsync(repository, token, older.Value, stashId: older.ObjectId);
         Check(history.Scope is { } scope && scope.Target == older.ObjectId && scope.Name == renamed.Stashes[0].Value,
             "History moved to the wrong stash after renumbering.");
         await ExpectFailure<InvalidDataException>(() => Action(GitAction.DropStash, renamed, older));
         await Action(GitAction.PopStash, renamed, renamed.Stashes[1]);
-        Check(File.ReadAllText(tracked) == "newer\n" && (await Read()).Stashes.Single().ObjectId == older.ObjectId,
+        Check(File.ReadAllText(tracked) == (await Git("config", "--get", "core.autocrlf") == "true" ? "newer\r\n" : "newer\n") && (await Read()).Stashes.Single().ObjectId == older.ObjectId,
             "Pop applied or removed the wrong stash.");
         var remaining = await Read();
         await Action(GitAction.DropStash, remaining, remaining.Stashes.Single());
         Check((await Read()).Stashes.Length == 0, "Drop did not remove the selected stash.");
-        Console.WriteLine("PASS: targeted stash apply, conflict-safe pop, rename, history, stale drop and binary patch export");
+        Console.WriteLine("PASS: cross-worktree lock, targeted stash apply, conflict-safe pop, rename, history, stale drop and binary patch export");
 
-        Task<GitRepositoryState> Read() => VcsReader.GitRepositoryAsync(repository, token);
+        Task<GitRepositoryState> Read() => GitRepositoryState.ReadAsync(repository, token);
 
         Task<string> Action(GitAction action, GitRepositoryState expected, GitChoice target, string input = "", bool restoreIndex = false) =>
-            VcsReader.GitActionAsync(repository, action, expected, target, input, null, restoreIndex, token);
+            VcsGitActions.ExecuteAsync(repository, action, expected, target, input, null, restoreIndex, token);
 
         async Task Restore()
         {

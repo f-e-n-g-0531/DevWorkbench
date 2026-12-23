@@ -26,7 +26,7 @@ public partial class VcsView
                 await OpenSvnBrowserAsync(repository, "root");
                 break;
             case "Incoming":
-                if (ShowRepositoryOutput(repository, "检查远端更新", token => VcsReader.SvnIncomingAsync(repository, token),
+                if (ShowRepositoryOutput(repository, "检查远端更新", token => SvnOperations.SvnIncomingAsync(repository, token),
                         "更新工作副本") && CanRunSvn(repository))
                     await UpdateSvnAsync(repository);
                 break;
@@ -34,7 +34,7 @@ public partial class VcsView
                 ShowSvnDetails(repository, ".");
                 break;
             case "CopyUrl":
-                await CopySvnFileUrlAsync(repository, async token => (await VcsReader.SvnLocationAsync(repository, token)).Url);
+                await CopySvnFileUrlAsync(repository, async token => (await SvnOperations.SvnLocationAsync(repository, token)).Url);
                 break;
             case "Cleanup":
                 await ConfirmSvnAsync(repository, "清理工作副本",
@@ -63,7 +63,7 @@ public partial class VcsView
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                initialDirectory = (await VcsReader.SvnLocationAsync(repository, timeout.Token)).Root;
+                initialDirectory = (await SvnOperations.SvnLocationAsync(repository, timeout.Token)).Root;
             }
             catch (Exception error) when (error is OperationCanceledException or IOException or InvalidDataException
                 or UnauthorizedAccessException or System.ComponentModel.Win32Exception or XmlException)
@@ -80,18 +80,18 @@ public partial class VcsView
         if (browser.Export is { } file)
             await SaveRepositoryFileAsync(repository, UiText.Get("另存为…"), file.Path,
                 UiText.Get("所有文件 (*.*)|*.*"), (output, token) =>
-                    VcsReader.ExportHistoryFileAsync(repository, file, output, token));
+                    VcsHistoryFiles.ExportHistoryFileAsync(repository, file, output, token));
         else if (browser.SwitchTarget is { } target)
             await ConfirmSvnAsync(repository, "切换工作副本", UiText.Format(
                 "将整个工作副本从 {0} 切换到 {1}？本地修改会参与合并，可能产生冲突。",
                 target.Location.Url, target.Directory),
-                token => VcsReader.SwitchSvnAsync(repository, target.Location, target.Directory, token), switchWorkingCopy: true);
+                token => SvnOperations.SwitchSvnAsync(repository, target.Location, target.Directory, token), switchWorkingCopy: true);
     }
 
     private void AddSvnIncoming(ItemsControl menu, VcsRepository repository, string[] paths) =>
         AddMenuItem(menu, "SvnPathIncoming", UiText.Get("检查所选路径的远端更新…"), async () =>
         {
-            if (ShowRepositoryOutput(repository, "检查远端更新", token => VcsReader.SvnIncomingAsync(repository, token, paths),
+            if (ShowRepositoryOutput(repository, "检查远端更新", token => SvnOperations.SvnIncomingAsync(repository, token, paths),
                     "更新所选路径") && CanRunSvn(repository))
                 await UpdateSvnPathsAsync(repository, paths);
         });
@@ -109,17 +109,17 @@ public partial class VcsView
             if (dialog.ShowDialog() == true && CanRunSvn(repository))
             {
                 var name = dialog.Input;
-                await WriteSelectionAsync(repository, "移入变更列表", token => VcsReader.ChangeSvnListAsync(repository, targets, name, token));
+                await WriteSelectionAsync(repository, "移入变更列表", token => VcsSvnFiles.ChangeSvnListAsync(repository, targets, name, token));
             }
         });
         AddMenuItem(lists, "SvnRemoveList", UiText.Get("从变更列表中移除…"), async () =>
-            await WriteSelectionAsync(repository, "从变更列表中移除", token => VcsReader.ChangeSvnListAsync(repository, targets, null, token),
+            await WriteSelectionAsync(repository, "从变更列表中移除", token => VcsSvnFiles.ChangeSvnListAsync(repository, targets, null, token),
                 targets, "移除以下文件的变更列表关联？文件内容和本地修改会保留。"));
         menu.Items.Add(lists);
     }
 
     private void ShowSvnDetails(VcsRepository repository, string path) =>
-        ShowRepositoryOutput(repository, "信息与属性", token => VcsReader.SvnDetailsAsync(repository, path, token));
+        ShowRepositoryOutput(repository, "信息与属性", token => SvnOperations.SvnDetailsAsync(repository, path, token));
 
     private async Task ConfirmSvnAsync(VcsRepository repository, string title, string prompt,
         Func<CancellationToken, Task<string>> operation, bool switchWorkingCopy = false)
@@ -145,19 +145,25 @@ public partial class VcsView
         }
         return ConfirmSvnAsync(repository, unlock ? "解除文件锁" : "锁定文件",
             UiText.Format(unlock ? "在仓库中解除文件锁？\n{0}" : "在仓库中锁定文件？\n{0}", path),
-            token => VcsReader.ChangeSvnLockAsync(repository, path, unlock, token));
+            token => SvnOperations.ChangeSvnLockAsync(repository, path, unlock, token));
     }
 
     private Task UpdateSvnPathsAsync(VcsRepository repository, string[] paths) =>
         ConfirmSvnAsync(repository, "更新所选路径", UiText.Get("更新到最新修订？目录将递归更新，本地修改会参与合并。")
-            + "\n\n" + string.Join('\n', paths), token => VcsReader.UpdateSvnPathsAsync(repository, paths, token));
+            + "\n\n" + string.Join('\n', paths), token => SvnOperations.UpdateSvnPathsAsync(repository, paths, token));
 
     private async Task ReverseSvnRevisionAsync(VcsRepository repository, VcsCommit commit)
     {
-        if (ShowRepositoryOutput(repository, "反向合并预览",
-                token => VcsReader.ReverseSvnRevisionAsync(repository, commit.Id, preview: true, token), "反向合并…"))
+        SvnLocation? target = null;
+        if (ShowRepositoryOutput(repository, "反向合并预览", async token =>
+            {
+                var location = await SvnOperations.SvnLocationAsync(repository, token);
+                var result = await SvnOperations.ReverseSvnRevisionAsync(repository, commit.Id, location, preview: true, token);
+                target = location;
+                return result;
+            }, "反向合并…") && target is not null)
             await ConfirmSvnAsync(repository, "反向合并", UiText.Format(
                 "将 {0} 的反向变更合并到当前工作副本？此操作可能产生冲突，需要自行检查并提交。", commit.Abbreviation),
-                token => VcsReader.ReverseSvnRevisionAsync(repository, commit.Id, preview: false, token));
+                token => SvnOperations.ReverseSvnRevisionAsync(repository, commit.Id, target, preview: false, token));
     }
 }

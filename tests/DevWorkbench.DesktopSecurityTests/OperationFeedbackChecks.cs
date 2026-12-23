@@ -27,14 +27,14 @@ internal static class OperationFeedbackChecks
         File.WriteAllText(file, "original\n");
         await Git("add", "feedback.txt");
         await Git("commit", "-qm", "base");
-        var clean = await VcsReader.GitRepositoryAsync(repo, token);
-        var result = await VcsReader.GitActionAsync(repo, GitAction.SaveStash, clean, null, "", null, false, token);
+        var clean = await GitRepositoryState.ReadAsync(repo, token);
+        var result = await VcsGitActions.ExecuteAsync(repo, GitAction.SaveStash, clean, null, "", null, false, token);
         if (result != "没有可贮藏的本地变更。" || (await Git("stash", "list")).Length != 0)
             throw new InvalidOperationException("Empty stash should not be reported as a new entry.");
         using var patch = new MemoryStream();
         try
         {
-            await VcsReader.ExportGitFilePatchAsync(repo, [new VcsChange("feedback.txt", "M", ChangeArea.Working)], patch, token);
+            await PatchExport.ExportGitFilePatchAsync(repo, [new VcsChange("feedback.txt", "M", ChangeArea.Working)], patch, token);
             throw new InvalidOperationException("An empty patch would have replaced the destination file.");
         }
         catch (InvalidDataException error) when (error.Message.Contains("没有可导出的补丁"))
@@ -46,11 +46,11 @@ internal static class OperationFeedbackChecks
         await Git("switch", "main");
         await Git("remote", "add", "origin", path);
         File.WriteAllText(file, "local edit\n");
-        var state = await VcsReader.GitRepositoryAsync(repo, token);
+        var state = await GitRepositoryState.ReadAsync(repo, token);
         try
         {
-            await VcsReader.GitRemoteActionAsync(repo, state,
-                new GitPullRequest(new("origin", "refs/heads/upstream"), true, true), token);
+            await GitRemotes.ExecuteAsync(repo, state,
+                new GitPullRequest(new("origin", "refs/heads/upstream"), GitPullStrategy.Rebase, true), token);
             throw new InvalidOperationException("Pull reported success despite an autostash conflict.");
         }
         catch (VcsAttentionException error) when (error.Message.Contains("feedback.txt"))

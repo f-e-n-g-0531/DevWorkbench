@@ -10,22 +10,22 @@ internal sealed record CodeReportVersionCatalog(VcsReference[] Scopes, VcsRefere
 internal sealed record SvnCodeReportTree(string Root, string Revision, string LayoutPath, string[] Folders)
 {
     internal VcsReference Directory(string path) => new(path, "^/" + path, "SVN",
-        $"{VcsReader.SvnChild(Root, path)}@{Revision}");
+        $"{VcsHistoryFiles.SvnChild(Root, path)}@{Revision}");
 }
 internal sealed record CodeReportVersionPage(CodeReportRevision[] Versions, bool HasMore);
 
-internal static partial class VcsReader
+internal static class CodeReportVersions
 {
-    internal const int CodeReportVersionPageSize = 80;
+    internal const int PageSize = 80;
 
-    internal static async Task<CodeReportVersionCatalog> ReadCodeReportVersionCatalogAsync(VcsRepository repository,
+    internal static async Task<CodeReportVersionCatalog> ReadCatalogAsync(VcsRepository repository,
         CancellationToken token)
     {
         if (repository.Kind == RepositoryKind.Svn)
             return await ReadSvnCodeReportScopesAsync(repository, token);
 
-        await RequireGitRootAsync(repository, token);
-        var references = await GitReferencesAsync(repository, token);
+        await GitRepositoryState.RequireRootAsync(repository, token);
+        var references = await RepositoryHistory.GitReferencesAsync(repository, token);
         var scopes = references.Where(reference => reference.Name == "HEAD" || reference.Group is "本地分支" or "远端分支")
             .OrderByDescending(reference => reference.Current).ThenBy(reference => reference.Group == "远端分支")
             .ThenBy(reference => reference.Label, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -52,7 +52,7 @@ internal static partial class VcsReader
         var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var layoutIndex = Array.FindIndex(parts, part => part is "trunk" or "branches" or "tags");
         var layoutPath = layoutIndex < 0 ? "" : string.Join('/', parts.Take(layoutIndex));
-        var layoutUrl = SvnChild(root, layoutPath);
+        var layoutUrl = VcsHistoryFiles.SvnChild(root, layoutPath);
         try
         {
             var peg = (await RepositoryCommand.CheckedAsync(repository, token, "info", "--show-item", "revision", "-r", "HEAD", "--", $"{layoutUrl}@HEAD")).Trim();
@@ -86,10 +86,10 @@ internal static partial class VcsReader
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ThenBy(name => name, StringComparer.Ordinal).ToArray();
     }
 
-    internal static async Task<CodeReportVersionPage> ReadCodeReportVersionsAsync(VcsRepository repository,
+    internal static async Task<CodeReportVersionPage> ReadPageAsync(VcsRepository repository,
         CodeReportVersionCatalog catalog, VcsReference scope, int skip, string? oldest, CancellationToken token)
     {
-        var count = (CodeReportVersionPageSize + 1).ToString(CultureInfo.InvariantCulture);
+        var count = (PageSize + 1).ToString(CultureInfo.InvariantCulture);
         if (repository.Kind == RepositoryKind.Svn && scope.Target is { } target)
         {
             var start = oldest is null ? target[(target.LastIndexOf('@') + 1)..]
@@ -99,10 +99,10 @@ internal static partial class VcsReader
                 .Select(entry =>
                 {
                     var id = entry.Attribute("revision")!.Value;
-                    var subject = Subject(entry.Element("msg")?.Value);
+                    var subject = RepositoryHistory.Subject(entry.Element("msg")?.Value);
                     return new CodeReportRevision(id, $"r{id} · {scope.Label}", scope.Name, $"r{id}  {subject}", target);
                 }).ToArray();
-            return new(entries.Take(CodeReportVersionPageSize).ToArray(), entries.Length > CodeReportVersionPageSize);
+            return new(entries.Take(PageSize).ToArray(), entries.Length > PageSize);
         }
 
         if (scope.Group == "标签")
@@ -115,13 +115,13 @@ internal static partial class VcsReader
             "--no-show-signature", "-z", "--abbrev=10", "--format=%H%x00%h%x00%s", "-n", count,
             $"--skip={skip.ToString(CultureInfo.InvariantCulture)}", scope.Target!, "--");
         var tagsByCommit = catalog.Tags.ToLookup(tag => tag.Target, tag => tag.Label);
-        var commits = output.TrimEnd('\0').Split('\0').Chunk(3).Where(fields => fields.Length == 3)
+        var commits = RepositoryHistory.GitRecords(output, 3)
             .Select(fields =>
             {
                 var tags = string.Join(" · ", tagsByCommit[fields[0]]);
                 var version = tags.Length == 0 ? fields[1] : $"{fields[1]} · {tags}";
-                return new CodeReportRevision(fields[0], $"{scope.Label} · {version}", scope.Name, $"{version}  {Subject(fields[2])}");
+                return new CodeReportRevision(fields[0], $"{scope.Label} · {version}", scope.Name, $"{version}  {RepositoryHistory.Subject(fields[2])}");
             }).ToArray();
-        return new(commits.Take(CodeReportVersionPageSize).ToArray(), commits.Length > CodeReportVersionPageSize);
+        return new(commits.Take(PageSize).ToArray(), commits.Length > PageSize);
     }
 }

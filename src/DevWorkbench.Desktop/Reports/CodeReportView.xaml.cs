@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
-using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Xml;
@@ -22,7 +21,7 @@ public partial class CodeReportView : UserControl
     private string? _snapshotInput;
     private CodeReportRun? _pendingReport;
     private string _evidence = "";
-    private CodeReportFilters _filters = new();
+    private DiffFilters _filters = new();
     private bool _invalidFilters;
     private string _releaseReport = "";
 
@@ -210,7 +209,7 @@ public partial class CodeReportView : UserControl
     private void EditFilters(object sender, RoutedEventArgs e)
     {
         if (_workspace is not { } workspace || _request is not null) return;
-        var dialog = new CodeReportFilterDialog(workspace.Path, _filters) { Owner = Window.GetWindow(this) };
+        var dialog = new DiffFilterDialog(workspace.Path, _filters) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true || _workspace != workspace) return;
         _filters = dialog.Filters;
         _invalidFilters = false;
@@ -276,27 +275,13 @@ public partial class CodeReportView : UserControl
         await RunAsync(async token =>
         {
             // Only workspace startup restores evidence. Explicit collection must retry even unchanged ranges.
-            var snapshot = await VcsReader.CollectCodeReportAsync(ranges, encoding, filters, token);
+            var snapshot = await CodeReportCollector.CollectAsync(ranges, encoding, filters, token);
             token.ThrowIfCancellationRequested();
             var evidence = snapshot.Projects.SelectMany(project => project.Files).ToArray();
-            var message = SaveReport(reports, snapshot, filters, null) ?? UiText.Format("{0:HH:mm:ss} 采集完成 · {1} 个项目 · {2} 条文本证据 · {3} 条未采集正文",
+            var message = reports.TrySave(snapshot, filters, null) ?? UiText.Format("{0:HH:mm:ss} 采集完成 · {1} 个项目 · {2} 条文本证据 · {3} 条未采集正文",
                 DateTime.Now, ranges.Length, evidence.Count(entry => entry.Diff is not null), evidence.Count(entry => entry.Diff is null));
             return new WorkspaceCodeReports.SavedReport(snapshot.Markdown, "", snapshot, message);
         }, result => ShowSavedReport(result, showEvidence: true), UiText.Get("正在采集版本差异…"));
-    }
-
-    private static string? SaveReport(WorkspaceCodeReports reports, CodeReportSnapshot snapshot,
-        CodeReportFilters filters, string? report)
-    {
-        try
-        {
-            reports.Save(snapshot, filters, report);
-            return null;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return UiText.Format("工作区保存失败，仍可导出 Markdown。{0}", error.Message);
-        }
     }
 
     private async void AnalyzeReport(object sender, RoutedEventArgs e)
@@ -316,23 +301,19 @@ public partial class CodeReportView : UserControl
             if (run?.Key != key)
             {
                 run = null;
-                await RunAsync(token => Task.FromResult(new CodeReportRun(key, CodeReportAi.Plan(snapshot, profile, model, prompt, token))),
+                await RunAsync(token => Task.FromResult(new CodeReportRun(key, ReportBatchPlanner.Plan(snapshot, profile, model, prompt, token))),
                     result => run = result, UiText.Get("正在按模型容量拆分差异…"));
             }
             if (run is null || run.Total == 0 || !ReferenceEquals(_snapshot, snapshot))
                 return;
-            var projects = snapshot.Projects.Select(project => project.Range.Path).ToArray();
-            var batches = run.Remaining.ToArray();
-            var evidenceCount = batches.SelectMany(batch => batch.EvidenceIds).Distinct(StringComparer.Ordinal).Count();
-            var scope = UiText.Format("发布报告 · {0} 个项目、{1} 条文本证据、{2} 次请求，预计输入 {3:N0} Token · {4}",
-                projects.Length, evidenceCount, batches.Length, batches.Sum(batch => (long)batch.InputTokens), string.Join("、", projects));
-            if (run.Completed > 0)
-                scope += " · " + UiText.Format("已完成 {0}/{1} 批，本次仅发送剩余内容。", run.Completed, run.Total);
-            var send = AiReviewConfirmation.Create(scope, settings, "") with { PayloadBytes = batches.Sum(batch => batch.RequestBytes) };
-            var confirmation = new AiReviewConfirmDialog(send,
-                UiText.Get("发送并生成报告")) { Owner = Window.GetWindow(this) };
-            if (confirmation.ShowDialog() != true || !ReferenceEquals(_snapshot, snapshot))
-                return;
+            if (run.Completed < run.Total)
+            {
+                var send = run.Confirmation(snapshot, settings);
+                var confirmation = new AiReviewConfirmDialog(send,
+                    UiText.Get("发送并生成报告")) { Owner = Window.GetWindow(this) };
+                if (confirmation.ShowDialog() != true || !ReferenceEquals(_snapshot, snapshot))
+                    return;
+            }
             _pendingReport = run;
             var reports = session.Reports(workspace);
             var filters = _filters;
@@ -346,12 +327,12 @@ public partial class CodeReportView : UserControl
             {
                 var analysis = await run.AnalyzeAsync((batch, requestToken) =>
                     CodeReportAi.AnalyzeAsync(profile, batch.Input, prompt, requestToken), progress, token);
-                var report = CodeReportAi.Render(snapshot, analysis);
+                var report = ReportMarkdown.RenderRelease(snapshot, analysis);
                 var described = analysis.Modules.SelectMany(module => module.Changes).SelectMany(change => change.Evidence);
                 var missing = snapshot.Projects.SelectMany(project => project.Files)
                     .Where(file => file.Diff is not null).Select(file => file.Id).Except(described).Count();
                 token.ThrowIfCancellationRequested();
-                return (report, missing, warning: SaveReport(reports, snapshot, filters, report));
+                return (report, missing, warning: reports.TrySave(snapshot, filters, report));
             }, result =>
             {
                 var (report, missing, warning) = result;
@@ -423,59 +404,7 @@ public partial class CodeReportView : UserControl
                 ReportStatus.SetText(() => UiText.Get("当前工作区暂无已保存的报告。"));
                 return;
             }
-            var dialog = new WorkbenchDialog
-            {
-                Owner = Window.GetWindow(this), Title = UiText.Get("报告历史"), Width = 780, Height = 620,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
-            };
-            var content = new DockPanel { Margin = new Thickness(14) };
-            var toolbar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-            DockPanel.SetDock(toolbar, Dock.Top);
-            content.Children.Add(toolbar);
-            var save = new Button { Content = UiText.Get("另存为…"), Margin = new Thickness(8, 0, 0, 0), MinWidth = 92 };
-            DockPanel.SetDock(save, Dock.Right);
-            toolbar.Children.Add(save);
-            var reports = new ComboBox { ItemsSource = files.Select(file => file.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")) };
-            toolbar.Children.Add(reports);
-            var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
-            status.SetResourceReference(TextBlock.ForegroundProperty, "WorkbenchMuted");
-            DockPanel.SetDock(status, Dock.Bottom);
-            content.Children.Add(status);
-            var preview = new CodeReportReader();
-            content.Children.Add(preview);
-            string markdown = "";
-            save.Click += async (_, _) =>
-            {
-                if (reports.SelectedIndex < 0 || markdown.Length == 0) return;
-                var selected = files[reports.SelectedIndex];
-                save.IsEnabled = reports.IsEnabled = false;
-                try
-                {
-                    status.Text = await SaveMarkdownAsync(dialog, markdown, $"release-report-{selected.LastWriteTime:yyyyMMdd-HHmmssfff}.md");
-                }
-                finally { save.IsEnabled = reports.IsEnabled = true; }
-            };
-            reports.SelectionChanged += (_, _) =>
-            {
-                save.IsEnabled = false;
-                markdown = "";
-                status.Text = "";
-                if (reports.SelectedIndex < 0)
-                    return;
-                try
-                {
-                    var selected = files[reports.SelectedIndex];
-                    markdown = WorkspaceCodeReports.Read(selected);
-                    preview.ShowReport(markdown);
-                    save.IsEnabled = markdown.Length > 0;
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
-                {
-                    preview.ShowReport(error.Message, raw: true);
-                }
-            };
-            reports.SelectedIndex = 0;
-            dialog.Content = content;
+            var dialog = new ReportHistoryDialog(files) { Owner = Window.GetWindow(this) };
             dialog.ShowDialog();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -489,30 +418,9 @@ public partial class CodeReportView : UserControl
         if (_workspace is not { } workspace || SelectedMarkdown() is not { Length: > 0 } markdown)
             return;
 
-        var message = await SaveMarkdownAsync(Window.GetWindow(this), markdown, $"code-report-{DateTime.Now:yyyy-MM-dd}.md");
+        var message = await CodeReportReader.SaveMarkdownAsync(Window.GetWindow(this), markdown, $"code-report-{DateTime.Now:yyyy-MM-dd}.md");
         if (_workspace?.Id == workspace.Id && message.Length > 0)
             ReportStatus.Text = message;
-    }
-
-    private static async Task<string> SaveMarkdownAsync(Window owner, string markdown, string fileName)
-    {
-        var dialog = new WorkbenchPathPicker(WorkbenchPathPicker.Mode.SaveFile)
-        {
-            Filter = UiText.Get("Markdown 文件 (*.md)|*.md"),
-            DefaultExt = ".md",
-            FileName = fileName
-        };
-        if (dialog.ShowDialog(owner) != true)
-            return "";
-        try
-        {
-            await File.WriteAllTextAsync(dialog.FileName, markdown, Encoding.UTF8);
-            return UiText.Format("已导出 {0}", Path.GetFileName(dialog.FileName));
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return UiText.Format("无法导出报告。{0}", error.Message);
-        }
     }
 
     private void UpdateControls()

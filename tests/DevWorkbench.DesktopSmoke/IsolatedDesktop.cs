@@ -6,13 +6,14 @@ using System.Text;
 
 internal static class IsolatedDesktop
 {
-    internal static int Run(string publish, string output)
+    internal static int Run(string publish, string output, bool extended)
     {
         var desktopName = $"DevWorkbenchSmoke-{Guid.NewGuid():N}";
         var outputDirectory = Directory.CreateDirectory(Path.GetFullPath(output)).FullName;
         var log = Path.Combine(outputDirectory, $"{desktopName}.log");
         var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Unknown smoke test executable.");
-        var command = new StringBuilder($"\"{executable}\" --desktop-worker {desktopName} \"{log}\" " +
+        var mode = extended ? "--extended-worker" : "--desktop-worker";
+        var command = new StringBuilder($"\"{executable}\" {mode} {desktopName} \"{log}\" " +
             $"\"{Path.Join(Path.GetFullPath(publish), ".")}\" \"{Path.Join(outputDirectory, ".")}\"");
         const uint desktopAccess = 0x01FF;
         var desktop = CreateDesktop(desktopName, IntPtr.Zero, IntPtr.Zero, 0, desktopAccess, IntPtr.Zero);

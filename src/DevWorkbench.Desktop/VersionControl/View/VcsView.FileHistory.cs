@@ -74,7 +74,7 @@ public partial class VcsView
         AddMenuItem(menu, "Save", UiText.Get("另存为…"),
             async () => await SaveRepositoryFileAsync(repository, UiText.Get("另存为…"), entry.File.DisplayName,
                 UiText.Get("所有文件 (*.*)|*.*"),
-                (output, token) => VcsReader.ExportHistoryFileAsync(repository, entry.Version, output, token)), exists);
+                (output, token) => VcsHistoryFiles.ExportHistoryFileAsync(repository, entry.Version, output, token)), exists);
         menu.Items.Add(new Separator());
         AddMenuItem(menu, "CopyId", UiText.Get(git ? "复制提交 SHA" : "复制修订号"),
             () => CopyContextText(entry.Commit.Id), shortcut: "Ctrl+C");

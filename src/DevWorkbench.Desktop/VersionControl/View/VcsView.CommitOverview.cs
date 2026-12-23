@@ -92,8 +92,8 @@ public partial class VcsView
                 timeout.CancelAfter(TimeSpan.FromSeconds(25));
                 var text = await Task.Run(async () =>
                 {
-                    var patch = await VcsReader.PatchAsync(row.Repository, row.File, row.Commit, timeout.Token, row.Parent);
-                    return VcsReader.DisplayPatch(patch, encoding, row.Repository.Kind, out _);
+                    var patch = await PatchPreview.PatchAsync(row.Repository, row.File, row.Commit, timeout.Token, row.Parent);
+                    return PatchPreview.DisplayPatch(patch, encoding, row.Repository.Kind, out _);
                 }, timeout.Token);
                 if (!token.IsCancellationRequested)
                     row.Preview = string.IsNullOrWhiteSpace(text) ? UiText.Get("此文件没有可显示的文本差异。") : text;

@@ -24,14 +24,14 @@ internal static class AiCodeReview
         {
             token.ThrowIfCancellationRequested();
             var patch = comparison is null
-                ? await VcsReader.PatchAsync(repository, file, commit, token, parent)
-                : await VcsReader.ComparePatchAsync(repository, comparison, file, token);
+                ? await PatchPreview.PatchAsync(repository, file, commit, token, parent)
+                : await PatchPreview.ComparePatchAsync(repository, comparison, file, token);
             if (!patch.IsRaw || string.IsNullOrWhiteSpace(patch.Content))
             {
                 skipped.Add(file.Label);
                 continue;
             }
-            var text = VcsReader.DisplayPatch(patch, encoding, repository.Kind, out var decodingErrors);
+            var text = PatchPreview.DisplayPatch(patch, encoding, repository.Kind, out var decodingErrors);
             if (decodingErrors)
             {
                 skipped.Add(file.Label);
@@ -40,6 +40,7 @@ internal static class AiCodeReview
             if (file.SourceCommit is { } source)
                 input.AppendLine($"Revision: {source.Id}");
             var entry = $"File: {file.Label} ({file.Group}){Environment.NewLine}{text}{Environment.NewLine}";
+            CheckCapacity((long)input.Length + entry.Length);
             input.Append(entry);
         }
         if (skipped.Count > 0)
@@ -47,6 +48,12 @@ internal static class AiCodeReview
         if (input.Length == 0)
             throw new InvalidDataException(UiText.Get("没有可审查的文本差异。"));
         return input.ToString();
+    }
+
+    internal static void CheckCapacity(long length)
+    {
+        if (length > 2 * 1024 * 1024)
+            throw new InvalidDataException(UiText.Get("审查内容超过容量，请缩小选择范围。"));
     }
 
     internal static async Task TestConnectionAsync(AiReviewProfile profile, CancellationToken token)
@@ -81,7 +88,7 @@ internal static class AiCodeReview
         AiServiceClient.SendAsync(profile, patch, SystemPrompt(language), ParseReview, token, client);
 
     internal static byte[] CreateRequestBody(AiReviewProfile profile, AiReviewModel model, string patch, string language) =>
-        AiServiceClient.CreateRequestBodyWithPrompt(profile, model, patch, SystemPrompt(language));
+        AiProtocolRequest.Serialize(profile, model, patch, SystemPrompt(language));
 
     private static string SystemPrompt(string language) => $$"""
         Review the source diff for actionable bugs, regressions, and missing edge cases caused by the change.

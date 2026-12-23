@@ -3,7 +3,6 @@ using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
-using System.Windows;
 using System.Windows.Media.Imaging;
 using DevWorkbench.Core;
 
@@ -14,7 +13,7 @@ internal sealed record ImagePreviewSide(BitmapSource? Bitmap, int Width = 0, int
 
 internal sealed record ImagePreviewPair(ImagePreviewSide Before, ImagePreviewSide After);
 
-internal static partial class VcsReader
+internal static class VcsImages
 {
     private const int ImagePreviewLimit = 12 * 1024 * 1024;
     private const int ImageMaxPreviewEdge = 2048;
@@ -30,7 +29,7 @@ internal static partial class VcsReader
         (HistoryFileVersion? Before, HistoryFileVersion? After) history, bool toWorkingTree,
         ImagePreviewPair? previous, CancellationToken token)
     {
-        var (before, after, readWorkingFile) = ComparisonSources(repository, file, history, toWorkingTree);
+        var (before, after, readWorkingFile) = VcsFileComparison.ComparisonSources(repository, file, history, toWorkingTree);
         string? lfsObjects = null;
         var left = await ReadSideAsync(before, false, previous?.Before);
         var right = await ReadSideAsync(after, readWorkingFile, previous?.After);
@@ -50,7 +49,7 @@ internal static partial class VcsReader
                 if (working)
                     await ReadWorkingImageAsync(repository, file.Path, bytes, limit, token);
                 else
-                    await ExportHistoryFileAsync(repository, version!, bytes, token, previewLimit: limit);
+                    await VcsHistoryFiles.ExportHistoryFileAsync(repository, version!, bytes, token, previewLimit: limit);
 
                 token.ThrowIfCancellationRequested();
                 var lfs = repository.Kind == RepositoryKind.Git ? ParseImagePointer(bytes) : null;
@@ -66,7 +65,7 @@ internal static partial class VcsReader
                     bytes.SetLength(0);
                     try
                     {
-                        await using var input = OpenPreviewFile(lfsObjects, objectPath);
+                        await using var input = WorkingFileAccess.OpenPreviewFile(lfsObjects, objectPath);
                         if (input.Length != pointer.Size)
                             throw new InvalidDataException(UiText.Get("本地 Git LFS 图片大小与指针不符。"));
                         await CopyImageAsync(input, bytes, limit, token);
@@ -119,7 +118,7 @@ internal static partial class VcsReader
 
     private static async Task ReadWorkingImageAsync(VcsRepository repository, string name, Stream output, int limit, CancellationToken token)
     {
-        await using var input = OpenWorkingPreview(repository, name);
+        await using var input = WorkingFileAccess.OpenWorkingPreview(repository, name);
         await CopyImageAsync(input, output, limit, token);
     }
 
@@ -134,24 +133,6 @@ internal static partial class VcsReader
                 throw new InvalidDataException(UiText.Format("图片超过 {0} MiB 预览上限。", limit / (1024 * 1024)));
             await output.WriteAsync(buffer.AsMemory(0, count), token);
         }
-    }
-
-    private static FileStream OpenWorkingPreview(VcsRepository repository, string name) =>
-        OpenPreviewFile(repository.Path, name);
-
-    private static FileStream OpenPreviewFile(string directory, string name)
-    {
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        var path = Path.GetFullPath(name, root);
-        var relative = Path.GetRelativePath(root, path);
-        if (Path.IsPathRooted(relative) || relative is "." or ".."
-            || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            throw new InvalidDataException(UiText.Get("路径不在当前工作目录内。"));
-        for (var candidate = path; !candidate.Equals(root, StringComparison.OrdinalIgnoreCase); candidate = Path.GetDirectoryName(candidate)!)
-            if (File.GetAttributes(candidate).HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException(UiText.Get("此路径包含链接，无法预览正文。"));
-        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-            bufferSize: 8192, FileOptions.Asynchronous | FileOptions.SequentialScan);
     }
 
     private static ImagePreviewSide DecodeImage(MemoryStream bytes, string digest)
@@ -179,79 +160,5 @@ internal static partial class VcsReader
         image.EndInit();
         image.Freeze();
         return new(image, width, height, digest, Reduced: reduce);
-    }
-}
-
-public partial class VcsView
-{
-    private ImagePreviewPair? _imagePreview;
-
-    private async Task LoadImagePreviewAsync(VcsRepository repository, VcsChange file, VcsCommit? commit,
-        string? parent, RevisionPair? pair, string comparison, bool keepPreview, bool moved)
-    {
-        keepPreview = keepPreview && _imagePreview is not null && _diffFileLabel == file.Label
-            && (moved || _diffComparison == comparison);
-
-        if (!keepPreview)
-        {
-            ResetDiff(UiText.Get("正在读取图片…"));
-            FilesList(file).ScrollIntoView(file);
-            SetDiffTitle(file);
-        }
-        SelectImageSurface(true);
-        _diffComparison = comparison;
-        var history = file.Area == ChangeArea.History ? HistoryFileVersions(repository, file, commit, parent, pair) : default;
-        var previous = _imagePreview;
-        await _read.RunAsync(token => VcsReader.ReadImageComparisonAsync(repository, file, history,
-            pair?.ToWorkingTree == true, previous, token), images =>
-        {
-            DiffStatus.Text = comparison;
-            DiffStatus.ToolTip = null;
-            if (ReferenceEquals(_imagePreview, images))
-                return;
-            _imagePreview = images;
-            RenderImagePreview();
-            UpdateDiffFocusButton();
-        }, message =>
-        {
-            if (moved)
-                ResetDiff(message);
-            else if (keepPreview)
-                DiffStatus.ToolTip = message;
-            else
-                DiffStatus.Text = message;
-        }, defer: !keepPreview && IsRapidSelection(ref _lastFileRead));
-    }
-
-    private void SelectImageSurface(bool visible)
-    {
-        ImagePreviewHost.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        UpdateFileComparisonSurface();
-    }
-
-    private void ClearImagePreview()
-    {
-        _imagePreview = null;
-        if (ImagePreviewHost.Content is ImageComparisonView view)
-            view.CancelAnalysis();
-        ImagePreviewHost.Content = null;
-        ImageMode.Visibility = Visibility.Collapsed;
-        SelectImageSurface(false);
-    }
-
-    private void ChangeImageMode(object sender, System.Windows.Controls.SelectionChangedEventArgs e) => RenderImagePreview();
-
-    private void RenderImagePreview()
-    {
-        if (_imagePreview is not { } images)
-            return;
-
-        var both = images.Before.Bitmap is not null && images.After.Bitmap is not null;
-        ImageMode.Visibility = both ? Visibility.Visible : Visibility.Collapsed;
-        var mode = both ? (ImageComparisonMode)Math.Max(0, ImageMode.SelectedIndex) : ImageComparisonMode.SideBySide;
-        if (ImagePreviewHost.Content is ImageComparisonView view)
-            view.Show(images, mode);
-        else
-            ImagePreviewHost.Content = new ImageComparisonView(images, mode);
     }
 }

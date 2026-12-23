@@ -22,6 +22,7 @@ internal static class AiProtocolResponse
 
     private static string? ReadProtocolText(JsonElement root, AiReviewProtocol protocol)
     {
+        if (root.ValueKind != JsonValueKind.Object) throw InvalidResponse();
         switch (protocol)
         {
             case AiReviewProtocol.OpenAiChatCompletions:
@@ -78,6 +79,7 @@ internal static class AiProtocolResponse
         var text = new StringBuilder();
         foreach (var item in root.EnumerateArray())
         {
+            if (item.ValueKind != JsonValueKind.Object) throw InvalidResponse();
             var container = item;
             if (containerProperty.Length > 0 && (!item.TryGetProperty(containerProperty, out container)
                 || container.ValueKind != JsonValueKind.Array))
@@ -178,4 +180,45 @@ internal static class AiProtocolResponse
 
     internal static InvalidDataException InvalidResponse() =>
         new(UiText.Get("AI 未返回有效的审查报告。"));
+
+    internal static AiReviewModel[] ParseModels(byte[] bytes)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(bytes);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("data", out var entries)
+                && !document.RootElement.TryGetProperty("models", out entries))
+                throw new InvalidDataException(UiText.Get("模型列表响应格式无效。"));
+            if (entries.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException(UiText.Get("模型列表响应格式无效。"));
+            var root = document.RootElement;
+            if ((root.TryGetProperty("has_more", out var more) && more.ValueKind == JsonValueKind.True)
+                || !string.IsNullOrEmpty(StringProperty(root, "nextPageToken"))
+                || !string.IsNullOrEmpty(StringProperty(root, "next_cursor")))
+                throw new InvalidDataException(UiText.Get("服务返回了多页模型，请手动添加所需模型。"));
+            return entries.EnumerateArray().Select(entry =>
+            {
+                if (entry.ValueKind != JsonValueKind.Object) throw AiProtocolResponse.InvalidResponse();
+                var id = StringProperty(entry, "id") ?? StringProperty(entry, "name");
+                if (id?.StartsWith("models/", StringComparison.Ordinal) == true)
+                    id = id["models/".Length..];
+                if (string.IsNullOrWhiteSpace(id))
+                    return null;
+                return new AiReviewModel(id,
+                    StringProperty(entry, "display_name") ?? StringProperty(entry, "displayName") ?? "",
+                    IntProperty(entry, "context_length") ?? IntProperty(entry, "inputTokenLimit"),
+                    IntProperty(entry, "max_output_tokens") ?? IntProperty(entry, "outputTokenLimit"));
+            }).Where(model => model is not null).Cast<AiReviewModel>().DistinctBy(model => model.Id, StringComparer.Ordinal).ToArray();
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException(UiText.Get("模型列表响应格式无效。"));
+        }
+
+        static string? StringProperty(JsonElement element, string property) =>
+            element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        static int? IntProperty(JsonElement element, string property) =>
+            element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
+    }
 }

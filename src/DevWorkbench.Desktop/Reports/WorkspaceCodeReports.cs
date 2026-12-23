@@ -15,10 +15,10 @@ internal sealed class WorkspaceCodeReports(WorkspaceRecord workspace, string dat
     private string Current => Path.Combine(_root, "current.md");
     private string State => Path.Combine(_root, "current.json");
 
-    private sealed record ReportState(string Scope, string EvidenceHash, string? ReportHash, string? InputHash = null);
+    private sealed record ReportState(string Scope, string EvidenceHash, string? ReportHash, string? InputHash = null, Guid? Generation = null);
     internal sealed record SavedReport(string Evidence, string Report, CodeReportSnapshot? Snapshot, string? Warning);
 
-    internal static string InputHash(IEnumerable<CodeReportRange> ranges, CodeReportFilters filters, DiffEncoding encoding)
+    internal static string InputHash(IEnumerable<CodeReportRange> ranges, DiffFilters filters, DiffEncoding encoding)
     {
         var targets = ranges.Where(range => range.Repository.Kind == RepositoryKind.Svn)
             .OrderBy(range => range.Path, StringComparer.OrdinalIgnoreCase)
@@ -31,7 +31,7 @@ internal sealed class WorkspaceCodeReports(WorkspaceRecord workspace, string dat
         return Hash(JsonSerializer.Serialize(new { scope = Scope(ranges, filters), encoding, targets }));
     }
 
-    internal static string Scope(IEnumerable<CodeReportRange> ranges, CodeReportFilters filters)
+    internal static string Scope(IEnumerable<CodeReportRange> ranges, DiffFilters filters)
     {
         var projects = ranges.Select(range => new
         {
@@ -91,16 +91,18 @@ internal sealed class WorkspaceCodeReports(WorkspaceRecord workspace, string dat
         return File.ReadAllText(file.FullName);
     }
 
-    internal SavedReport? Restore(IReadOnlyList<CodeReportRange> ranges, CodeReportFilters filters,
+    internal SavedReport? Restore(IReadOnlyList<CodeReportRange> ranges, DiffFilters filters,
         DiffEncoding encoding, CancellationToken token)
     {
         CheckFolders(false);
         if (!File.Exists(State)) return null;
+        // Keep this generation alive by denying replacement of its manifest while reading.
+        using var reader = File.Open(State, FileMode.Open, FileAccess.Read, FileShare.Read);
         var state = JsonSerializer.Deserialize<ReportState>(Read(new FileInfo(State)));
         if (state is null || state.Scope != Scope(ranges, filters)
             || (state.InputHash is not null && state.InputHash != InputHash(ranges, filters, encoding)))
             return null;
-        var evidence = Read(new FileInfo(Evidence));
+        var evidence = Read(new FileInfo(Versioned(Evidence, state.Generation)));
         if (Hash(evidence) != state.EvidenceHash)
             throw new InvalidDataException(UiText.Get("无法读取报告文件。"));
         var report = "";
@@ -109,7 +111,7 @@ internal sealed class WorkspaceCodeReports(WorkspaceRecord workspace, string dat
         {
             try
             {
-                var saved = Read(new FileInfo(Current));
+                var saved = Read(new FileInfo(Versioned(Current, state.Generation)));
                 if (Hash(saved) != state.ReportHash)
                     throw new InvalidDataException(UiText.Get("无法读取报告文件。"));
                 report = saved;
@@ -122,22 +124,79 @@ internal sealed class WorkspaceCodeReports(WorkspaceRecord workspace, string dat
         CodeReportSnapshot? snapshot = null;
         try { snapshot = new CodeReportEvidenceReader(evidence).Read(ranges, encoding, token); }
         catch (InvalidDataException) { warning = UiText.Get("已恢复预览，差异格式不兼容，请重新采集。"); }
+        // Older reports may have collected a rename whose other path was excluded.
+        if (snapshot?.Projects.Any(project => project.Files.Any(entry =>
+                entry.Diff is not null && filters.Excludes(entry.File))) == true)
+            return null;
         return new(evidence, report, snapshot, warning);
     }
 
-    internal void Save(CodeReportSnapshot snapshot, CodeReportFilters filters, string? report)
+    internal string? TrySave(CodeReportSnapshot snapshot, DiffFilters filters, string? report)
+    {
+        try
+        {
+            Save(snapshot, filters, report);
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return UiText.Format("工作区保存失败，仍可导出 Markdown。{0}", error.Message);
+        }
+    }
+
+    private void Save(CodeReportSnapshot snapshot, DiffFilters filters, string? report)
     {
         var ranges = snapshot.Projects.Select(project => project.Range).ToArray();
+        var generation = Guid.NewGuid();
         var state = new ReportState(Scope(ranges, filters), Hash(snapshot.Markdown),
-            report is null ? null : Hash(report), InputHash(ranges, filters, snapshot.Encoding));
+            report is null ? null : Hash(report), InputHash(ranges, filters, snapshot.Encoding), generation);
         CheckFolders(true);
-        if (report is not null)
+        // Serialize the manifest swap and cleanup across desktop instances.
+        using var writer = new FileStream(Path.Combine(_root, "current.lock"), FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        var nextReport = Versioned(Current, generation);
+        var nextEvidence = Versioned(Evidence, generation);
+        var history = Path.Combine(History, $"release-report-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{generation:N}.md");
+        try
         {
-            Write(Path.Combine(History, $"release-report-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.md"), report);
-            Write(Current, report);
+            Write(nextEvidence, snapshot.Markdown);
+            if (report is not null)
+            {
+                Write(nextReport, report);
+                Write(history, report);
+            }
+            Write(State, JsonSerializer.Serialize(state));
         }
-        Write(Evidence, snapshot.Markdown);
-        Write(State, JsonSerializer.Serialize(state));
+        catch
+        {
+            Remove(history);
+            Remove(nextReport);
+            Remove(nextEvidence);
+            throw;
+        }
+
+        // Keep only the active generation. Concurrent readers hold a shared lock.
+        foreach (var prefix in new[] { "current", "evidence" })
+        {
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(_root, prefix + "-*.md"))
+                    if (file != nextReport && file != nextEvidence &&
+                        Guid.TryParseExact(Path.GetFileNameWithoutExtension(file)[(prefix.Length + 1)..], "N", out _))
+                        Remove(file);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static string Versioned(string path, Guid? generation) => generation is { } id
+        ? Path.Combine(Path.GetDirectoryName(path)!, $"{Path.GetFileNameWithoutExtension(path)}-{id:N}.md")
+        : path;
+
+    private static void Remove(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private static void Write(string path, string text)

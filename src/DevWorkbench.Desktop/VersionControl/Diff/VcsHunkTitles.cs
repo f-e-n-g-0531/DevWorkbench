@@ -3,7 +3,7 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
-internal static partial class VcsReader
+internal static class VcsHunkTitles
 {
     internal static async Task CompleteHunkTitlesAsync(VcsRepository repository, VcsPatch patch, DiffLine[] lines,
         DiffEncoding encoding, CancellationToken token)

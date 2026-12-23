@@ -14,7 +14,7 @@ internal sealed class CodeReportEvidenceReader(string markdown)
     internal CodeReportSnapshot Read(IEnumerable<CodeReportRange> ranges, DiffEncoding encoding, CancellationToken token)
     {
         var remaining = ranges.ToDictionary(range =>
-            $"## {VcsReader.MarkdownText(range.Path)} · {range.Repository.KindLabel}", StringComparer.Ordinal);
+            $"## {ReportMarkdown.MarkdownText(range.Path)} · {range.Repository.KindLabel}", StringComparer.Ordinal);
         var projects = new List<CodeReportProjectEvidence>();
         Require(Line() is "# 代码变更报告" or "# Code Change Report");
         SkipBlank();
@@ -64,13 +64,13 @@ internal sealed class CodeReportEvidenceReader(string markdown)
         SkipBlank();
         foreach (var project in projects)
         {
-            Require(Line() == "### " + VcsReader.MarkdownText(project.Range.Path));
+            Require(Line() == "### " + ReportMarkdown.MarkdownText(project.Range.Path));
             SkipBlank();
             for (var i = 0; i < project.Files.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
                 var entry = project.Files[i];
-                var prefix = $"{entry.Id} · {VcsReader.MarkdownText(entry.File.Label)} · ";
+                var prefix = $"{entry.Id} · {ReportMarkdown.MarkdownText(entry.File.Label)} · ";
                 var header = Line();
                 Require(header.StartsWith(prefix, StringComparison.Ordinal));
                 var status = header[prefix.Length..] switch

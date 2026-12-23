@@ -65,6 +65,7 @@ DevWorkbench 是面向 Windows 的工程工作台，用于在同一个工作区�
 
 ### 项目贡献者和维护者
 
+- [项目代码规范](docs/coding-standards.md) 统一功能开发、重构和代码审查中的模块划分、文件拆分与依赖管理标准。
 - [代码结构](docs/architecture.md) 说明工程边界、模块职责和数据流。
 - [Windows 构建、验证与发布](docs/build-and-release.md) 说明本地构建、验收、CI 和发布流程。
 

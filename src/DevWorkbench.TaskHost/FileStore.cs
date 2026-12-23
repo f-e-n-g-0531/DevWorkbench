@@ -29,8 +29,16 @@ internal sealed class FileStore
         var definition = JsonSerializer.Serialize(request.Definition, Wire.Json);
         var (fileId, length, hash) = await WriteAsync(source, request.Length, token).ConfigureAwait(false);
         var record = new DiffSnapshotRecord(request.Id, request.Definition, hash, length, DateTimeOffset.UtcNow);
-        if (state.TryAddSnapshot(record, fileId, definition))
-            return record;
+        try
+        {
+            if (state.TryAddSnapshot(record, fileId, definition))
+                return record;
+        }
+        catch
+        {
+            RemoveUnreferenced(fileId);
+            throw;
+        }
 
         DeleteTemporaryFile(BlobPath(fileId));
         var existing = state.GetSnapshot(request.Id)!;
@@ -48,8 +56,23 @@ internal sealed class FileStore
 
         var (id, length, hash) = await WriteAsync(source, null, token).ConfigureAwait(false);
         var record = new EvidenceRecord(id, taskId, kind, name, hash, length, DateTimeOffset.UtcNow);
-        state.AddEvidence(record);
+        try { state.AddEvidence(record); }
+        catch
+        {
+            RemoveUnreferenced(id);
+            throw;
+        }
         return record;
+    }
+
+    private void RemoveUnreferenced(Guid id)
+    {
+        // If the transaction outcome is unknown, defer cleanup to startup reconciliation.
+        try
+        {
+            if (!state.ReferencedFileIds().Contains(id)) DeleteTemporaryFile(BlobPath(id));
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException) { }
     }
 
     internal async Task<(FileIntegrity Integrity, FileStream? Body)> OpenVerifiedAsync(
@@ -92,7 +115,7 @@ internal sealed class FileStore
             await using (var file = OpenBlob(partial, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
                 if (expectedLength is long count)
-                    await Wire.CopyExactlyAsync(source, file, count, token).ConfigureAwait(false);
+                    await Wire.CopyExactlyAsync(source, file, count, token, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                 else
                     await source.CopyToAsync(file, token).ConfigureAwait(false);
 

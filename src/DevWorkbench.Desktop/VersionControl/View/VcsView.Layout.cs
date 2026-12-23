@@ -8,9 +8,6 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed record CommitOverviewData(string Author, string Authored, string Committer, string Committed,
-    string Revision, string[] References, string Message);
-
 internal sealed record CommitDraft(string Subject, string Description, string Separator = "\n\n")
 {
     public string Message => Description.Length == 0 ? Subject : Subject + Separator + Description;

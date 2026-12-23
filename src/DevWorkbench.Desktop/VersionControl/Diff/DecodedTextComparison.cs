@@ -127,14 +127,16 @@ internal static class DecodedTextComparison
     {
         // Bound worst-case edit distance on unrelated generated files. Preserve the
         // matching prefix/suffix and show the whole changed region in that case.
+        bool Same(string x, string y) => x == y || ignoreWhitespace && RemoveSpaces(x) == RemoveSpaces(y);
         int start = 0, endA = a.Count, endB = b.Count;
-        while (start < Math.Min(endA, endB) && a[start] == b[start]) start++;
-        while (endA > start && endB > start && a[endA - 1] == b[endB - 1])
+        while (start < Math.Min(endA, endB) && Same(a[start], b[start])) start++;
+        while (endA > start && endB > start && Same(a[endA - 1], b[endB - 1]))
         {
             endA--;
             endB--;
         }
         token.ThrowIfCancellationRequested();
+        if (start == endA && start == endB) return [];
         if (start == endA || start == endB || (endA - start) + (endB - start) > 12_000)
             return [new DiffBlock(start, endA - start, start, endB - start)];
 

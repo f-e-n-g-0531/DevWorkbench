@@ -81,6 +81,9 @@ public sealed class TaskHostClient(HostProfile profile)
     public Task<WorkspaceRecord?> ReopenWorkspaceAsync(Guid id, CancellationToken token = default) =>
         transport.CallAsync<WorkspaceRecord?>(Wire.Operation.WorkspaceReopen, new Wire.IdRequest(id), token);
 
+    public Task<WorkspaceRecord?> InspectWorkspaceAsync(Guid id, CancellationToken token = default) =>
+        transport.CallAsync<WorkspaceRecord?>(Wire.Operation.WorkspaceInspect, new Wire.IdRequest(id), token);
+
     public Task<WorkspaceRecord[]> ListRecentWorkspacesAsync(CancellationToken token = default) =>
         transport.CallAsync<WorkspaceRecord[]>(Wire.Operation.WorkspaceRecent, null, token);
 

@@ -7,6 +7,8 @@ namespace DevWorkbench.TaskHost;
 internal sealed class HostServer(HostProfile profile, StateStore state, WorkspaceService workspaces, FileStore files,
     TaskQueue queue, HostInfo info, CancellationTokenSource stop)
 {
+    private readonly SemaphoreSlim _uploads = new(12, 12);
+
     internal async Task ServeAsync()
     {
         while (!stop.IsCancellationRequested)
@@ -37,9 +39,15 @@ internal sealed class HostServer(HostProfile profile, StateStore state, Workspac
                     SnapshotValidation.Validate(create);
                     if (JsonSerializer.SerializeToUtf8Bytes(create.Definition, Wire.Json).Length > 512 * 1024)
                         throw new ArgumentException("Snapshot metadata exceeds 512 KiB.");
-                    await ReplyAsync(pipe, true, token).ConfigureAwait(false);
-                    var snapshot = await files.AddSnapshotAsync(create, pipe, token).ConfigureAwait(false);
-                    await ReplyAsync(pipe, snapshot, token).ConfigureAwait(false);
+                    if (!_uploads.Wait(0))
+                        throw new HostRequestException("host_busy", "Too many concurrent uploads. Retry later.");
+                    try
+                    {
+                        await ReplyAsync(pipe, true, token).ConfigureAwait(false);
+                        var snapshot = await files.AddSnapshotAsync(create, pipe, token).ConfigureAwait(false);
+                        await ReplyAsync(pipe, snapshot, token).ConfigureAwait(false);
+                    }
+                    finally { _uploads.Release(); }
                     return;
                 case Wire.Operation.SnapshotRead:
                     await ReadSnapshotAsync(pipe, Wire.Unpack<Wire.ReadFile>(request.Data), token).ConfigureAwait(false);
@@ -96,6 +104,7 @@ internal sealed class HostServer(HostProfile profile, StateStore state, Workspac
         Wire.Operation.Ping => info,
         Wire.Operation.WorkspaceOpen => workspaces.Open(Wire.Unpack<Wire.OpenWorkspace>(request.Data).Path),
         Wire.Operation.WorkspaceReopen => workspaces.Reopen(ReadId(request)),
+        Wire.Operation.WorkspaceInspect => workspaces.Inspect(ReadId(request)),
         Wire.Operation.WorkspaceRecent => workspaces.Recent(),
         Wire.Operation.TaskSubmit => queue.Submit(Wire.Unpack<SubmitTaskRequest>(request.Data)),
         Wire.Operation.TaskGet => state.GetTask(ReadId(request)),

@@ -1,3 +1,5 @@
+using System.IO;
+using System.IO.Compression;
 using System.Text;
 using DevWorkbench.Desktop;
 
@@ -35,6 +37,23 @@ internal static class FileComparisonChecks
             || DecodedTextComparison.Decode([0, 0, 0, 1, 0, 0, 2, 3], DiffEncoding.Auto) is not null
             || !new VcsPatch("Cannot display: file marked as a binary type.\n").IsBinary)
             throw new InvalidOperationException("Binary and BOM-less script detection failed.");
+
+        static FileComparisonSide Document(int count)
+        {
+            using var stream = new MemoryStream();
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+            using (var writer = new StreamWriter(zip.CreateEntry("content.xml").Open()))
+                writer.Write($"""
+                    <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                        xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+                        <office:body><text:p>a<text:s text:c="{count}"/>b<text:tab/>c<text:line-break/>d</text:p></office:body>
+                    </office:document>
+                    """);
+            return new(stream.Length, "present", stream.ToArray());
+        }
+        var row = StructuredFileComparison.Compare(FileComparisonFormat.OpenDocument, Document(1), Document(2), default).Single();
+        if (row.Before != "a b\tc\nd" || row.After != "a  b\tc\nd")
+            throw new InvalidOperationException("OpenDocument explicit whitespace was lost.");
 
         static FileComparisonSide Side(Encoding encoding, string text)
         {

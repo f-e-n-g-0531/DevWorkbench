@@ -4,7 +4,7 @@ using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
-internal sealed record ReportScan(VcsRepository[] Repositories, CodeReportFilters Filters, string? FilterWarning,
+internal sealed record ReportScan(VcsRepository[] Repositories, DiffFilters Filters, string? FilterWarning,
     Dictionary<string, CodeReportSelection> Selections, WorkspaceCodeReports.SavedReport? Saved, string? ReportWarning);
 
 internal sealed class ReportWorkspace(RepositoryPreferences preferences, RepositoryCredentials credentials,
@@ -20,9 +20,9 @@ internal sealed class ReportWorkspace(RepositoryPreferences preferences, Reposit
         var reports = Reports(workspace);
         var repositories = VcsReader.Discover(workspace.Path, depth, token)
             .Select(repository => repository with { Credentials = credentials }).ToArray();
-        CodeReportFilters filters;
+        DiffFilters filters;
         string? warning = null;
-        try { filters = CodeReportFilters.Load(workspace.Path); }
+        try { filters = DiffFilters.Load(workspace.Path); }
         catch (Exception error) when (error is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
         {
             filters = new();

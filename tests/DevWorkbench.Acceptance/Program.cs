@@ -32,6 +32,16 @@ try
     var productionWorkspace = await production.OpenWorkspaceAsync(workspacePath, token);
     await ExpectError("task_kind_unavailable", () => production.SubmitTaskAsync(
         new(Guid.NewGuid(), productionWorkspace.Id, "test.controlled"), token));
+    for (var i = 0; i < 21; i++)
+        await production.OpenWorkspaceAsync(Directory.CreateDirectory(Path.Combine(root, $"extra-{i}")).FullName, token);
+    Require(!(await production.ListRecentWorkspacesAsync(token)).Any(item => item.Id == productionWorkspace.Id),
+        "Workspace remained in recents.");
+    Directory.Move(workspacePath, workspacePath + "-original");
+    Directory.CreateDirectory(workspacePath);
+    Require((await production.InspectWorkspaceAsync(productionWorkspace.Id, token))?.Availability == WorkspaceAvailability.Replaced,
+        "Replaced workspace outside recent list was not detected.");
+    Directory.Delete(workspacePath);
+    Directory.Move(workspacePath + "-original", workspacePath);
     await production.ShutdownAsync(token);
     Passed("production executable, client-managed startup, test handler isolation and shutdown");
 }
@@ -110,6 +120,50 @@ try
 
     var definition = new DiffSnapshotDefinition(new(RepositoryKind.Git, "local-git-common-dir:test-repo"),
         new GitComparison(new string('b', 40), new string('a', 40), 2), ["src/old.cs", "src/new.cs"]);
+    var paged = NewTask(workspace.Id, "pages");
+    await client.SubmitTaskAsync(paged, token);
+    var pageNames = new List<string>();
+    Guid? cursor = null;
+    while (pageNames.Count < 15)
+    {
+        var evidencePage = await client.ListEvidenceAsync(paged.Id, cursor, 3, token);
+        if (evidencePage.Length == 0)
+        {
+            var task = await client.GetTaskAsync(paged.Id, token);
+            Require(task?.Status != WorkTaskStatus.Failed, "Evidence task failed.");
+            await Task.Delay(10, token);
+            continue;
+        }
+        pageNames.AddRange(evidencePage.Select(item => item.Name));
+        cursor = evidencePage[^1].Id;
+    }
+    Require(pageNames.SequenceEqual(Enumerable.Range(0, 15).Select(i => $"page-{i}")), "Evidence publication order changed.");
+    using (var hold = CancellationTokenSource.CreateLinkedTokenSource(token))
+    {
+        var pending = new List<Task<DiffSnapshotRecord>>();
+        try
+        {
+            for (var i = 0; i < 12; i++)
+            {
+                var blocked = new PausedUpload();
+                var upload = client.CreateSnapshotAsync(Guid.NewGuid(), definition, blocked, 1, hold.Token);
+                pending.Add(upload);
+                if (await Task.WhenAny(upload, blocked.Started.Task) == upload) await upload;
+            }
+            using var probe = CancellationTokenSource.CreateLinkedTokenSource(token);
+            probe.CancelAfter(TimeSpan.FromSeconds(5));
+            await ExpectError("host_busy", () => client.CreateSnapshotAsync(Guid.NewGuid(), definition,
+                new MemoryStream([1]), 1, probe.Token));
+            await client.PingAsync(probe.Token);
+        }
+        finally
+        {
+            hold.Cancel();
+            try { await Task.WhenAll(pending); }
+            catch (OperationCanceledException) { }
+        }
+    }
+    Console.WriteLine("PASS: evidence publication order and control capacity during 12 idle uploads");
     var body = new byte[3 * 1024 * 1024 + 7]; // Greater than the IPC metadata frame limit.
     new Random(42).NextBytes(body);
     var gitId = Guid.NewGuid();
@@ -351,3 +405,15 @@ static void Require(bool condition, string message)
 }
 
 static void Passed(string behavior) => Console.WriteLine($"PASS {behavior}");
+
+sealed class PausedUpload : MemoryStream
+{
+    internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public override bool CanSeek => false;
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        Started.TrySetResult();
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+        return 0;
+    }
+}

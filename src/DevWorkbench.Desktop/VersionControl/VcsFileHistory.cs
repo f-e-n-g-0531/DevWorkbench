@@ -13,7 +13,7 @@ internal sealed record FileHistoryEntry(VcsCommit Commit, VcsChange File, string
     internal HistoryFileVersion Version => new(Commit.Id, File.Path, SvnUrl);
 }
 
-internal static partial class VcsReader
+internal static class VcsFileHistory
 {
     internal static async Task<FileHistoryEntry[]> FileHistoryAsync(VcsRepository repository, HistoryFileVersion start,
         int limit, CancellationToken token)
@@ -50,7 +50,7 @@ internal static partial class VcsReader
             return rows.ToArray();
         }
 
-        var target = await SvnHistoryFileTargetAsync(repository, start, token);
+        var target = await VcsHistoryFiles.SvnHistoryFileTargetAsync(repository, start, token);
         var info = XDocument.Parse(await RepositoryCommand.CheckedAsync(repository, token, "info", "--xml", "--", target));
         var relative = Uri.UnescapeDataString(info.Descendants("relative-url").First().Value.TrimStart('^'));
         var xml = await RepositoryCommand.CheckedAsync(repository, token, "log", "--xml", "-v", "--stop-on-copy", "--limit", count, "--", target);
@@ -64,4 +64,17 @@ internal static partial class VcsReader
                 new(start.Path, status, ChangeArea.History), start.SvnUrl);
         }).ToArray();
     }
+    internal static async Task<string> FolderHistoryAsync(VcsRepository repository, string path, CancellationToken token)
+    {
+        if (repository.Kind == RepositoryKind.Git)
+            return await RepositoryCommand.CheckedAsync(repository, token, "log", "--max-count=100", "--no-notes",
+                "--no-show-signature", "--format=%h  %as  %an  %s", "--", path);
+        var xml = await RepositoryCommand.CheckedAsync(repository, token, "log", "--xml", "--limit", "100", "--", path + "@BASE");
+        return string.Join('\n', XDocument.Parse(xml).Descendants("logentry").Select(entry =>
+            $"r{entry.Attribute("revision")?.Value}  {entry.Element("date")?.Value.Split('T')[0]}  {entry.Element("author")?.Value}  {RepositoryHistory.Subject(entry.Element("msg")?.Value)}"));
+    }
+
+    internal static async Task<string> GitCommitInfoAsync(VcsRepository repository, VcsCommit[] commits, CancellationToken token) =>
+        (await RepositoryCommand.CheckedAsync(repository, token, ["show", "--no-patch", "--no-show-signature", "--no-notes",
+            "--no-decorate", "--no-color", "--format=medium", .. commits.Select(commit => commit.Id), "--"])).TrimEnd();
 }

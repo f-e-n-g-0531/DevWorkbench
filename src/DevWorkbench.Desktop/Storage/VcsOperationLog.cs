@@ -82,7 +82,7 @@ internal sealed class VcsOperationLog(HostProfile profile)
     {
         try
         {
-            return JsonSerializer.Deserialize<VcsOperationEntry[]>(File.ReadAllText(OperationLogPath)) ?? [];
+            return JsonSerializer.Deserialize<VcsOperationEntry?[]>(File.ReadAllText(OperationLogPath))?.OfType<VcsOperationEntry>().ToArray() ?? [];
         }
         catch (FileNotFoundException)
         {

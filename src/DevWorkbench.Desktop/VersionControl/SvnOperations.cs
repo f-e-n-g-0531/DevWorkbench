@@ -1,6 +1,5 @@
 using System.IO;
 using System.Xml.Linq;
-using DevWorkbench.Core;
 
 namespace DevWorkbench.Desktop;
 
@@ -8,7 +7,7 @@ internal sealed record SvnLocation(string Root, string Url, string Revision);
 internal sealed record SvnBrowserEntry(string Name, bool Folder, string Revision, string Author, string Owner);
 internal sealed record SvnListing(SvnLocation Location, string Directory, SvnBrowserEntry[] Entries);
 
-internal static partial class VcsReader
+internal static class SvnOperations
 {
     internal static async Task<SvnLocation> SvnLocationAsync(VcsRepository repository, CancellationToken token)
     {
@@ -77,7 +76,7 @@ internal static partial class VcsReader
                 _ => (string?)remote?.Attribute("props") == "modified" ? "P" : null
             };
             if (status is null) continue;
-            var local = ReadSvnStatus(entry);
+            var local = VcsReader.ReadSvnStatus(entry);
             lines.Add($"{status}   {entry.Attribute("path")?.Value}" +
                 (local is null ? "" : "    " + UiText.Get("（本地也有变更）")));
         }
@@ -104,7 +103,7 @@ internal static partial class VcsReader
 
     internal static async Task<string> ChangeSvnLockAsync(VcsRepository repository, string path, bool unlock, CancellationToken token)
     {
-        RequireLocalWorkingFile(repository, path);
+        WorkingFileAccess.RequireLocalWorkingFile(repository, path);
         var xml = await RepositoryCommand.CheckedAsync(repository, token, "info", "--xml", "--", path + "@");
         var root = XDocument.Parse(xml).Descendants("wcroot-abspath").FirstOrDefault()?.Value;
         if (root is null || !Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).Equals(
@@ -113,12 +112,14 @@ internal static partial class VcsReader
         return await RepositoryCommand.CheckedAsync(repository, token, unlock ? "unlock" : "lock", "--", path + "@");
     }
 
-    internal static async Task<string> ReverseSvnRevisionAsync(VcsRepository repository, string revision, bool preview,
+    internal static async Task<string> ReverseSvnRevisionAsync(VcsRepository repository, string revision, SvnLocation expected, bool preview,
         CancellationToken token)
     {
         if (!long.TryParse(revision, out var number) || number <= 0)
             throw new InvalidDataException(UiText.Get("无效的 SVN 修订号。"));
         var location = await SvnLocationAsync(repository, token);
+        if (location != expected)
+            throw new InvalidDataException(UiText.Get("SVN 工作副本已变化，请重新预演。"));
         string[] options = preview ? ["--dry-run"] : [];
         var output = await RepositoryCommand.CheckedAsync(repository, token, ["merge", .. options, "--accept", "postpone",
             "-c", $"-{number}", "--", location.Url + "@HEAD", "."]);
@@ -126,11 +127,11 @@ internal static partial class VcsReader
     }
 
     // SVN can exit successfully with postponed text, property or tree conflicts.
-    private static async Task<string> CheckSvnResultAsync(VcsRepository repository, string output, CancellationToken token)
+    internal static async Task<string> CheckSvnResultAsync(VcsRepository repository, string output, CancellationToken token)
     {
         try
         {
-            var state = await WorkingAsync(repository, token);
+            var state = await VcsReader.WorkingAsync(repository, token);
             var conflicts = state.Changes.Where(file => file.Area == ChangeArea.Conflict).Select(file => file.Path).ToArray();
             if (conflicts.Length > 0)
                 throw new VcsAttentionException(UiText.Format("SVN 工作副本仍有 {0} 项冲突，请检查后再提交。", conflicts.Length)
@@ -145,5 +146,12 @@ internal static partial class VcsReader
         {
             throw new VcsAttentionException(UiText.Get("命令已执行，无法核对工作区状态，请刷新后检查。") + "\n" + error.Message);
         }
+    }
+
+    internal static async Task<string> UpdateSvnAsync(VcsRepository repository, CancellationToken token, string? revision = null)
+    {
+        await RepositoryCommand.CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone", "--quiet",
+            "--revision", revision ?? "HEAD", "--", ".");
+        return await CheckSvnResultAsync(repository, "", token);
     }
 }

@@ -8,6 +8,7 @@ namespace DevWorkbench.Desktop;
 public partial class VcsView
 {
     private readonly HashSet<(string Path, bool Staged)> _collapsedFolders = new();
+    private VcsChange[] _latestFiles = [];
     private ChangeTree _fileTree = new([]);
     private CancellationTokenSource? _fileProjectionRequest;
     private long _fileProjectionVersion;
@@ -22,7 +23,7 @@ public partial class VcsView
         _ = _fileProjectionRequest?.CancelAsync();
         _fileProjectionVersion++;
         _fileFilterTimer.Stop();
-        if (_fileTree.Files.Length == 0)
+        if (_latestFiles.Length == 0)
             return;
         _fileFilterTimer.Start();
     }
@@ -30,12 +31,13 @@ public partial class VcsView
     private void ApplyPendingFileFilter(object? sender, EventArgs e)
     {
         _fileFilterTimer.Stop();
-        ShowFiles(_fileTree.Files, preserveSelection: true);
+        ShowFiles(_latestFiles, preserveSelection: true);
         UpdateWriteControls();
     }
 
     private VcsChange[] SetFiles(VcsChange[] files)
     {
+        _latestFiles = files;
         _ = _fileProjectionRequest?.CancelAsync();
         _fileProjectionVersion++;
         if (!ReferenceEquals(_fileTree.Files, files))
@@ -79,6 +81,7 @@ public partial class VcsView
     private async void ShowFiles(VcsChange[] files, bool preserveSelection = false, bool refreshPreview = false)
     {
         _fileFilterTimer.Stop();
+        _latestFiles = files;
         var requestVersion = ++_fileProjectionVersion;
         _ = _fileProjectionRequest?.CancelAsync();
         var token = CancellationToken.None;
@@ -125,6 +128,7 @@ public partial class VcsView
         }
 
         ApplyShownFiles(projection, preserveSelection, refreshPreview);
+        UpdateWriteControls();
     }
 
     private void ApplyShownFiles(ChangeTreeProjection rows, bool preserveSelection, bool refreshPreview)
@@ -202,7 +206,7 @@ public partial class VcsView
             return;
         if (!_collapsedFolders.Add((folder.Path, folder.Staged)))
             _collapsedFolders.Remove((folder.Path, folder.Staged));
-        ShowFiles(_fileTree.Files, preserveSelection: true);
+        ShowFiles(_latestFiles, preserveSelection: true);
         UpdateWriteControls();
     }
 
@@ -216,7 +220,7 @@ public partial class VcsView
         }
         FileFilter.Clear();
         if (!ChangedFiles.Items.Contains(file))
-            ShowFiles(_fileTree.Files);
+            ShowFiles(_latestFiles);
         ChangeDetails.IsChecked = true;
         ChangedFiles.SelectedItem = file;
     }
