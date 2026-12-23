@@ -16,16 +16,10 @@ internal static class RepositoryCommand
     internal static Task<string> CheckedAsync(VcsRepository repository, CancellationToken token, params string[] arguments)
         => CheckedAsync(repository, token, arguments, null);
 
-    internal static Task<string> CheckedAsync(VcsRepository repository, CancellationToken token, string[] arguments,
-        ReadOnlyMemory<byte> standardInput)
-        => CheckedAsync(repository, token, arguments, null, null, standardInput);
-
     internal static async Task<string> CheckedAsync(VcsRepository repository, CancellationToken token, string[] arguments,
-        IReadOnlyDictionary<string, string>? environment, RepositoryAuthentication? authenticationOverride = null,
-        ReadOnlyMemory<byte>? standardInput = null)
+        IReadOnlyDictionary<string, string>? environment, RepositoryAuthentication? authenticationOverride = null)
     {
-        var result = await RunAsync(repository, token, arguments, environment, authenticationOverride: authenticationOverride,
-            standardInput: standardInput);
+        var result = await RunAsync(repository, token, arguments, environment, authenticationOverride: authenticationOverride);
         if (result.ExitCode != 0)
             throw new IOException(UiText.Format("{0} 返回错误（{1}）。{2}",
                 repository.Kind == RepositoryKind.Git ? "Git" : "SVN", result.ExitCode,
@@ -40,7 +34,7 @@ internal static class RepositoryCommand
     internal static async Task<(int ExitCode, string Output, string Error)> RunAsync(VcsRepository repository,
         CancellationToken token, string[] arguments, IReadOnlyDictionary<string, string>? environment,
         bool binary = false, bool patchBytes = false, RepositoryAuthentication? authenticationOverride = null,
-        Stream? outputStream = null, int? outputLimit = null, ReadOnlyMemory<byte>? standardInput = null)
+        Stream? outputStream = null, int? outputLimit = null)
     {
         token.ThrowIfCancellationRequested();
         var git = repository.Kind == RepositoryKind.Git;
@@ -55,7 +49,7 @@ internal static class RepositoryCommand
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = svnPassword is not null || standardInput is not null,
+            RedirectStandardInput = svnPassword is not null,
             StandardInputEncoding = svnPassword is not null ? StrictUtf8 : null,
             StandardOutputEncoding = patchBytes || binary ? Encoding.Latin1
                 : !git && !arguments.Contains("--xml") && arguments[0] is "info" or "proplist" or "merge" or "switch"
@@ -105,8 +99,7 @@ internal static class RepositoryCommand
             : CopyOutputAsync(outputStream);
         var errors = ReadOutputAsync(process.StandardError, 32 * 1024);
         var exit = process.WaitForExitAsync(token);
-        var input = svnPassword is not null ? SendSvnPasswordAsync(svnPassword)
-            : standardInput is { } bytes ? SendStandardInputAsync(bytes) : Task.CompletedTask;
+        var input = svnPassword is null ? Task.CompletedTask : SendSvnPasswordAsync(svnPassword);
         await Task.WhenAll(output, errors, exit, input);
         return (process.ExitCode, await output, await errors);
 
@@ -145,22 +138,6 @@ internal static class RepositoryCommand
                 await using var stdin = process.StandardInput;
                 await stdin.WriteLineAsync(password.AsMemory(), token);
                 await stdin.FlushAsync(token);
-            }
-            catch (IOException)
-            {
-                await exit;
-                if (process.ExitCode == 0)
-                    throw;
-            }
-        }
-
-        async Task SendStandardInputAsync(ReadOnlyMemory<byte> bytes)
-        {
-            try
-            {
-                await using var stdin = process.StandardInput;
-                await stdin.BaseStream.WriteAsync(bytes, token);
-                await stdin.BaseStream.FlushAsync(token);
             }
             catch (IOException)
             {

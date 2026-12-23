@@ -33,6 +33,6 @@ internal static class DiscardChangesChecks
         if ((await Git("status", "--porcelain")).Length != 0
             || Enumerable.Range(0, count).Any(index => File.ReadAllText(Path.Combine(path, $"file-{index:D4}.txt")) != "base\n"))
             throw new InvalidOperationException("Discarding a large selection did not restore every file.");
-        Console.WriteLine("PASS: discarded 3000 Git files through pathspec stdin");
+        Console.WriteLine("PASS: discarded 3000 Git files through a pathspec file");
     }
 }
