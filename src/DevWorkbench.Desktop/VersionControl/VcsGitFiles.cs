@@ -21,7 +21,10 @@ internal static partial class VcsReader
             || !changes.Contains(file)))
             throw new InvalidDataException(UiText.Get("所选文件的变更已变化，请刷新后重试。"));
 
-        await RepositoryCommand.CheckedAsync(repository, token, ["restore", "--worktree", "--", .. GitFilePaths(files)]);
+        var pathspecs = string.Join('\0', GitFilePaths(files)) + '\0';
+        await RepositoryCommand.CheckedAsync(repository, token,
+            ["restore", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            Encoding.UTF8.GetBytes(pathspecs));
     }
 
     internal static async Task DiscardGitSubmoduleAsync(VcsRepository repository, string path, CancellationToken token)
