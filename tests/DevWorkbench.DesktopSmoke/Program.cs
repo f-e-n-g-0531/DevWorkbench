@@ -695,8 +695,11 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
     await WaitText(window, "RepositoryStatus", "ui-branch · 工作目录干净", token);
     await GitDialog("GitBranchMenu", "GitSwitchBranch", "切换分支", choice: "smoke");
     await WaitText(window, "RepositoryStatus", "smoke · 工作目录干净", token);
-    Require((await RunTool("git", workspace, token, "branch", "--show-current")) == "smoke",
+    Require((await RunTool("git", workspace, token, "branch", "--show-current")).TrimEnd() == "smoke",
         "Switching an existing branch from the changes view must update the working tree.");
+    var workingView = await Control(window, "WorkingView", token);
+    Require(((SelectionItemPattern)workingView.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected,
+        "Switching a branch from the changes view must keep that view selected.");
     await GitDialog("GitBranchMenu", "GitSwitchBranch", "切换分支", choice: "ui-branch");
     await WaitText(window, "RepositoryStatus", "ui-branch · 工作目录干净", token);
     var remote = Path.Combine(root, "git-remote.git");
@@ -823,7 +826,15 @@ static async Task CheckGitActions(Process app, AutomationElement window, string 
         {
             var picker = await Control(dialog, "GitActionChoice", token);
             ((ExpandCollapsePattern)picker.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
-            await SelectItem(dialog, choice, token);
+            var selection = await Until(() =>
+            {
+                var item = picker.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
+                    new PropertyCondition(AutomationElement.NameProperty, choice)));
+                return item?.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pattern) == true
+                    ? (SelectionItemPattern)pattern : null;
+            }, $"selectable Git branch {choice}", token);
+            selection.Select();
         }
         if (input is not null)
             SetCommitMessage(await Control(dialog, "GitActionInput", token), input);
