@@ -180,7 +180,11 @@ public partial class VcsView
             if (CommitButton.IsEnabled)
                 CommitSelected(CommitButton, new RoutedEventArgs());
             else
+            {
+                SetDiffFocus(false);
                 CommitMessage.Focus();
+                RecordOperation(repository, UiText.Get("提交到 SVN"), UiText.Get("请输入提交说明。"), VcsOperationResult.NeedsAttention);
+            }
         }, ready && validPaths && allTrackedChanges);
         AddDeleteUntrackedMenuItem(menu, repository, files, ready);
         var tracked = files.Where(file => file.Area != ChangeArea.Untracked).ToArray();
@@ -219,6 +223,6 @@ public partial class VcsView
         RunGitFileQueryAsync(repository, UiText.Get("复制仓库地址"), async token =>
         {
             var url = await resolve(token);
-            await Dispatcher.InvokeAsync(() => { if (!_closed) CopyContextText(url); });
+            await Dispatcher.InvokeAsync(() => { if (!_closed) Clipboard.SetText(url); });
         }, TimeSpan.FromSeconds(25));
 }

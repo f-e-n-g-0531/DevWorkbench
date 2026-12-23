@@ -63,13 +63,20 @@ internal static partial class VcsReader
         return configured.Output.Trim();
     }
 
-    internal static async Task StashGitFilesAsync(VcsRepository repository, VcsChange[] files, string message, CancellationToken token)
+    private static async Task<string> PushStashAsync(VcsRepository repository, string[] arguments, CancellationToken token)
+    {
+        var output = await RepositoryCommand.CheckedAsync(repository, token, arguments,
+            new Dictionary<string, string> { ["LC_ALL"] = "C" });
+        return output.Trim() == "No local changes to save" ? UiText.Get("没有可贮藏的本地变更。") : output.TrimEnd();
+    }
+
+    internal static async Task<string> StashGitFilesAsync(VcsRepository repository, VcsChange[] files, string message, CancellationToken token)
     {
         await RequireGitRootAsync(repository, token);
         string[] untracked = files.Any(file => file.Area == ChangeArea.Untracked) ? ["--include-untracked"] : [];
         // Git stash generates its own pathspecs when cleaning untracked files.
         var paths = GitFilePaths(files).Select(path => $":(top,literal){path}");
-        await RepositoryCommand.CheckedAsync(repository, token, ["stash", "push", .. untracked, "--message", message, "--", .. paths]);
+        return await PushStashAsync(repository, ["stash", "push", .. untracked, "--message", message, "--", .. paths], token);
     }
 
     internal static async Task IgnoreGitFilesAsync(VcsRepository repository, VcsChange[] files, bool local, CancellationToken token)
@@ -109,6 +116,8 @@ internal static partial class VcsReader
                 throw new IOException(result.Error.Trim());
             await output.WriteAsync(new VcsPatch(result.Output).GetBytes(), token);
         }
+        if (output.Length == 0)
+            throw new InvalidDataException(UiText.Get("所选文件没有可导出的补丁。"));
     }
 
     internal static async Task ExportGitHistoryPatchAsync(VcsRepository repository, VcsChange[] files,
@@ -150,6 +159,8 @@ internal static partial class VcsReader
             null, binary: true);
         if (result.ExitCode != 0)
             throw new IOException(result.Error.Trim());
+        if (result.Output.Length == 0)
+            throw new InvalidDataException(UiText.Get("所选文件没有可导出的补丁。"));
         await output.WriteAsync(Encoding.Latin1.GetBytes(result.Output), token);
     }
 

@@ -63,6 +63,32 @@ internal static class BranchDeletionChecks
         await Delete((await Choices()).Single(), upstream: true);
         Check((await Git("ls-remote", "--heads", "origin", "published")).Length == 0, "Explicit upstream deletion failed.");
         Console.WriteLine("PASS: branch merge status, safe and forced deletion, worktree, changed tip and upstream protection");
+
+        var changelog = Path.Combine(path, "CHANGELOG.md");
+        await File.WriteAllTextAsync(changelog, "main version\n", token);
+        await Git("add", "CHANGELOG.md");
+        await Git("commit", "-qm", "start changelog");
+        await Git("switch", "-qc", "feature");
+        await File.WriteAllTextAsync(changelog, "feature version\n", token);
+        await Git("commit", "-qam", "update changelog");
+        await File.WriteAllTextAsync(changelog, "local edit\n", token);
+        var state = await VcsReader.GitRepositoryAsync(repository, token);
+        try
+        {
+            await VcsReader.GitActionAsync(repository, GitAction.SwitchBranch, state,
+                new GitChoice("refs/heads/main", "main"), "", null, false, token);
+            throw new InvalidOperationException("Checkout unexpectedly overwrote a local change.");
+        }
+        catch (IOException error)
+        {
+            Check(error.Message.Contains("CHANGELOG.md", StringComparison.Ordinal),
+                "Checkout failure did not identify the conflicting file.");
+            if (error.Message.Contains("would be overwritten by checkout", StringComparison.Ordinal))
+                Check(error.Message.Contains("提交或贮藏", StringComparison.Ordinal), "Missing checkout recovery guidance.");
+        }
+        Check((await Git("branch", "--show-current")).TrimEnd() == "feature" &&
+            await File.ReadAllTextAsync(changelog, token) == "local edit\n", "Failed checkout changed the branch or local edit.");
+        Console.WriteLine("PASS: blocked branch switch reports the conflicting file and preserves local changes");
     }
 
     private static void Check(bool condition, string message)

@@ -8,6 +8,8 @@ try
     FolderDisplayNameChecks.Verify(root);
     FileComparisonChecks.Verify();
     await BranchDeletionChecks.TestAsync(Path.Combine(root, "branches"));
+    await CheckoutStashChecks.TestAsync(Path.Combine(root, "checkout"));
+    await OperationFeedbackChecks.TestAsync(Path.Combine(root, "feedback"));
     await StashActions.TestAsync(Path.Combine(root, "stash"));
     return 0;
 }

@@ -22,6 +22,13 @@ internal sealed partial class VcsOperationLogWindow : WorkbenchDialog
 
     private void RefreshOnActivation(object? sender, EventArgs e) => Refresh();
 
+    internal void ShowLatest()
+    {
+        if (!Operations.HasItems) return;
+        Operations.SelectedIndex = 0;
+        Operations.ScrollIntoView(Operations.SelectedItem);
+    }
+
     private void Refresh()
     {
         var previous = Operations.SelectedIndex > 0 ? Operations.SelectedItem as VcsOperationEntry : null;

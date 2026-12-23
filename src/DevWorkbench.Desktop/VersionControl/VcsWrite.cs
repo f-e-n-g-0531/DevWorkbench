@@ -123,9 +123,12 @@ internal static partial class VcsReader
         return path;
     }
 
-    internal static Task<string> UpdateSvnAsync(VcsRepository repository, CancellationToken token, string? revision = null) =>
-        RepositoryCommand.CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone", "--quiet",
+    internal static async Task<string> UpdateSvnAsync(VcsRepository repository, CancellationToken token, string? revision = null)
+    {
+        await RepositoryCommand.CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone", "--quiet",
             "--revision", revision ?? "HEAD", "--", ".");
+        return await CheckSvnResultAsync(repository, "", token);
+    }
 
     internal static Task<string> CheckoutSvnRepositoryAsync(string destination, string source,
         RepositoryAuthentication? authentication, CancellationToken token) =>

@@ -56,8 +56,9 @@ internal static partial class VcsReader
         CheckSvnDirectory(current, directory);
         if (current != original)
             throw new InvalidDataException(UiText.Get("工作副本已变化，请重新打开仓库浏览器。"));
-        return await RepositoryCommand.CheckedAsync(repository, token, "switch", "--ignore-externals", "--accept",
+        var output = await RepositoryCommand.CheckedAsync(repository, token, "switch", "--ignore-externals", "--accept",
             "postpone", "--", directory + "@HEAD", ".");
+        return await CheckSvnResultAsync(repository, output, token);
     }
 
     internal static async Task<string> SvnIncomingAsync(VcsRepository repository, CancellationToken token, params string[] paths)
@@ -94,9 +95,12 @@ internal static partial class VcsReader
         return info.TrimEnd() + "\n\n" + (string.IsNullOrWhiteSpace(properties) ? UiText.Get("未设置 SVN 属性。") : properties);
     }
 
-    internal static Task<string> UpdateSvnPathsAsync(VcsRepository repository, string[] paths, CancellationToken token) =>
-        RepositoryCommand.CheckedAsync(repository, token, ["update", "--ignore-externals", "--accept", "postpone",
+    internal static async Task<string> UpdateSvnPathsAsync(VcsRepository repository, string[] paths, CancellationToken token)
+    {
+        var output = await RepositoryCommand.CheckedAsync(repository, token, ["update", "--ignore-externals", "--accept", "postpone",
             "--revision", "HEAD", "--", .. paths.Select(path => path + "@")]);
+        return await CheckSvnResultAsync(repository, output, token);
+    }
 
     internal static async Task<string> ChangeSvnLockAsync(VcsRepository repository, string path, bool unlock, CancellationToken token)
     {
@@ -116,7 +120,30 @@ internal static partial class VcsReader
             throw new InvalidDataException(UiText.Get("无效的 SVN 修订号。"));
         var location = await SvnLocationAsync(repository, token);
         string[] options = preview ? ["--dry-run"] : [];
-        return await RepositoryCommand.CheckedAsync(repository, token, ["merge", .. options, "--accept", "postpone",
+        var output = await RepositoryCommand.CheckedAsync(repository, token, ["merge", .. options, "--accept", "postpone",
             "-c", $"-{number}", "--", location.Url + "@HEAD", "."]);
+        return preview ? output : await CheckSvnResultAsync(repository, output, token);
+    }
+
+    // SVN can exit successfully with postponed text, property or tree conflicts.
+    private static async Task<string> CheckSvnResultAsync(VcsRepository repository, string output, CancellationToken token)
+    {
+        try
+        {
+            var state = await WorkingAsync(repository, token);
+            var conflicts = state.Changes.Where(file => file.Area == ChangeArea.Conflict).Select(file => file.Path).ToArray();
+            if (conflicts.Length > 0)
+                throw new VcsAttentionException(UiText.Format("SVN 工作副本仍有 {0} 项冲突，请检查后再提交。", conflicts.Length)
+                    + "\n" + string.Join('\n', conflicts) + "\n" + output);
+            if (!string.IsNullOrWhiteSpace(output))
+                return output.TrimEnd();
+            var location = await SvnLocationAsync(repository, token);
+            return UiText.Format("SVN 工作副本根目录当前修订为 r{0}。", location.Revision);
+        }
+        catch (Exception error) when (error is not VcsAttentionException && error is (IOException or InvalidDataException
+            or System.ComponentModel.Win32Exception or UnauthorizedAccessException or System.Xml.XmlException or OperationCanceledException))
+        {
+            throw new VcsAttentionException(UiText.Get("命令已执行，无法核对工作区状态，请刷新后检查。") + "\n" + error.Message);
+        }
     }
 }

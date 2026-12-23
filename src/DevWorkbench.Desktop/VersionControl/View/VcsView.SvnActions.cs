@@ -68,8 +68,12 @@ public partial class VcsView
             catch (Exception error) when (error is OperationCanceledException or IOException or InvalidDataException
                 or UnauthorizedAccessException or System.ComponentModel.Win32Exception or XmlException)
             {
-                initialDirectory = null;
+                RecordOperation(repository, UiText.Get("切换工作副本"),
+                    error is OperationCanceledException ? UiText.Get("读取超时。") : error.Message,
+                    error is OperationCanceledException ? VcsOperationResult.TimedOut : VcsOperationResult.Failed);
+                return;
             }
+            if (!CanRunSvn(repository)) return;
         }
         var browser = new SvnBrowserDialog(repository, CopyContextText, initialDirectory) { Owner = Window.GetWindow(this) };
         if (browser.ShowDialog() != true || !CanRunSvn(repository)) return;

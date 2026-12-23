@@ -33,7 +33,7 @@
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button x:Name="CancelButton" Content="{local:Text '取消'}" IsCancel="True" IsDefault="True"
                         MinWidth="80" MinHeight="32" Margin="0,0,8,0" />
-                <Button Content="{local:Text '更新工作副本'}" Style="{StaticResource PrimaryButton}"
+                <Button x:Name="ConfirmSvnUpdate" Content="{local:Text '更新工作副本'}" Style="{StaticResource PrimaryButton}"
                         MinWidth="96" MinHeight="32" Click="ConfirmUpdate" />
             </StackPanel>
         </Border>

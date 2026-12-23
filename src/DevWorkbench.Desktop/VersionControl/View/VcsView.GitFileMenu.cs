@@ -212,11 +212,8 @@ public partial class VcsView
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
             || !Equals(RepositoryTabs.SelectedItem, repository) || !RepositoryMenuState.Ready)
             return;
-        await RunWriteAsync(repository, title, async token =>
-        {
-            await VcsReader.StashGitFilesAsync(repository, files, UiText.Format("贮藏 {0} 个文件", files.Length), token);
-            return UiText.Format("{0}已完成。", title);
-        });
+        await RunWriteAsync(repository, title, token =>
+            VcsReader.StashGitFilesAsync(repository, files, UiText.Format("贮藏 {0} 个文件", files.Length), token));
     }
 
     private Task SaveSelectedGitPatchAsync(VcsRepository repository, VcsChange[] files) =>
@@ -269,7 +266,8 @@ public partial class VcsView
         {
             ShowGitFileError(repository, title, UiText.Get("操作超时。"), VcsOperationResult.TimedOut);
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or System.Runtime.InteropServices.ExternalException or System.Xml.XmlException)
         {
             ShowGitFileError(repository, title, error.Message);
         }
@@ -279,8 +277,6 @@ public partial class VcsView
         VcsOperationResult result = VcsOperationResult.Failed)
     {
         RecordOperation(repository, title, message, result);
-        if (!_closed && Equals(RepositoryTabs.SelectedItem, repository))
-            RepositoryStatus.Text = message;
     }
 
     private void ShowGitWorkingFileDetails(VcsRepository repository, VcsChange file, bool blame) =>

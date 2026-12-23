@@ -249,6 +249,19 @@
         <TextBlock x:Name="ActionNotice" DockPanel.Dock="Top" Visibility="Collapsed" Padding="14,6"
                    Background="{DynamicResource WorkbenchSidebar}" Foreground="{DynamicResource WorkbenchWarning}"
                    TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+        <Border x:Name="VcsFeedback" DockPanel.Dock="Bottom" Visibility="Collapsed" Padding="12,4"
+                Background="{DynamicResource WorkbenchSidebar}" BorderBrush="{DynamicResource WorkbenchLine}"
+                BorderThickness="0,1,0,0">
+            <DockPanel>
+                <Button x:Name="DismissFeedback" DockPanel.Dock="Right" Click="DismissVcsFeedback"
+                        AutomationProperties.Name="{local:Text '关闭'}" ToolTip="{local:Text '关闭'}"
+                        Content="×" Padding="7,1" Margin="6,0,0,0" />
+                <Button x:Name="FeedbackLog" DockPanel.Dock="Right" Content="{local:Text '版本控制日志'}"
+                        Click="ShowVcsOperationLog" Padding="8,2" Margin="12,0,0,0" />
+                <TextBlock x:Name="VcsFeedbackText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.LiveSetting="Polite" />
+            </DockPanel>
+        </Border>
         <TabControl x:Name="Navigation" SelectedIndex="0" SelectionChanged="Navigate"
                     Style="{StaticResource WorkbenchTabs}" AutomationProperties.Name="{local:Text '工作台模块'}">
             <TabItem x:Name="VcsTab" Header="{local:Text '版本变更'}" Tag="{StaticResource IconBranch}">

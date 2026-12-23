@@ -136,7 +136,9 @@ public partial class VcsView
                         return;
                     if (string.IsNullOrWhiteSpace(CommitMessage.Text))
                     {
+                        SetDiffFocus(false);
                         CommitMessage.Focus();
+                        RecordOperation(repository, UiText.Get("提交到 SVN"), UiText.Get("请输入提交说明。"), VcsOperationResult.NeedsAttention);
                         return;
                     }
                     await CommitFilesAsync(repository, working, tracked);

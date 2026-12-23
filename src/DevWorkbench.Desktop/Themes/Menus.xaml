@@ -27,9 +27,9 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <ControlTemplate x:Key="WorkbenchSubmenuItem" TargetType="MenuItem">
+    <ControlTemplate x:Key="WorkbenchMenuItem" TargetType="MenuItem">
         <Grid>
-            <Border x:Name="ItemSurface" Background="Transparent" CornerRadius="3" Padding="8,3">
+            <Border x:Name="ItemSurface" Background="Transparent" CornerRadius="3" Padding="{TemplateBinding Padding}">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="MenuIcon" />
@@ -71,11 +71,17 @@
             <Trigger Property="InputGestureText" Value="">
                 <Setter TargetName="Shortcut" Property="Visibility" Value="Collapsed" />
             </Trigger>
+            <Trigger Property="Role" Value="TopLevelHeader">
+                <Setter TargetName="PART_Popup" Property="Placement" Value="Bottom" />
+            </Trigger>
             <Trigger Property="Role" Value="SubmenuHeader">
                 <Setter TargetName="SubmenuArrow" Property="Visibility" Value="Visible" />
             </Trigger>
             <Trigger Property="IsHighlighted" Value="True">
                 <Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource WorkbenchHover}" />
+            </Trigger>
+            <Trigger Property="IsSubmenuOpen" Value="True">
+                <Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource WorkbenchSelected}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Foreground" Value="{DynamicResource WorkbenchMuted}" />
@@ -84,13 +90,7 @@
     </ControlTemplate>
     <Style TargetType="MenuItem">
         <Setter Property="Foreground" Value="{DynamicResource WorkbenchText}" />
-        <Style.Triggers>
-            <Trigger Property="Role" Value="SubmenuItem">
-                <Setter Property="Template" Value="{StaticResource WorkbenchSubmenuItem}" />
-            </Trigger>
-            <Trigger Property="Role" Value="SubmenuHeader">
-                <Setter Property="Template" Value="{StaticResource WorkbenchSubmenuItem}" />
-            </Trigger>
-        </Style.Triggers>
+        <Setter Property="Padding" Value="8,3" />
+        <Setter Property="Template" Value="{StaticResource WorkbenchMenuItem}" />
     </Style>
 </ResourceDictionary>

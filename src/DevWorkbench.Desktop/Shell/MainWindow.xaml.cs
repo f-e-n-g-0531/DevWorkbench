@@ -16,6 +16,7 @@ public partial class MainWindow : Window
     private static readonly TimeSpan MinimumTimeAway = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ActivationRefreshDelay = TimeSpan.FromSeconds(1.5);
     private VcsOperationLogWindow? _vcsOperationLog;
+    private readonly DispatcherTimer _feedbackTimer = new() { Interval = TimeSpan.FromSeconds(6) };
     private readonly DesktopSession _session;
     private readonly ReportWorkspace _reports;
     private readonly CancellationTokenSource _lifetime = new();
@@ -53,6 +54,9 @@ public partial class MainWindow : Window
         if (layout is { IsValid: true, Maximized: true })
             WindowState = WindowState.Maximized;
         Vcs.Attach(session.Repositories, session.Credentials, session.Operations);
+        Vcs.WriteStarted += ShowWriteProgress;
+        session.Operations.Recorded += ShowVcsResult;
+        _feedbackTimer.Tick += (_, _) => HideVcsFeedback();
         Navigation.SelectedIndex = 0;
         SyncSettings();
         Vcs.RepositoryMenuChanged += UpdateRepositoryMenus;
@@ -160,6 +164,8 @@ public partial class MainWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closed = true;
+        _feedbackTimer.Stop();
+        _session.Operations.Recorded -= ShowVcsResult;
         Application.Current.Deactivated -= ApplicationDeactivated;
         _poll.Stop();
         _activationRefresh.Stop();
@@ -632,6 +638,39 @@ public partial class MainWindow : Window
             Vcs.ShowWorkspace(_workspace);
         else if (ReferenceEquals(Navigation.SelectedItem, CodeReportTab))
             CodeReport.ShowWorkspace(_workspace, _reports);
+    }
+
+    private void ShowWriteProgress(VcsRepository repository, string operation)
+    {
+        _feedbackTimer.Stop();
+        VcsFeedbackText.Text = $"{repository.Label} · {UiText.Format("正在{0}…", operation)}";
+        VcsFeedbackText.ToolTip = repository.Path;
+        VcsFeedbackText.SetResourceReference(ForegroundProperty, "WorkbenchAccent");
+        VcsFeedback.Visibility = Visibility.Visible;
+    }
+
+    private void ShowVcsResult(VcsOperationEntry entry)
+    {
+        _feedbackTimer.Stop();
+        var problem = entry.Result is VcsOperationResult.Failed or VcsOperationResult.TimedOut or VcsOperationResult.NeedsAttention;
+        var summary = $"{entry.Repository} · {entry.Operation} · {entry.ResultLabel}";
+        var detail = entry.Message.ReplaceLineEndings(" ").Replace('\t', ' ').Trim();
+        VcsFeedbackText.Text = detail.Length == 0 || detail == UiText.Format("{0}已完成。", entry.Operation)
+            ? summary : $"{summary}  {detail}";
+        VcsFeedbackText.ToolTip = entry.RepositoryPath;
+        VcsFeedbackText.SetResourceReference(ForegroundProperty, problem ? "WorkbenchWarning"
+            : entry.Result == VcsOperationResult.Canceled ? "WorkbenchMuted" : "WorkbenchSuccess");
+        VcsFeedback.Visibility = Visibility.Visible;
+        if (!problem)
+            _feedbackTimer.Start();
+    }
+
+    private void DismissVcsFeedback(object sender, RoutedEventArgs e) => HideVcsFeedback();
+
+    private void HideVcsFeedback()
+    {
+        _feedbackTimer.Stop();
+        VcsFeedback.Visibility = Visibility.Collapsed;
     }
 
     private void ShowNotice(string message = "")

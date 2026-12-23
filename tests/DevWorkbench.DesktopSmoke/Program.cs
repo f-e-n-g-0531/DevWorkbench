@@ -123,6 +123,7 @@ try
         Require(branches.Current.ExpandCollapseState == ExpandCollapseState.Expanded
             && tags.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "Refreshing should preserve expansion state.");
         Console.WriteLine("PASS: window activation refreshed external changes and preserved branch and tag state");
+        await CheckOperationFeedback(app, window, firstPath, root, svnPath, token);
         await CheckReportRefresh(app, window, firstPath, token);
         // The inactive desktop can keep a popup open during a UI Automation close request.
         // The shared cleanup terminates only this test process and shuts down its isolated host.
@@ -349,6 +350,65 @@ static async Task CheckNavigation(AutomationElement window, CancellationToken to
         "Top navigation must show only Version Changes and Code Report.");
     await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
     Console.WriteLine("PASS: top navigation opened directly to Version Changes and lists Code Report");
+}
+
+static async Task CheckOperationFeedback(Process app, AutomationElement window, string workspace, string root,
+    string svnPath, CancellationToken token)
+{
+    var fetch = await Control(window, "GitFetch", token);
+    ((InvokePattern)fetch.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+    await Feedback("获取 · 失败", "当前仓库没有配置远端。");
+    await Invoke(window, "FeedbackLog", token);
+    var log = await FindDialog(app, window, "版本控制日志", token);
+    await WaitValue(log, "OperationLogDetail", "当前仓库没有配置远端。", token);
+    ((WindowPattern)log.GetCurrentPattern(WindowPattern.Pattern)).Close();
+    await Invoke(window, "DismissFeedback", token);
+
+    await SelectItem(await Control(window, "ChangedFiles", token), "external-change.txt", token);
+    await Invoke(window, "StageButton", token);
+    await Feedback("暂存文件 · 成功", "已暂存所选文件。");
+    await WaitText(window, "StagedHeading", "已暂存 (2)", token);
+
+    var file = Path.Combine(workspace, "svn-working", "feedback.txt");
+    await File.WriteAllTextAsync(file, "test", token);
+    await SelectItem(await Control(window, "RepositoryTabs", token), "svn-working · SVN", token);
+    await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 2 项变更", token);
+    await SelectItem(await Control(window, "ChangedFiles", token), "feedback.txt", token);
+    File.Delete(file);
+    await Invoke(window, "StageButton", token);
+    await Feedback("加入版本控制 · 失败", "SVN");
+    await WaitText(window, "RepositoryStatus", "SVN 工作副本 · 1 项变更", token);
+    await Feedback("加入版本控制 · 失败", "SVN");
+    await Invoke(window, "DismissFeedback", token);
+    Console.WriteLine("PASS: Git preflight error, log details, stage success and SVN failure survive refresh");
+
+    await UpdateSvn();
+    await Feedback("更新工作副本 · 成功", "r2");
+    var other = Path.Combine(root, "svn-second");
+    await RunTool("svn", root, token, "checkout", new Uri(Path.Combine(root, "svn-server")).AbsoluteUri, other);
+    await File.WriteAllTextAsync(Path.Combine(other, svnPath), "changed on server\n", token);
+    await RunTool("svn", other, token, "commit", "-m", "conflicting update");
+    await UpdateSvn();
+    await Feedback("更新工作副本 · 需处理", "@svn.txt");
+    await Invoke(window, "DismissFeedback", token);
+    Console.WriteLine("PASS: SVN update reports actual revision and warns about postponed conflicts");
+
+    async Task UpdateSvn()
+    {
+        var update = await Until(() => window.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "SvnUpdate"),
+            new PropertyCondition(AutomationElement.IsEnabledProperty, true))), "enabled SVN update", token);
+        ((InvokePattern)update.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        await Invoke(await FindDialog(app, window, "SVN 更新", token), "ConfirmSvnUpdate", token);
+    }
+
+    Task<AutomationElement> Feedback(string status, string detail) => Until(() =>
+    {
+        var item = window.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "VcsFeedbackText"));
+        return item is not null && !item.Current.IsOffscreen && item.Current.Name.Contains(status)
+            && item.Current.Name.Contains(detail) ? item : null;
+    }, $"visible operation feedback {status} {detail}", token);
 }
 
 static async Task CheckReportRefresh(Process app, AutomationElement window, string workspace, CancellationToken token)

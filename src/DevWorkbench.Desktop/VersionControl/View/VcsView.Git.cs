@@ -126,12 +126,13 @@ public partial class VcsView
                 if (track.ShowDialog() == true && IsCurrent() && track.Source is { } source)
                 {
                     var name = track.BranchName;
+                    var autostash = track.Autostash.IsChecked == true;
                     var trackingRef = new GitChoice(source.Name, source.Label, source.Target);
                     await RunWriteAsync(repository, title, async token =>
                     {
-                        await VcsReader.GitActionAsync(repository, action, state, trackingRef, name, null, false, token);
+                        await VcsReader.GitActionAsync(repository, action, state, trackingRef, name, null, autostash, token);
                         return UiText.Format("{0}已完成。", title);
-                    }, checkedOutBranch: HistoryView.IsChecked == true ? $"refs/heads/{name}" : null);
+                    }, checkedOutBranch: HistoryView.IsChecked == true ? $"refs/heads/{name}" : null, showFailure: true);
                 }
                 return;
             }
@@ -191,7 +192,7 @@ public partial class VcsView
                     {
                         await VcsReader.GitActionAsync(repository, action, state, source, name, startPoint, checkout, token);
                         return UiText.Format("{0}已完成。", title);
-                    }, checkedOutBranch: destination);
+                    }, checkedOutBranch: destination, showFailure: checkout);
                 }
                 return;
             }
@@ -216,9 +217,10 @@ public partial class VcsView
             await RunWriteAsync(repository, title, async token =>
             {
                 var result = await VcsReader.GitActionAsync(repository, action, state, choice, input, target?.Target ?? commit?.Id, option, token);
-                return action is GitAction.VerifySignature or GitAction.RenameStash && result.Length > 0
-                    ? result : UiText.Format("{0}已完成。", title);
-            }, checkedOutBranch: checkedOutBranch);
+                return action is GitAction.VerifySignature or GitAction.RenameStash or GitAction.FastForwardBranch
+                    or GitAction.Merge or GitAction.Rebase or GitAction.CherryPick or GitAction.Revert
+                    && !string.IsNullOrWhiteSpace(result) ? result.TrimEnd() : UiText.Format("{0}已完成。", title);
+            }, checkedOutBranch: checkedOutBranch, showFailure: action is GitAction.SwitchBranch or GitAction.CheckoutCommit);
         }
         catch (OperationCanceledException)
         {
@@ -239,8 +241,9 @@ public partial class VcsView
         void ReportFailure(string message, VcsOperationResult result)
         {
             RecordOperation(repository, title, message, result);
-            if (action == GitAction.DeleteBranch && IsCurrent())
-                WorkbenchMessage.Show(Window.GetWindow(this), message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (action is GitAction.DeleteBranch or GitAction.SwitchBranch or GitAction.TrackBranch or GitAction.CheckoutCommit
+                && IsCurrent())
+                WorkbenchMessage.Show(Window.GetWindow(this), VcsOperationLog.DisplayMessage(message), title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -266,7 +269,10 @@ public partial class VcsView
             if (request is not null)
                 await VcsReader.GitRemoteActionAsync(repository, state, request, token);
             else
-                await VcsReader.GitActionAsync(repository, action, state, null, message, null, includeNewFiles, token);
+            {
+                var output = await VcsReader.GitActionAsync(repository, action, state, null, message, null, includeNewFiles, token);
+                if (!string.IsNullOrWhiteSpace(output)) return output;
+            }
             return UiText.Format("{0}已完成。", title);
         });
     }
@@ -280,7 +286,8 @@ public partial class VcsView
         string? preferred = null;
         string? input = null;
         string? extra = null;
-        string? option = null;
+        string? option = action is GitAction.SwitchBranch or GitAction.CheckoutCommit
+            ? UiText.Get("临时贮藏并重新应用本地变更") : null;
         var required = false;
         var parentNumber = commit?.Parents is { Length: > 1 } ? UiText.Get("主线父提交序号") : null;
 

@@ -9,6 +9,8 @@ namespace DevWorkbench.Desktop;
 
 public partial class VcsView
 {
+    internal event Action<VcsRepository, string>? WriteStarted;
+
     private void SetWriteLayout(VcsRepository repository, bool history)
     {
         var git = repository.Kind == RepositoryKind.Git;
@@ -176,17 +178,13 @@ public partial class VcsView
         if (confirmation.ShowDialog() != true || _closed || !Equals(RepositoryTabs.SelectedItem, repository))
             return;
 
-        await RunWriteAsync(repository, UiText.Get("更新工作副本"), async token =>
-        {
-            await VcsReader.UpdateSvnAsync(repository, token, revision?.Id);
-            return revision is null ? UiText.Get("SVN 工作副本更新完成。")
-                : UiText.Format("SVN 工作副本已更新到 {0}。", revision.Abbreviation);
-        });
+        await RunWriteAsync(repository, UiText.Get("更新工作副本"),
+            token => VcsReader.UpdateSvnAsync(repository, token, revision?.Id));
     }
 
     private async Task RunWriteAsync(VcsRepository repository, string operation,
         Func<CancellationToken, Task<string>> write, bool committed = false, string? checkedOutBranch = null,
-        bool showResult = false, bool workingOnly = false, bool switchWorkingCopy = false)
+        bool showResult = false, bool workingOnly = false, bool switchWorkingCopy = false, bool showFailure = false)
     {
         if (_closed || _writing)
             return;
@@ -198,6 +196,7 @@ public partial class VcsView
         UpdateWriteControls();
         try
         {
+            WriteStarted?.Invoke(repository, operation);
             var (outcome, result) = await ExecuteWriteAsync(write);
             if (committed && outcome == VcsOperationResult.Succeeded)
             {
@@ -222,8 +221,8 @@ public partial class VcsView
                 _rememberedCommit = null;
                 ResetHistoryScope(clearReferences: false);
             }
-            if (showResult)
-                WorkbenchMessage.Show(Window.GetWindow(this), result, operation, MessageBoxButton.OK,
+            if (showResult || (showFailure && outcome != VcsOperationResult.Succeeded))
+                WorkbenchMessage.Show(Window.GetWindow(this), VcsOperationLog.DisplayMessage(result), operation, MessageBoxButton.OK,
                     outcome == VcsOperationResult.Succeeded ? MessageBoxImage.Information : MessageBoxImage.Warning);
             if (switchWorkingCopy)
                 LoadRepository();
@@ -255,6 +254,10 @@ public partial class VcsView
         catch (OperationCanceledException)
         {
             return (VcsOperationResult.TimedOut, UiText.Get("操作超时。列表将刷新，请核对当前状态和历史。"));
+        }
+        catch (VcsAttentionException error)
+        {
+            return (VcsOperationResult.NeedsAttention, error.Message);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or Win32Exception or XmlException)

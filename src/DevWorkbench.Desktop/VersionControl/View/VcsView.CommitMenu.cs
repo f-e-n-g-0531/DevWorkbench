@@ -169,7 +169,7 @@ public partial class VcsView
             await Dispatcher.InvokeAsync(() =>
             {
                 if (!_closed)
-                    CopyContextText(info);
+                    Clipboard.SetText(info);
             });
         }, TimeSpan.FromSeconds(25));
 

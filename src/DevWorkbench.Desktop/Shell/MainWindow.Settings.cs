@@ -145,6 +145,8 @@ public partial class MainWindow
             if (window.WindowState == WindowState.Minimized)
                 window.WindowState = WindowState.Normal;
             window.Activate();
+            if (ReferenceEquals(sender, FeedbackLog))
+                window.ShowLatest();
             return;
         }
         _vcsOperationLog = new VcsOperationLogWindow(_session.Operations) { Owner = this };

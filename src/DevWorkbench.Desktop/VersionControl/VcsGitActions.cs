@@ -140,6 +140,22 @@ internal static partial class VcsReader
                 throw new InvalidDataException(UiText.Get("当前仓库状态不支持此操作。"));
         }
         await RepositoryCommand.CheckedAsync(repository, token, arguments);
+        if (request is GitPullRequest { Autostash: true })
+        {
+            // A successful pull can still leave an unmerged index after Git reapplies the autostash.
+            string conflicts;
+            try
+            {
+                conflicts = await RepositoryCommand.CheckedAsync(repository, token,
+                    "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U", "--");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or OperationCanceledException)
+            {
+                throw new VcsAttentionException(UiText.Get("命令已执行，无法核对工作区状态，请刷新后检查。") + "\n" + error.Message);
+            }
+            if (!string.IsNullOrWhiteSpace(conflicts))
+                throw new VcsAttentionException(UiText.Get("拉取后仍有未解决的冲突，请检查工作区和贮藏列表。") + "\n" + conflicts.TrimEnd());
+        }
     }
 
     private static async Task<string[]> PrepareRemoteBranchDeletionAsync(VcsRepository repository, GitRepositoryState current,
@@ -356,7 +372,8 @@ internal static partial class VcsReader
                 throw new InvalidDataException(UiText.Get("请输入 Git Flow 分支名称。"));
         }
 
-        if (action is GitAction.SwitchBranch or GitAction.TrackBranch or GitAction.FastForwardBranch && current.Operation is not null)
+        var checkout = action is GitAction.SwitchBranch or GitAction.TrackBranch or GitAction.CheckoutCommit;
+        if ((checkout || action == GitAction.FastForwardBranch) && current.Operation is not null)
             throw new InvalidDataException(UiText.Get("请先完成当前 Git 操作。"));
         var branch = current.References.FirstOrDefault(reference => reference.Name == selected);
         string[] arguments = action switch
@@ -416,8 +433,32 @@ internal static partial class VcsReader
         };
         if (action is GitAction.UpdateSubmodule or GitAction.SyncSubmodule)
             return await RepositoryCommand.CheckedAsync(repository, token, arguments, new Dictionary<string, string> { ["GIT_LITERAL_PATHSPECS"] = "1" });
+        if (action == GitAction.SaveStash)
+            return await PushStashAsync(repository, arguments, token);
+        if (checkout && option && current.HasCommit && branch?.Current != true)
+        {
+            var destination = action switch
+            {
+                GitAction.SwitchBranch => BranchName(selected),
+                GitAction.TrackBranch => input,
+                _ => ""
+            };
+            return await CheckoutWithStashAsync(repository, current, arguments, destination,
+                action == GitAction.CheckoutCommit ? startPoint : branch?.Target, token);
+        }
         if (action != GitAction.VerifySignature)
-            return await RepositoryCommand.CheckedAsync(repository, token, arguments);
+        {
+            try
+            {
+                return await RepositoryCommand.CheckedAsync(repository, token, arguments);
+            }
+            catch (IOException error) when (arguments[0] == "switch" &&
+                error.Message.Contains("Your local changes to the following files would be overwritten by checkout", StringComparison.Ordinal))
+            {
+                throw new IOException(UiText.Get("切换会覆盖未提交的修改，Git 已取消操作。请先提交或贮藏以下文件的修改，再重试。")
+                    + "\n\n" + error.Message, error);
+            }
+        }
         var verification = await RepositoryCommand.RunAsync(repository, token, arguments);
         if (verification.ExitCode != 0)
             throw new IOException(verification.Error.Trim() is { Length: > 0 } reason ? reason : UiText.Get("提交没有可验证的签名。"));

@@ -22,7 +22,8 @@ internal static class RepositoryCommand
         var result = await RunAsync(repository, token, arguments, environment, authenticationOverride: authenticationOverride);
         if (result.ExitCode != 0)
             throw new IOException(UiText.Format("{0} 返回错误（{1}）。{2}",
-                repository.Kind == RepositoryKind.Git ? "Git" : "SVN", result.ExitCode, result.Error.Trim()));
+                repository.Kind == RepositoryKind.Git ? "Git" : "SVN", result.ExitCode,
+                string.IsNullOrWhiteSpace(result.Error) ? result.Output.Trim() : result.Error.Trim()));
         return result.Output;
     }
 

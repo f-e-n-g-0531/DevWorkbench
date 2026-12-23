@@ -14,6 +14,7 @@ internal sealed class VcsOperationLog(HostProfile profile)
     private static readonly Regex UrlUserInfo = new(@"(\b[a-z][a-z\d+.-]*://)[^/\s?#]+@", RegexOptions.IgnoreCase);
 
     internal event Action? Changed;
+    internal event Action<VcsOperationEntry>? Recorded;
     internal string? Error { get; private set; }
 
     internal VcsOperationEntry[] Read()
@@ -32,11 +33,9 @@ internal sealed class VcsOperationLog(HostProfile profile)
 
     internal void Record(VcsRepository? repository, string operation, VcsOperationResult result, string message)
     {
-        message = UrlUserInfo.Replace(message, "$1");
-        if (message.Length > 4096)
-            message = string.Concat(message.AsSpan(0, 4096), "…");
-        _pendingOperations.Add(new(DateTimeOffset.Now, repository?.Label ?? "—", repository?.Path ?? "",
-            operation, result, message));
+        var entry = new VcsOperationEntry(DateTimeOffset.Now, repository?.Label ?? "—", repository?.Path ?? "",
+            operation, result, DisplayMessage(message));
+        _pendingOperations.Add(entry);
         if (_pendingOperations.Count > OperationLogCapacity)
             _pendingOperations.RemoveAt(0);
 
@@ -69,7 +68,14 @@ internal sealed class VcsOperationLog(HostProfile profile)
         {
             Error = UiText.Format("无法保存本地操作日志。{0}", error.Message);
         }
+        Recorded?.Invoke(entry);
         Changed?.Invoke();
+    }
+
+    internal static string DisplayMessage(string message)
+    {
+        message = UrlUserInfo.Replace(message, "$1");
+        return message.Length > 4096 ? string.Concat(message.AsSpan(0, 4096), "…") : message;
     }
 
     private VcsOperationEntry[] ReadOperationFile()

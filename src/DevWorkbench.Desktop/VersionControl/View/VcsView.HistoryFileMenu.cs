@@ -86,8 +86,9 @@ internal static partial class VcsReader
         var svnKind = await RepositoryCommand.CheckedAsync(repository, token, "info", "--show-item", "kind", "--", svnTarget);
         if (svnKind.Trim() != "file")
             throw new InvalidDataException(UiText.Get("所选修订中没有此文件。"));
-        await RepositoryCommand.CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone",
+        var output = await RepositoryCommand.CheckedAsync(repository, token, "update", "--ignore-externals", "--accept", "postpone",
             "--depth", "empty", "-r", version.Revision, "--", $"{version.Path}@");
+        await CheckSvnResultAsync(repository, output, token);
     }
 
     internal static async Task CompareHistoryFileExternallyAsync(VcsRepository repository, VcsChange file,

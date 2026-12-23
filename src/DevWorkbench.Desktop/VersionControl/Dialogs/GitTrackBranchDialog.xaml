@@ -43,6 +43,8 @@
                          Tag="{local:Text '输入分支名称'}" AutomationProperties.AutomationId="GitActionInput"
                          Padding="7,4" MinHeight="28" TextChanged="UpdateConfirmation" />
             </Grid>
+            <CheckBox x:Name="Autostash" Content="{local:Text '临时贮藏并重新应用本地变更'}"
+                      AutomationProperties.AutomationId="GitActionOption" Margin="0,12,0,0" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
                 <Button x:Name="Confirm" Style="{StaticResource PrimaryButton}" IsDefault="True" IsEnabled="False"
                         Content="{local:Text '跟踪分支'}" AutomationProperties.AutomationId="GitActionConfirm"
