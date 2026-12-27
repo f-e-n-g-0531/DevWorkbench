@@ -70,6 +70,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add
   | { type: 'switchBranch'; name: string; revision: string }
   | { type: 'svnIgnore'; value: string | null }
   | { type: 'svnChangelist'; paths: string[]; name: string | null }
+  | { type: 'svnUpdate'; paths: string[]; target: string }
 export interface WriteApproval {
   id: string; repository: string; action: WriteAction; version: string; patch: string | null; affectedPaths: string[]
 }

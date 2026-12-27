@@ -13,7 +13,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'revision' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -389,6 +389,7 @@ export function App() {
     switchBranch: t('切换 Git 分支', 'Switch Git branch'),
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
     svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
+    svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
   }
   const svnSelected = working.filter(change => selection.includes(change.path) && !change.untracked)
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
@@ -436,6 +437,7 @@ export function App() {
             {repo.kind === 'svn' && <>
               <button onClick={() => { setMenu(''); setModal('svnBrowser') }}>
                 {t('浏览 SVN 仓库…', 'Browse SVN repository…')}</button>
+              <button onClick={() => { setMenu(''); setModal('svnUpdate') }}>{actions.svnUpdate}…</button>
               <button onClick={() => { setMenu(''); setSvnPropertyPath('.'); setModal('svnProperties') }}>
                 {t('工作副本信息与属性…', 'Working copy information and properties…')}</button>
               {source?.path && <button onClick={() => {
@@ -710,6 +712,22 @@ export function App() {
     {modal === 'svnBrowser' && repo?.kind === 'svn' && <Dialog title={t('浏览 SVN 仓库', 'Browse SVN repository')} onClose={close} closeLabel={cancelLabel}>
       <SvnBrowser key={repo.id} id={repo.id} t={t} onExport={source => void openPicker(null, source)}/>
     </Dialog>}
+    {modal === 'svnUpdate' && repo?.kind === 'svn' && <Dialog title={actions.svnUpdate} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={event => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        const paths = String(data.get('paths')).split('\n').filter(Boolean)
+        void prepare({ type: 'svnUpdate', paths, target: String(data.get('target')) })
+      }}>
+        <label className="field">{t('目标修订号', 'Target revision')}
+          <input name="target" required inputMode="numeric" pattern="[0-9]+" maxLength={18}/>
+        </label>
+        <label className="field">{t('未修改的受控文件路径，每行一项（最多 16 项）', 'Clean tracked file paths, one per line (up to 16)')}
+          <textarea name="paths" required rows={6} maxLength={16384} defaultValue={source?.path ?? ''}/>
+        </label>
+        <div className="dialog-actions"><button type="submit">{t('核对更新范围…', 'Review update scope…')}</button></div>
+      </form>
+    </Dialog>}
     {modal === 'svnChangelist' && repo?.kind === 'svn' && <Dialog title={actions.svnChangelist} onClose={close} closeLabel={cancelLabel}>
       <ul className="confirmation">
         {svnSelected.map(change => <li key={change.path}>{change.path}{change.changelist && ` · ${change.changelist}`}</li>)}
@@ -751,6 +769,7 @@ export function App() {
         {approval.action.type === 'svnChangelist' && <p>{
           approval.action.name ?? t('从当前变更列表移出', 'Remove from current changelist')
         }</p>}
+        {approval.action.type === 'svnUpdate' && <p>{t('目标修订', 'Target revision')} <code>r{approval.action.target}</code></p>}
         {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
         {approval.patch && <pre className="approved-patch">{approval.patch}</pre>}
       </div>

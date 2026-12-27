@@ -1,14 +1,55 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::{
-    repository::{relative_path, utf8, validate_svn_revision},
+    repository::{read_file, relative_path, selected_path, utf8, validate_svn_revision},
     workspace::{Kind, Result, ScopedRepository, Workbench},
 };
 
 const MAX_LIST: usize = 2 * 1024 * 1024;
 const MAX_ROWS: usize = 4096;
+const MAX_UPDATE_FILE: usize = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct SvnInfo {
+    entry: SvnInfoEntry,
+}
+
+#[derive(Deserialize)]
+struct SvnInfoEntry {
+    #[serde(rename = "@kind")]
+    kind: String,
+    #[serde(rename = "@revision")]
+    revision: String,
+    url: String,
+    repository: SvnInfoRepository,
+}
+
+#[derive(Deserialize)]
+struct SvnInfoRepository {
+    uuid: String,
+}
+
+#[derive(Deserialize)]
+struct SvnPropertyList {
+    #[serde(default)]
+    target: Option<SvnPropertyTarget>,
+}
+
+#[derive(Deserialize)]
+struct SvnPropertyTarget {
+    #[serde(default)]
+    property: Vec<SvnPropertyName>,
+}
+
+#[derive(Deserialize)]
+struct SvnPropertyName {
+    #[serde(rename = "@name")]
+    name: String,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +87,134 @@ struct SvnListEntry {
 }
 
 impl Workbench {
+    pub(crate) fn svn_update_fingerprint(
+        &self,
+        repo: &ScopedRepository,
+        paths: &[String],
+        revision: &str,
+    ) -> Result<[u8; 32]> {
+        validate_svn_revision(revision)?;
+        if paths.is_empty() || paths.len() > 16 {
+            return Err("Select between 1 and 16 individual SVN files".into());
+        }
+        let (_, uuid, key) = self.svn_remote_origin(repo)?;
+        let root = self.svn_info(repo, ".@", None)?;
+        let base = Url::parse(&root.url).map_err(|_| "Invalid working copy URL")?;
+        let mut hash = Sha256::new();
+        hash.update(
+            serde_json::to_vec(&(&key, &root.url, paths, revision))
+                .map_err(|_| "Invalid update selection")?,
+        );
+        let mut unique = HashSet::new();
+        for path in paths {
+            let disk_path = selected_path(repo, path)?;
+            if !unique.insert(path) {
+                return Err("Duplicate path selection".into());
+            }
+            let body = read_file(&disk_path, MAX_UPDATE_FILE)?;
+            let local_target = format!("./{path}@");
+            let local = self.svn_info(repo, &local_target, None)?;
+            let url = svn_remote_url(
+                base.clone(),
+                &key,
+                &SvnRemotePath {
+                    repository_key: key.clone(),
+                    revision: revision.into(),
+                    path: path.clone(),
+                },
+            )?;
+            if local.kind != "file"
+                || !same_svn_url(&local.url, &url)
+                || uuid::Uuid::parse_str(&local.repository.uuid).ok() != Some(uuid)
+                || local.revision.parse::<u64>().ok() >= revision.parse::<u64>().ok()
+            {
+                return Err("Choose older, tracked files from this working copy".into());
+            }
+            let status = self.svn(
+                repo,
+                &[
+                    "status",
+                    "--depth",
+                    "empty",
+                    "--ignore-externals",
+                    "--",
+                    &local_target,
+                ],
+                MAX_LIST,
+            )?;
+            if !status.is_empty() {
+                return Err("Selected SVN files must have a clean working state".into());
+            }
+            let remote_target = format!("{url}@{revision}");
+            let remote = self.svn_info(repo, &remote_target, Some(revision))?;
+            if remote.kind != "file"
+                || !same_svn_url(&remote.url, &url)
+                || uuid::Uuid::parse_str(&remote.repository.uuid).ok() != Some(uuid)
+            {
+                return Err("Update target must be a file in the same SVN repository".into());
+            }
+            let properties = self.svn(
+                repo,
+                &[
+                    "proplist",
+                    "--xml",
+                    "--depth",
+                    "empty",
+                    "-r",
+                    revision,
+                    "--",
+                    &remote_target,
+                ],
+                MAX_LIST,
+            )?;
+            let properties: SvnPropertyList = quick_xml::de::from_str(utf8(&properties)?)
+                .map_err(|_| "Invalid SVN property list")?;
+            if properties.target.is_some_and(|target| {
+                target
+                    .property
+                    .iter()
+                    .any(|property| property.name == "svn:special")
+            }) {
+                return Err("Updating to a linked file is unavailable".into());
+            }
+            let bytes = self.svn(
+                repo,
+                &[
+                    "cat",
+                    "--ignore-keywords",
+                    "-r",
+                    revision,
+                    "--",
+                    &remote_target,
+                ],
+                MAX_UPDATE_FILE,
+            )?;
+            hash.update(
+                serde_json::to_vec(&local.revision).map_err(|_| "Invalid working revision")?,
+            );
+            hash.update(Sha256::digest(body));
+            hash.update(Sha256::digest(bytes));
+        }
+        Ok(hash.finalize().into())
+    }
+
+    fn svn_info(
+        &self,
+        repo: &ScopedRepository,
+        target: &str,
+        revision: Option<&str>,
+    ) -> Result<SvnInfoEntry> {
+        let mut args = vec!["info", "--xml", "--depth", "empty"];
+        if let Some(revision) = revision {
+            args.extend(["-r", revision]);
+        }
+        args.extend(["--", target]);
+        let response = self.svn(repo, &args, MAX_LIST)?;
+        let info: SvnInfo = quick_xml::de::from_str(utf8(&response)?)
+            .map_err(|_| "Invalid SVN information format")?;
+        Ok(info.entry)
+    }
+
     pub fn svn_list(&self, id: &str, location: Option<SvnRemotePath>) -> Result<SvnListing> {
         let repo = self.repository(id)?;
         let (root, uuid, key) = self.svn_remote_origin(&repo)?;
@@ -176,6 +345,29 @@ impl Workbench {
     }
 }
 
+fn same_svn_url(actual: &str, expected: &Url) -> bool {
+    Url::parse(actual).is_ok_and(|actual| {
+        actual.scheme() == expected.scheme()
+            && actual.host_str() == expected.host_str()
+            && actual.port() == expected.port()
+            && actual.username().is_empty()
+            && actual.password().is_none()
+            && actual.query().is_none()
+            && actual.fragment().is_none()
+            && actual
+                .path_segments()
+                .zip(expected.path_segments())
+                .is_some_and(|(actual, expected)| {
+                    let decode = |segment| {
+                        std::borrow::Cow::<[u8]>::from(percent_encoding::percent_decode_str(
+                            segment,
+                        ))
+                    };
+                    actual.map(decode).eq(expected.map(decode))
+                })
+    })
+}
+
 fn svn_remote_url(mut root: Url, key: &str, location: &SvnRemotePath) -> Result<Url> {
     if location.repository_key != key {
         return Err("The SVN repository selection has expired".into());
@@ -237,6 +429,8 @@ mod tests {
         fs::create_dir(working.join("trunk")).unwrap();
         let path = "trunk/at@100%.txt";
         fs::write(working.join(path), "version one\n").unwrap();
+        fs::write(working.join("other.txt"), "other at one\n").unwrap();
+        run_fixture("svn", &working, &["add", "--", "other.txt"]);
         run_fixture("svn", &working, &["add", "--", "trunk"]);
         run_fixture("svn", &working, &["commit", "-m", "add file"]);
 
@@ -245,7 +439,7 @@ mod tests {
         let id = &state.repositories[0].id;
         let list = workbench.svn_list(id, None).unwrap();
         assert_eq!(list.location.revision, "1");
-        assert_eq!(list.entries[0].name, "trunk");
+        assert!(list.entries.iter().any(|entry| entry.name == "trunk"));
         let mut directory = list.location;
         directory.path = "trunk".into();
         let list = workbench.svn_list(id, Some(directory)).unwrap();
@@ -258,11 +452,8 @@ mod tests {
             expected
         );
         fs::write(working.join(path), "version two\n").unwrap();
-        run_fixture(
-            "svn",
-            &working,
-            &["commit", "-m", "edit file", "--", &format!("{path}@")],
-        );
+        fs::write(working.join("other.txt"), "other at two\n").unwrap();
+        run_fixture("svn", &working, &["commit", "-m", "edit files"]);
         assert_eq!(
             workbench.svn_remote_file(id, &file, 1024).unwrap(),
             expected
@@ -306,6 +497,30 @@ mod tests {
             workbench
                 .svn_remote_preview(id, &file, crate::preview::TextEncoding::Auto)
                 .is_ok()
+        );
+
+        run_fixture("svn", fixture, &["checkout", "-r", "1", &url, "copy-one"]);
+        let copy = fixture.join("copy-one");
+        let state = workbench.open_workspace(&copy).unwrap();
+        let id = &state.repositories[0].id;
+        let update = crate::repository::WriteAction::SvnUpdate {
+            paths: vec![path.into()],
+            target: "2".into(),
+        };
+        let confirmation = workbench.prepare_write(id, update.clone()).unwrap();
+        fs::write(copy.join(path), "local edit\n").unwrap();
+        assert!(workbench.execute_write(&confirmation.id).is_err());
+        assert_eq!(fs::read_to_string(copy.join(path)).unwrap(), "local edit\n");
+        run_fixture("svn", &copy, &["revert", "--", &format!("{path}@")]);
+        let confirmation = workbench.prepare_write(id, update).unwrap();
+        workbench.execute_write(&confirmation.id).unwrap();
+        assert_eq!(
+            fs::read_to_string(copy.join(path)).unwrap(),
+            "version two\n"
+        );
+        assert_eq!(
+            fs::read_to_string(copy.join("other.txt")).unwrap(),
+            "other at one\n"
         );
     }
 }

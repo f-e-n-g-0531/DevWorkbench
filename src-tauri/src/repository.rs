@@ -199,6 +199,10 @@ pub enum WriteAction {
         paths: Vec<String>,
         name: Option<String>,
     },
+    SvnUpdate {
+        paths: Vec<String>,
+        target: String,
+    },
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
@@ -233,6 +237,7 @@ impl WriteAction {
             Self::SwitchBranch { .. } => "switchBranch",
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
+            Self::SvnUpdate { .. } => "svnUpdate",
         }
     }
 
@@ -250,6 +255,7 @@ impl WriteAction {
             | Self::Resolve { paths }
             | Self::Commit { paths, .. }
             | Self::SvnChangelist { paths, .. }
+            | Self::SvnUpdate { paths, .. }
             | Self::Amend { paths, .. } => paths,
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
@@ -1257,6 +1263,9 @@ impl Workbench {
                 .map_err(|_| "Invalid SVN root property state")?;
             return Ok(Sha256::digest(state).into());
         }
+        if let WriteAction::SvnUpdate { paths, target } = action {
+            return self.svn_update_fingerprint(repo, paths, target);
+        }
         let amend = matches!(action, WriteAction::Amend { .. });
         if amend && (repo.item.kind != Kind::Git || status.version.is_empty()) {
             return Err("Amending requires a current Git commit".into());
@@ -1620,6 +1629,17 @@ impl Workbench {
                 WriteAction::SvnChangelist { name: None, .. } => {
                     vec!["changelist", "--depth", "empty", "--remove", "--"]
                 }
+                WriteAction::SvnUpdate { target, .. } => vec![
+                    "update",
+                    "--depth",
+                    "empty",
+                    "--ignore-externals",
+                    "--accept",
+                    "postpone",
+                    "-r",
+                    target,
+                    "--",
+                ],
                 _ => return Err("Unsupported SVN operation".into()),
             };
             let paths: Vec<_> = action
@@ -2114,7 +2134,7 @@ pub(crate) fn relative_path(path: &str) -> Result<&Path> {
     Ok(path)
 }
 
-fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
+pub(crate) fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
     let relative = relative_path(path)?;
     let mut full = repo.directory.clone();
     for part in relative {
