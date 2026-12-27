@@ -28,9 +28,10 @@ function Dialog({ title, children, onClose, closeLabel }: {
   </dialog>
 }
 
-function ChangeList({ changes, selection, onSelect, onPreview, onActivate, t }: {
+function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFolderHistory, t }: {
   changes: Change[]; selection: string[]; onSelect: (path: string) => void;
-  onPreview: (path: string) => void; onActivate?: (path: string) => void; t: Translate
+  onPreview: (path: string) => void; onActivate?: (path: string) => void;
+  onFolderHistory: (path: string) => void; t: Translate
 }) {
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(300)
@@ -51,10 +52,14 @@ function ChangeList({ changes, selection, onSelect, onPreview, onActivate, t }: 
       const hidden = folder && collapsed.includes(folder)
       const marker = change.conflicted ? '!' : change.untracked ? '?' : (change.index + change.worktree).trim()
       return <div key={change.path}>
-        {folderChanged && <button className="folder-row" title={folder} aria-expanded={!hidden}
-          onClick={() => setCollapsed(hidden ? collapsed.filter(item => item !== folder) : [...collapsed, folder])}>
-          {hidden ? '▸' : '▾'} {folder}
-        </button>}
+        {folderChanged && <div className="folder-actions">
+          <button className="folder-row" title={folder} aria-expanded={!hidden}
+            onClick={() => setCollapsed(hidden ? collapsed.filter(item => item !== folder) : [...collapsed, folder])}>
+            {hidden ? '▸' : '▾'} {folder}
+          </button>
+          <button aria-label={t(`目录历史 ${folder}`, `Folder history for ${folder}`)}
+            onClick={() => onFolderHistory(folder)}>{t('历史', 'History')}</button>
+        </div>}
         {!hidden && <div className="change-row">
           <input type="checkbox" checked={selection.includes(change.path)} aria-label={change.path}
             onChange={() => onSelect(change.path)} />
@@ -509,6 +514,7 @@ export function App() {
             <div className="section-title"><strong>{t('工作区', 'Working tree')}</strong><span>{working.length}</span></div>
             <ChangeList key={repoId + ':working'} changes={working} selection={selection}
               onSelect={path => setSelection(toggle(selection, path))} onPreview={path => setSource({ type: 'worktree', path })}
+              onFolderHistory={showHistory}
               onActivate={repo.kind === 'git' ? path => void prepare({ type: 'stage', paths: [path] }) : undefined} t={t} />
             <div className="actions">
               <button disabled={!selection.length || busy} onClick={() => void prepare({
@@ -528,6 +534,7 @@ export function App() {
               <ChangeList key={repoId + ':staged'} changes={staged} selection={indexSelection}
                 onSelect={path => setIndexSelection(toggle(indexSelection, path))}
                 onPreview={path => setSource({ type: 'index', path })}
+                onFolderHistory={showHistory}
                 onActivate={path => void prepare({ type: 'unstage', paths: [path] })} t={t}/>
               <div className="actions"><button disabled={!indexSelection.length || busy} onClick={() =>
                 void prepare({ type: 'unstage', paths: indexSelection })}>{actions.unstage}</button></div>

@@ -621,7 +621,7 @@ impl Workbench {
             return Err("History page is out of range".into());
         }
         if let Some(path) = path {
-            selected_path(&repo, path)?;
+            checked_repository_path(&repo, path, true)?;
         }
         match repo.item.kind {
             Kind::Git => {
@@ -2246,13 +2246,22 @@ pub(crate) fn relative_path(path: &str) -> Result<&Path> {
 }
 
 pub(crate) fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
+    checked_repository_path(repo, path, false)
+}
+
+fn checked_repository_path(
+    repo: &ScopedRepository,
+    path: &str,
+    allow_directory: bool,
+) -> Result<PathBuf> {
     let relative = relative_path(path)?;
+    let target = repo.directory.join(relative);
     let mut full = repo.directory.clone();
     for part in relative {
         full.push(part);
         match fs::symlink_metadata(&full) {
             Ok(metadata) if is_link(&metadata) => return Err("Linked files are unavailable".into()),
-            Ok(metadata) if full == repo.directory.join(relative) && !metadata.is_file() => {
+            Ok(metadata) if full == target && !allow_directory && !metadata.is_file() => {
                 return Err("Select an individual regular file".into());
             }
             Ok(metadata) if !metadata.is_file() && !metadata.is_dir() => {
@@ -2262,7 +2271,7 @@ pub(crate) fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathB
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err("The selected path cannot be read".into()),
         }
-        if full != repo.directory.join(relative)
+        if (full != target || allow_directory)
             && [".git", ".svn"]
                 .iter()
                 .any(|name| fs::symlink_metadata(full.join(name)).is_ok())
@@ -2699,6 +2708,76 @@ pub(crate) mod tests {
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
         assert_eq!(restarted.operations().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn directory_history_is_scoped_to_literal_git_and_svn_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let git = fixture.path().join("git-workspace");
+        let svn = fixture.path().join("svn-workspace");
+        let server = fixture.path().join("svn-store");
+        let svn_url = url::Url::from_directory_path(server).unwrap();
+        fs::create_dir(&git).unwrap();
+        run_fixture("git", &git, &["init"]);
+        run_fixture("svnadmin", fixture.path(), &["create", "svn-store"]);
+        run_fixture(
+            "svn",
+            fixture.path(),
+            &[
+                "checkout",
+                "--non-interactive",
+                svn_url.as_str(),
+                "svn-workspace",
+            ],
+        );
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        for (kind, directory) in [("git", &git), ("svn", &svn)] {
+            fs::create_dir(directory.join("selected[1]")).unwrap();
+            fs::create_dir(directory.join("selected1")).unwrap();
+            for (path, message) in [
+                ("selected[1]/one.txt", "selected change"),
+                ("selected1/two.txt", "unrelated change"),
+            ] {
+                fs::write(directory.join(path), "fixture\n").unwrap();
+                if kind == "git" {
+                    run_fixture(
+                        "git",
+                        directory,
+                        &["--literal-pathspecs", "add", "--", path],
+                    );
+                    run_fixture(
+                        "git",
+                        directory,
+                        &[
+                            "-c",
+                            "user.name=Fixture",
+                            "-c",
+                            "user.email=fixture@invalid.local",
+                            "commit",
+                            "-m",
+                            message,
+                        ],
+                    );
+                } else {
+                    let folder = path.split_once('/').unwrap().0;
+                    run_fixture("svn", directory, &["add", "--", folder]);
+                    run_fixture(
+                        "svn",
+                        directory,
+                        &["commit", "--non-interactive", "-m", message, "--", folder],
+                    );
+                }
+            }
+            let opened = workbench.open_workspace(directory).unwrap();
+            let id = &opened.repositories[0].id;
+            let history = workbench.history(id, 0, Some("selected[1]")).unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].message, "selected change");
+            assert!(workbench.history(id, 0, Some("../selected1")).is_err());
+            fs::create_dir(directory.join("nested")).unwrap();
+            run_fixture("git", &directory.join("nested"), &["init"]);
+            assert!(workbench.history(id, 0, Some("nested")).is_err());
+        }
     }
 
     #[test]

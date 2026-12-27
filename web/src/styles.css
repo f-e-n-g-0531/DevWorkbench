@@ -119,6 +119,8 @@ code, pre, kbd { font-family: 'IBM Plex Mono', Consolas, monospace; }
   width: 100%; overflow: hidden; text-overflow: ellipsis; padding: 2px 4px;
 }
 .folder-row { color: var(--muted); }
+.folder-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.folder-actions > button:last-child { font-size: 0.8rem; padding: 2px 6px; }
 .marker { color: var(--accent); min-width: 27px; display: inline-block; font-family: monospace; }
 .marker.conflict, .error-text { color: var(--error); }
 .warning { color: var(--warning); }
