@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type Change, type ChangeSet, type Diff, type DiffSource, type HistoryItem, type Operation,
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
-  type WriteApproval, type Task } from './protocol'
+  type WriteApproval, type Task, type ExportSource } from './protocol'
 import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
@@ -82,6 +82,9 @@ export function App() {
   const [picker, setPicker] = useState<PickerPage | null>(null)
   const [importMode, setImportMode] = useState<ImportMode | null>(null)
   const [imported, setImported] = useState<ImportSummary | null>(null)
+  const [exportSource, setExportSource] = useState<ExportSource | null>(null)
+  const [exportName, setExportName] = useState('')
+  const [savedFile, setSavedFile] = useState('')
   const [log, setLog] = useState<Operation[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [status, setStatus] = useState(none)
@@ -212,14 +215,30 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [repoId])
 
-  async function openPicker(mode: ImportMode | null = null) {
+  async function openPicker(mode: ImportMode | null = null, source: ExportSource | null = null) {
     setMenu('')
     setPicker(null)
     setImported(null)
     setImportMode(mode)
+    setExportSource(source)
+    setExportName(source?.type === 'patch' ? 'changes.patch' : 'review.md')
+    setSavedFile('')
     setModal('picker')
     try { setPicker(await api.browse({ action: 'start' })) }
     catch (reason) { report(reason) }
+  }
+
+  async function saveExport() {
+    if (!picker?.location || !exportSource || busy) return
+    setBusy(true)
+    try {
+      await api.saveExport(picker.id, exportName, exportSource)
+      setSavedFile(exportName)
+      setPicker(null)
+    } catch (reason) {
+      report(reason)
+      setPicker(await api.browse({ action: 'start' }).catch(() => null))
+    } finally { setBusy(false) }
   }
 
   async function importProfile() {
@@ -478,6 +497,10 @@ export function App() {
             {source?.path && <button aria-pressed={filePreview} onClick={() => setFilePreview(!filePreview)}>
               {t('文件预览', 'File preview')}</button>}
             {canSelectHunks && <button disabled={busy} onClick={() => setModal('hunks')}>{actions[hunkAction]}…</button>}
+            {!filePreview && source && diff?.sha256 && /^(diff --git |Index: )/.test(diff.text) &&
+              <button disabled={busy} onClick={() => {
+                if (diff.sha256) void openPicker(null, { type: 'patch', repositoryId: repo.id, source, sha256: diff.sha256 })
+              }}>{t('另存补丁…', 'Save patch as…')}</button>}
             {!filePreview && <>
             <button aria-pressed={layout === 'unified'} onClick={() => setLayout('unified')}>{t('单栏', 'Unified')}</button>
             <button aria-pressed={layout === 'split'} onClick={() => setLayout('split')}>{t('左右', 'Split')}</button>
@@ -500,7 +523,8 @@ export function App() {
       {busy && <span>{t('正在执行操作', 'Operation in progress')}</span>}
       <span className="spacer"/><span>{workspace.current && t('扫描深度 ', 'Scan depth ') + workspace.current.depth}</span>
     </footer>
-    {modal === 'picker' && <Dialog title={importMode ? t('导入旧版配置', 'Import legacy settings') : t('打开工作区', 'Open workspace')} onClose={close} closeLabel={cancelLabel}>
+    {modal === 'picker' && <Dialog title={exportSource ? t('另存为', 'Save as') : importMode ? t('导入旧版配置', 'Import legacy settings') : t('打开工作区', 'Open workspace')} onClose={close} closeLabel={cancelLabel}>
+      {savedFile && <p role="status">{t('已保存', 'Saved')} {savedFile}</p>}
       {importMode && <p>{importMode === 'profile'
         ? t('选择旧版数据目录的副本，导入最近工作区、外观、语言和更新渠道。', 'Choose a copy of the legacy data directory to import recent workspaces, appearance, language and update channel.')
         : t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
@@ -513,10 +537,12 @@ export function App() {
         {picker?.entries.map(item => <button key={item.id} disabled={busy} onClick={() => void navigate(item.id)}>{item.label}</button>)}
         {picker?.truncated && <p className="warning">{t('只显示限定数量的目录。', 'Directory listing is limited.')}</p>}
       </div>
+      {exportSource && !savedFile && <label className="field">{t('文件名', 'Filename')}
+        <input value={exportName} onChange={event => setExportName(event.target.value)} maxLength={128}/></label>}
       <div className="dialog-actions"><button onClick={close}>{t('取消', 'Cancel')}</button>
-        <button className="primary" disabled={!picker?.location || busy} onClick={() =>
-          importMode ? void importProfile() : picker && void updateWorkspace(() => api.selectDirectory(picker.id))}>
-          {importMode ? t('确认导入', 'Confirm import') : t('选择此目录', 'Use this directory')}</button></div>
+        <button className="primary" disabled={!picker?.location || busy || Boolean(exportSource && !exportName)} onClick={() =>
+          exportSource ? void saveExport() : importMode ? void importProfile() : picker && void updateWorkspace(() => api.selectDirectory(picker.id))}>
+          {exportSource ? t('保存新文件', 'Save new file') : importMode ? t('确认导入', 'Confirm import') : t('选择此目录', 'Use this directory')}</button></div>
     </Dialog>}
     {modal === 'preferences' && <Dialog title={t('设置', 'Settings')} onClose={close} closeLabel={cancelLabel}>
       <form onSubmit={savePreferences}>
@@ -620,7 +646,7 @@ export function App() {
     </Dialog>}
     {modal === 'ai' && workspace.current &&
       <Dialog title={t('AI 审查与报告', 'AI review and reports')} onClose={close} closeLabel={cancelLabel}>
-        <AiPanel t={t} onError={report} workspaceId={workspace.current.id} repositoryId={repo?.id}
+        <AiPanel t={t} onError={report} onExport={(workspaceId, id) => void openPicker(null, { type: 'aiResult', workspaceId, id })} workspaceId={workspace.current.id} repositoryId={repo?.id}
           repositories={workspace.repositories}
           reviewPaths={[
             ...selection.map(path => ({ path, staged: false })),

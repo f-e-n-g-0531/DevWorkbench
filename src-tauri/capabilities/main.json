@@ -12,6 +12,7 @@
     "allow-preferences",
     "allow-save-preferences",
     "allow-operation-log",
+    "allow-save-export",
     "allow-import-legacy",
     "allow-repository-status",
     "allow-repository-history",

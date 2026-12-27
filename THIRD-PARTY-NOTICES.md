@@ -25,6 +25,7 @@ Resolved versions and source locations are recorded in `pnpm-lock.yaml` and `src
 | rusqlite and bundled SQLite | rusqlite MIT; SQLite public domain. [rusqlite source and license](https://github.com/rusqlite/rusqlite) · [SQLite copyright](https://www.sqlite.org/copyright.html). |
 | Reqwest, Rustls, keyring-rs | Reqwest MIT or Apache-2.0, Rustls Apache-2.0/ISC/MIT, keyring-rs MIT or Apache-2.0. [Reqwest](https://github.com/seanmonstar/reqwest) · [Rustls](https://github.com/rustls/rustls) · [keyring-rs](https://github.com/hwchen/keyring-rs). |
 | image, zip, quick-xml | image and quick-xml MIT or Apache-2.0, zip MIT. [image](https://github.com/image-rs/image) · [zip](https://github.com/zip-rs/zip2) · [quick-xml](https://github.com/tafia/quick-xml). |
+| cap-std | Apache-2.0 with LLVM exception, Apache-2.0, or MIT. [cap-std source and licenses](https://github.com/bytecodealliance/cap-std). |
 
 ## Published WPF application components
 

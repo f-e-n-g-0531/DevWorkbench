@@ -35,7 +35,9 @@ export interface ChangeSet { changes: Change[]; version: string; branch: string 
 export interface HistoryItem { id: string; author: string; date: string; message: string }
 export type DiffSource = { type: 'index' | 'worktree'; path: string }
   | { type: 'compare'; base: string; target: string; path?: string }
-export interface Diff { text: string; encoding: string }
+export interface Diff { text: string; encoding: string; sha256?: string }
+export type ExportSource = { type: 'patch'; repositoryId: string; source: DiffSource; sha256: string }
+  | { type: 'aiResult'; workspaceId: string; id: string }
 export type TextEncoding = 'auto' | 'utf8' | 'utf16Le' | 'utf16Be' | 'utf32Le' | 'utf32Be' | 'gb18030'
 export type FileContent = { kind: 'text'; text: string; encoding: string }
   | { kind: 'binary'; hex: string; truncated: boolean }
@@ -100,6 +102,7 @@ export const api = {
   browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
   selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
   importLegacy: (pageId: string, mode: ImportMode) => invoke<ImportSummary>('import_legacy', { pageId, mode }),
+  saveExport: (pageId: string, name: string, source: ExportSource) => invoke<void>('save_export', { pageId, name, source }),
   reopen: (id: string) => invoke<WorkspaceState>('reopen_workspace', { id }),
   refresh: () => invoke<WorkspaceState>('refresh_workspace'),
   setDepth: (workspaceId: string, depth: number) =>

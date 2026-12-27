@@ -4,9 +4,9 @@ import { api, type AiApproval, type AiResult, type AiSettings, type AiScope, typ
 
 type Translate = (zh: string, en: string) => string
 
-export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, t, onError }: {
+export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, t, onError, onExport }: {
   workspaceId: string; repositoryId?: string; repositories: Repository[]; reviewPaths: ReviewPath[];
-  t: Translate; onError: (error: unknown) => void
+  t: Translate; onError: (error: unknown) => void; onExport: (workspaceId: string, id: string) => void
 }) {
   const [tab, setTab] = useState<'review' | 'report' | 'settings' | 'history'>('review')
   const [configuration, setConfiguration] = useState<AiSettings | null>(null)
@@ -16,6 +16,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   const [approval, setApproval] = useState<AiApproval | null>(null)
   const [history, setHistory] = useState<AiResult[]>([])
   const [output, setOutput] = useState<string[]>([])
+  const [outputId, setOutputId] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [excludes, setExcludes] = useState('')
@@ -70,6 +71,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   function prepare(scope: AiScope) {
     setMessage('')
     setOutput([])
+    setOutputId('')
     void run(async () => {
       const rules = scope.type === 'evidenceReport' ? [] : excludes.split('\n').map(line => line.trim()).filter(Boolean)
       setApproval(await api.prepareAi(workspaceId, scope, rules))
@@ -83,6 +85,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     void run(async () => {
       const result = await api.executeAi(id)
       setOutput(result.parts)
+      setOutputId(result.id)
       setMessage(result.incomplete
         ? t('请求中断。以相同配置和范围再次准备，可从未成功的批次继续。', 'Request interrupted. Prepare the same scope and settings to resume.')
         : t('已完成', 'Completed'))
@@ -196,11 +199,17 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     {tab === 'history' && <div>
       {!history.length && <p>{t('没有已保存结果', 'No saved results')}</p>}
       {history.map(item => <button key={item.id} disabled={busy} onClick={() => {
-        void run(async () => { setOutput(await api.readAiResult(workspaceId, item.id)) })
+        void run(async () => {
+          setOutput(await api.readAiResult(workspaceId, item.id))
+          setOutputId(item.id)
+        })
       }}>{item.report ? t('报告', 'Report') : t('审查', 'Review')} · {item.model} · {item.completedBatches}/{item.batches}</button>)}
     </div>}
     {busy && <p role="status">{t('正在处理', 'Working')}</p>}
     {message && <p role="status">{message}</p>}
-    {output.length > 0 && <div className="ai-output">{output.map((part, index) => <pre key={index}>{part}</pre>)}</div>}
+    {output.length > 0 && <div className="ai-output">
+      {outputId && <button disabled={busy} onClick={() => onExport(workspaceId, outputId)}>{t('另存 Markdown…', 'Save Markdown as…')}</button>}
+      {output.map((part, index) => <pre key={index}>{part}</pre>)}
+    </div>}
   </div>
 }

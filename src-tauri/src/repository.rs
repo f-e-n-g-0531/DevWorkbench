@@ -67,6 +67,8 @@ pub enum DiffSource {
 pub struct Diff {
     pub text: String,
     pub encoding: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -278,7 +280,10 @@ impl Workbench {
     }
 
     pub fn diff(&self, id: &str, source: &DiffSource) -> Result<Diff> {
-        Ok(decode(&self.diff_bytes(id, source)?))
+        let bytes = self.diff_bytes(id, source)?;
+        let mut diff = decode(&bytes);
+        diff.sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+        Ok(diff)
     }
 
     pub(crate) fn comparison_paths(
@@ -1380,7 +1385,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Diff {
             format!("SHA-256 {:x}\n\n{preview}", Sha256::digest(bytes))
         }
     };
-    Diff { text, encoding }
+    Diff {
+        text,
+        encoding,
+        sha256: None,
+    }
 }
 
 #[cfg(test)]

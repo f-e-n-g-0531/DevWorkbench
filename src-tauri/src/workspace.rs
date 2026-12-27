@@ -149,6 +149,28 @@ impl SelectedDirectory {
         }
         Ok(&self.path)
     }
+
+    pub(crate) fn open_for_export(&self) -> Result<cap_std::fs::Dir> {
+        let dir =
+            cap_std::fs::Dir::open_ambient_dir(self.verified()?, cap_std::ambient_authority())
+                .map_err(|_| "Cannot open the selected directory")?;
+        #[cfg(unix)]
+        let identity = unix_identity(
+            &dir.try_clone()
+                .and_then(|file| file.into_std_file().metadata())
+                .map_err(|_| "Cannot identify the selected directory")?,
+        );
+        #[cfg(windows)]
+        let identity = windows_identity(
+            &dir.try_clone()
+                .map_err(|_| "Cannot identify the selected directory")?
+                .into_std_file(),
+        )?;
+        if identity != self.identity {
+            return Err("The selected directory was replaced".into());
+        }
+        Ok(dir)
+    }
 }
 
 #[derive(Serialize)]
@@ -792,40 +814,49 @@ pub(crate) fn directory_identity(path: &Path) -> Result<String> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let created = metadata.created().ok();
-        Ok(format!(
-            "unix:{}:{}:{created:?}",
-            metadata.dev(),
-            metadata.ino()
-        ))
+        Ok(unix_identity(&metadata))
     }
     #[cfg(windows)]
     {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            GetFileInformationByHandle,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         };
         let handle = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .map_err(|_| "Directory is unavailable")?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        let success = unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) };
-        if success == 0 || info.dwFileAttributes & 0x400 != 0 {
-            return Err("Cannot identify the directory".into());
-        }
-        Ok(format!(
-            "windows:{}:{}:{}:{}:{}",
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-            info.ftCreationTime.dwHighDateTime,
-            info.ftCreationTime.dwLowDateTime
-        ))
+        windows_identity(&handle)
     }
+}
+
+#[cfg(unix)]
+fn unix_identity(metadata: &fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let created = metadata.created().ok();
+    format!("unix:{}:{}:{created:?}", metadata.dev(), metadata.ino())
+}
+
+#[cfg(windows)]
+fn windows_identity(handle: &File) -> Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let success = unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) };
+    if success == 0 || info.dwFileAttributes & 0x410 != 0x10 {
+        return Err("Cannot identify the directory".into());
+    }
+    Ok(format!(
+        "windows:{}:{}:{}:{}:{}",
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+        info.ftCreationTime.dwHighDateTime,
+        info.ftCreationTime.dwLowDateTime
+    ))
 }
 
 #[cfg(windows)]
