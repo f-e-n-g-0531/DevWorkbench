@@ -48,6 +48,25 @@ def release_fields(tag):
     return tag[1:], "preview.json" if match[2] else "latest.json"
 
 
+def checked_version(args):
+    version, manifest = release_fields(args.tag)
+    require(args.version == version, f"tag {args.tag} does not match app version {args.version}")
+    return version, manifest
+
+
+def build_config(args):
+    version, _ = checked_version(args)
+    numeric_version = version.split("-", 1)[0]
+    json_write(args.output, {
+        "version": version,
+        "bundle": {
+            "createUpdaterArtifacts": False,
+            "windows": {"allowDowngrades": False, "wix": {"version": numeric_version}},
+            "macOS": {"bundleVersion": numeric_version},
+        },
+    })
+
+
 def assets(tag, selected=None):
     for platform, (_, formats) in TARGETS.items():
         if selected is None or selected == platform:
@@ -172,8 +191,7 @@ def inspect_native(path, platform, kind):
 
 
 def stage(args):
-    version, manifest = release_fields(args.tag)
-    require(args.version == version, f"tag {args.tag} does not match app version {args.version}")
+    version, manifest = checked_version(args)
     sources = []
     for platform, kind, name in assets(args.tag, args.platform):
         directory, pattern, _ = BUNDLES[kind]
@@ -309,13 +327,16 @@ def verify_update(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True)
+    configuration = commands.add_parser("build-config", help="write an unsigned Tauri configuration override")
+    configuration.set_defaults(run=build_config)
     staging = commands.add_parser("stage", help="copy and inspect unsigned installer candidates")
     staging.set_defaults(run=stage)
-    staging.add_argument("--tag", required=True)
-    staging.add_argument("--version", required=True)
+    for cli in (configuration, staging):
+        cli.add_argument("--tag", required=True)
+        cli.add_argument("--version", required=True)
+        cli.add_argument("--output", required=True, type=Path)
     staging.add_argument("--platform", required=True, choices=TARGETS)
     staging.add_argument("--bundles", required=True, type=Path)
-    staging.add_argument("--output", required=True, type=Path)
     staging.add_argument("--inspect-native", action="store_true")
     for command, handler in (("emit-update", emit_update), ("verify-update", verify_update)):
         cli = commands.add_parser(command, help=f"{command} using only local assets and an explicit trusted key")

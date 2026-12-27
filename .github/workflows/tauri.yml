@@ -1,0 +1,147 @@
+name: Tauri verification and unsigned bundles
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify and bundle ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+          - os: macos-15-intel
+            platform: darwin-x86_64
+            target: x86_64-apple-darwin
+            bundles: dmg
+          - os: macos-15
+            platform: darwin-aarch64
+            target: aarch64-apple-darwin
+            bundles: dmg
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+            target: aarch64-unknown-linux-gnu
+            bundles: appimage,deb
+    env:
+      APP_TARGET: ${{ matrix.target }}
+      APP_PLATFORM: ${{ matrix.platform }}
+      APP_BUNDLES: ${{ matrix.bundles }}
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@f53f5227a9e83886ab598c617f3c170fab62f0d3 # v6
+        with:
+          cache: false
+          run_install: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Check release script fixtures
+        run: python -B -m unittest discover -s scripts/tests -v
+      - name: Install Debian build libraries and fixture tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential curl file git libayatana-appindicator3-dev libfuse2t64 \
+            librsvg2-dev libsecret-1-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev \
+            patchelf pkg-config subversion
+      - name: Install macOS fixture tools
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          if ! command -v svn || ! command -v svnadmin || ! command -v svnlook; then
+            brew install subversion
+          fi
+      - name: Set up Windows fixture and archive tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((Get-Command svn,svnadmin,svnlook -ErrorAction SilentlyContinue | Measure-Object).Count -ne 3) {
+            choco install sliksvn --version=1.14.5 --yes --no-progress
+            Join-Path $env:ProgramFiles 'SlikSvn/bin' | Add-Content -LiteralPath $env:GITHUB_PATH
+          }
+          if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
+            $sevenZip = Join-Path $env:ProgramFiles '7-Zip'
+            if (-not (Test-Path (Join-Path $sevenZip '7z.exe'))) { throw '7-Zip is required.' }
+            $sevenZip | Add-Content -LiteralPath $env:GITHUB_PATH
+          }
+      - name: Confirm tools and set candidate paths
+        run: |
+          git --version
+          svn --version --quiet
+          svnadmin --version --quiet
+          svnlook --version --quiet
+          rustup show
+          rustup component add rustfmt clippy
+          rustup target add "$APP_TARGET"
+          build_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            build_root=$(cygpath -m "$build_root")
+          fi
+          printf 'BUILD_ROOT=%s\nCARGO_TARGET_DIR=%s/devworkbench-cargo\n' "$build_root" "$build_root" >> "$GITHUB_ENV"
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          python -B scripts/tauri_release.py build-config --tag "$tag" --version "$version" \
+            --output "$build_root/devworkbench-unsigned.json"
+          printf 'APP_VERSION=%s\nAPP_TAG=%s\n' "$version" "$tag" >> "$GITHUB_ENV"
+      - name: Restore frozen frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check and build frontend
+        run: |
+          pnpm typecheck
+          pnpm test
+          pnpm build
+      - name: Check and test Rust on the native target
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          cargo check --manifest-path src-tauri/Cargo.toml --target "$APP_TARGET" --locked
+          cargo test --manifest-path src-tauri/Cargo.toml --target "$APP_TARGET" --locked
+          cargo clippy --manifest-path src-tauri/Cargo.toml --target "$APP_TARGET" --locked --all-targets
+      - name: Build unsigned Tauri installers
+        run: |
+          pnpm tauri build --ci --no-sign --target "$APP_TARGET" --bundles "$APP_BUNDLES" \
+            --config "$BUILD_ROOT/devworkbench-unsigned.json" -- --locked
+      - name: Check packages and write runner-local inventory
+        run: |
+          candidate="$BUILD_ROOT/devworkbench-candidate/$APP_PLATFORM"
+          mkdir -p "$(dirname "$candidate")"
+          python -B scripts/tauri_release.py stage --tag "$APP_TAG" --version "$APP_VERSION" \
+            --platform "$APP_PLATFORM" --bundles "$CARGO_TARGET_DIR/$APP_TARGET/release/bundle" \
+            --output "$candidate" --inspect-native
+          printf 'Runner-local candidate: %s\n' "$candidate"
+          cat "$candidate/SHA256SUMS.txt"
+      - name: Verify tracked files were preserved
+        run: git diff --exit-code

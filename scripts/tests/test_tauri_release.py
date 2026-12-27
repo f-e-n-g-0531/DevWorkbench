@@ -83,6 +83,21 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.stage("darwin-aarch64").returncode, 1)
         self.assertTrue((self.output / "candidate.json").is_file())
 
+    def test_preview_build_config_keeps_semver_and_numeric_bundle_versions(self):
+        argv = ("build-config", "--tag", TAG, "--output", self.output)
+        bad = self.run_release(*argv, "--version", "0.3.0")
+        self.assertEqual(bad.returncode, 1)
+        self.assertFalse(self.output.exists())
+        result = self.run_release(*argv, "--version", TAG[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(self.output.read_text(encoding="utf-8"))
+        self.assertEqual(config["version"], TAG[1:])
+        self.assertFalse(config["bundle"]["createUpdaterArtifacts"])
+        self.assertEqual(config["bundle"]["windows"], {
+            "allowDowngrades": False, "wix": {"version": "0.3.0"},
+        })
+        self.assertEqual(config["bundle"]["macOS"]["bundleVersion"], "0.3.0")
+
     def test_rejects_mismatched_mac_architecture_and_cleans_output(self):
         make_mac_bundles(self.bundles, cpu=0x01000007)
         result = self.stage("darwin-aarch64")
