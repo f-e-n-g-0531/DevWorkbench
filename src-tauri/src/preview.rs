@@ -9,6 +9,7 @@ use zip::ZipArchive;
 
 use crate::{
     repository::{DiffSource, decode},
+    svn_browser::SvnRemotePath,
     workspace::{Result, Workbench},
 };
 
@@ -87,18 +88,40 @@ impl Workbench {
             .map_err(|_| "Another file preview is being read")?;
         let mut sides = [None, None];
         self.preview_contents(id, source, MAX_BYTES, |index, path, data| {
-            let content = preview_data(path, data, encoding)?;
-            sides[index] = Some(PreviewSide {
-                bytes: data.len(),
-                sha256: format!("{:x}", Sha256::digest(data)),
-                content,
-            });
+            sides[index] = Some(PreviewSide::read(path, data, encoding)?);
             Ok(())
         })?;
         if sides.iter().all(Option::is_none) {
             return Err("Neither side contains this file".into());
         }
         Ok(Preview { sides })
+    }
+
+    pub fn svn_remote_preview(
+        &self,
+        id: &str,
+        location: &SvnRemotePath,
+        encoding: TextEncoding,
+    ) -> Result<Preview> {
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
+        let data = self.svn_remote_file(id, location, MAX_BYTES)?;
+        let side = PreviewSide::read(&location.path, &data, encoding)?;
+        Ok(Preview {
+            sides: [None, Some(side)],
+        })
+    }
+}
+
+impl PreviewSide {
+    fn read(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Self> {
+        Ok(Self {
+            bytes: data.len(),
+            sha256: format!("{:x}", Sha256::digest(data)),
+            content: preview_data(path, data, encoding)?,
+        })
     }
 }
 

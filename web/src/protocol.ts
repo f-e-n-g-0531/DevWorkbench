@@ -41,11 +41,19 @@ export interface SvnPathInfo {
   revision: string; relativeUrl: string; kind: string
   properties: { name: string; value: string; encoding: string | null }[]
 }
+export interface SvnRemotePath { repositoryKey: string; revision: string; path: string }
+export interface SvnListing {
+  location: SvnRemotePath
+  url: string
+  entries: { kind: 'dir' | 'file'; name: string; size: number | null }[]
+  truncated: boolean
+}
 export type DiffSource = { type: 'index' | 'worktree'; path: string }
   | { type: 'compare'; base: string; target: string; path?: string }
 export interface Diff { text: string; encoding: string; sha256?: string }
 export type ExportSource = { type: 'patch'; repositoryId: string; source: DiffSource; sha256: string }
   | { type: 'aiResult'; workspaceId: string; id: string }
+  | { type: 'svnFile'; repositoryId: string; location: SvnRemotePath; sha256: string }
 export type TextEncoding = 'auto' | 'utf8' | 'utf16Le' | 'utf16Be' | 'utf32Le' | 'utf32Be' | 'gb18030'
 export type FileContent = { kind: 'text'; text: string; encoding: string }
   | { kind: 'binary'; hex: string; truncated: boolean }
@@ -129,6 +137,9 @@ export const api = {
   status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),
+  svnList: (id: string, location?: SvnRemotePath) => invoke<SvnListing>('svn_list', { id, location }),
+  svnFilePreview: (id: string, location: SvnRemotePath, encoding: TextEncoding) =>
+    invoke<FilePreview>('svn_file_preview', { id, location, encoding }),
   history: (id: string, offset: number, path?: string) => invoke<HistoryItem[]>('repository_history', { id, offset, path }),
   revisionDetails: (id: string, revision: string, parent?: string) =>
     invoke<RevisionDetails>('revision_details', { id, revision, parent }),

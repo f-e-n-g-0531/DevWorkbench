@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitReferences, RevisionPanel, SvnProperties } from './RepositoryPanel'
+import { GitReferences, RevisionPanel, SvnBrowser, SvnProperties } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'revision' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -228,7 +228,8 @@ export function App() {
     setImported(null)
     setImportMode(mode)
     setExportSource(source)
-    setExportName(source?.type === 'patch' ? 'changes.patch' : 'review.md')
+    setExportName(source?.type === 'patch' ? 'changes.patch'
+      : source?.type === 'svnFile' ? source.location.path.split('/').at(-1)?.slice(0, 128) ?? '' : 'review.md')
     setSavedFile('')
     setModal('picker')
     try { setPicker(await api.browse({ action: 'start' })) }
@@ -433,6 +434,8 @@ export function App() {
             {repo.kind === 'git' && <button onClick={() => { setMenu(''); setModal('gitRefs') }}>
               {t('分支、远端引用与标签…', 'Branches, remote references and tags…')}</button>}
             {repo.kind === 'svn' && <>
+              <button onClick={() => { setMenu(''); setModal('svnBrowser') }}>
+                {t('浏览 SVN 仓库…', 'Browse SVN repository…')}</button>
               <button onClick={() => { setMenu(''); setSvnPropertyPath('.'); setModal('svnProperties') }}>
                 {t('工作副本信息与属性…', 'Working copy information and properties…')}</button>
               {source?.path && <button onClick={() => {
@@ -703,6 +706,9 @@ export function App() {
     </Dialog>}
     {modal === 'svnProperties' && repo?.kind === 'svn' && <Dialog title={t('SVN 信息与属性', 'SVN information and properties')} onClose={close} closeLabel={cancelLabel}>
       <SvnProperties id={repo.id} path={svnPropertyPath} t={t} onError={report} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'svnBrowser' && repo?.kind === 'svn' && <Dialog title={t('浏览 SVN 仓库', 'Browse SVN repository')} onClose={close} closeLabel={cancelLabel}>
+      <SvnBrowser key={repo.id} id={repo.id} t={t} onExport={source => void openPicker(null, source)}/>
     </Dialog>}
     {modal === 'svnChangelist' && repo?.kind === 'svn' && <Dialog title={actions.svnChangelist} onClose={close} closeLabel={cancelLabel}>
       <ul className="confirmation">

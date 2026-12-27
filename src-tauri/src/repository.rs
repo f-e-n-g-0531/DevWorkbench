@@ -1703,7 +1703,12 @@ impl Workbench {
         output(command, maximum)
     }
 
-    fn svn(&self, repo: &ScopedRepository, arguments: &[&str], maximum: usize) -> Result<Vec<u8>> {
+    pub(crate) fn svn(
+        &self,
+        repo: &ScopedRepository,
+        arguments: &[&str],
+        maximum: usize,
+    ) -> Result<Vec<u8>> {
         let mut command = local_command("svn", &repo.directory)?;
         if fs::symlink_metadata(repo.directory.join(".svn/wc.db")).is_ok() {
             canonical_unlinked(&repo.directory.join(".svn/wc.db"))?;
@@ -1898,7 +1903,7 @@ fn output(mut command: Command, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn utf8(bytes: &[u8]) -> Result<&str> {
+pub(crate) fn utf8(bytes: &[u8]) -> Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| "Non-Unicode command output is unavailable".into())
 }
 
@@ -2085,7 +2090,7 @@ fn svn_path(path: &str) -> String {
     format!("./{path}@")
 }
 
-fn relative_path(path: &str) -> Result<&Path> {
+pub(crate) fn relative_path(path: &str) -> Result<&Path> {
     if path.is_empty()
         || path.len() > 8_192
         || path.split('/').any(|part| {
@@ -2195,7 +2200,7 @@ fn validate_git_revision(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_svn_revision(value: &str) -> Result<()> {
+pub(crate) fn validate_svn_revision(value: &str) -> Result<()> {
     if value.is_empty()
         || value.parse::<u64>().is_err()
         || !value.bytes().all(|byte| byte.is_ascii_digit())

@@ -4,6 +4,7 @@ mod git_patch;
 mod migration;
 mod preview;
 mod repository;
+mod svn_browser;
 mod tasks;
 mod updates;
 mod workspace;
@@ -129,6 +130,28 @@ async fn svn_path_info(
     path: String,
 ) -> Result<SvnPathInfo> {
     run_local(state, move |workbench| workbench.svn_path_info(&id, &path)).await
+}
+
+#[tauri::command]
+async fn svn_list(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    location: Option<svn_browser::SvnRemotePath>,
+) -> Result<svn_browser::SvnListing> {
+    run_local(state, move |wb| wb.svn_list(&id, location)).await
+}
+
+#[tauri::command]
+async fn svn_file_preview(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    location: svn_browser::SvnRemotePath,
+    encoding: preview::TextEncoding,
+) -> Result<preview::Preview> {
+    run_local(state, move |wb| {
+        wb.svn_remote_preview(&id, &location, encoding)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -421,6 +444,8 @@ pub fn run() {
             repository_status,
             git_references,
             svn_path_info,
+            svn_list,
+            svn_file_preview,
             repository_history,
             revision_details,
             repository_diff,

@@ -15,6 +15,8 @@ fn main() {
         "repository_status",
         "git_references",
         "svn_path_info",
+        "svn_list",
+        "svn_file_preview",
         "repository_history",
         "revision_details",
         "repository_diff",

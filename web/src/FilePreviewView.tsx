@@ -14,7 +14,7 @@ function imageUrl(data: string) {
   return 'data:image/png;base64,' + data
 }
 
-function Side({ side, title, t }: { side: FileSide | null; title: string; t: Translate }) {
+export function FilePreviewSide({ side, title, t }: { side: FileSide | null; title: string; t: Translate }) {
   const content = side?.content
   return <article className="file-preview-side">
     <header><strong>{title}</strong>{side && <small title={side.sha256}>
@@ -93,8 +93,8 @@ export function FilePreviewView({ id, source, t }: { id: string; source: DiffSou
           mixBlendMode: imageMode === 'difference' ? 'difference' : undefined,
         }}/>
       </div> : <div className="file-preview-columns">
-        <Side side={left} title={leftTitle} t={t}/>
-        <Side side={right} title={rightTitle} t={t}/>
+        <FilePreviewSide side={left} title={leftTitle} t={t}/>
+        <FilePreviewSide side={right} title={rightTitle} t={t}/>
       </div>}
   </>
 }

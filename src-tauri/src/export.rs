@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     repository::DiffSource,
+    svn_browser::SvnRemotePath,
     workspace::{Result, Workbench},
 };
 
@@ -26,6 +27,11 @@ pub enum ExportSource {
     AiResult {
         workspace_id: String,
         id: String,
+    },
+    SvnFile {
+        repository_id: String,
+        location: SvnRemotePath,
+        sha256: String,
     },
 }
 
@@ -58,6 +64,18 @@ impl Workbench {
                 }
                 parts.join("\n\n").into_bytes()
             }
+            ExportSource::SvnFile {
+                repository_id,
+                location,
+                sha256,
+            } => {
+                validate_name(name, "")?;
+                let bytes = self.svn_remote_file(&repository_id, &location, MAX_EXPORT)?;
+                if format!("{:x}", Sha256::digest(&bytes)) != sha256 {
+                    return Err("The SVN file changed. Open it again before exporting".into());
+                }
+                bytes
+            }
         };
         if contents.len() > MAX_EXPORT {
             return Err("The export exceeds the size limit".into());
@@ -71,6 +89,7 @@ fn validate_name(name: &str, suffix: &str) -> Result<()> {
     let prefix = name.split('.').next().unwrap_or("");
     if name.len() > 128
         || !name.ends_with(suffix)
+        || name.ends_with(['.', ' '])
         || prefix.is_empty()
         || prefix != prefix.trim()
         || name.chars().any(|ch| {
@@ -89,7 +108,11 @@ fn validate_name(name: &str, suffix: &str) -> Result<()> {
                     .all(|ch| ch.is_ascii_digit() || matches!(ch, '¹' | '²' | '³'))
         })
     {
-        return Err(format!("Enter a plain filename ending in {suffix}"));
+        return Err(if suffix.is_empty() {
+            "Enter a plain filename".into()
+        } else {
+            format!("Enter a plain filename ending in {suffix}")
+        });
     }
     Ok(())
 }

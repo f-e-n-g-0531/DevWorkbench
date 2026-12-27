@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, type GitReference, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
-  type SvnPathInfo, type WriteAction } from './protocol'
+  type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type ExportSource } from './protocol'
+import { FilePreviewSide } from './FilePreviewView'
 
 type Translate = (zh: string, en: string) => string
 type Common = { id: string; t: Translate; onError: (reason: unknown) => void; onPrepare: (action: WriteAction) => void }
@@ -160,6 +161,83 @@ export function SvnProperties({ id, t, onError, onPrepare, path }: Common & { pa
           <button type="submit">{t('核对根目录属性提交…', 'Review root property commit…')}</button>
         </div>
       </form>}
+    </>}
+  </div>
+}
+
+export function SvnBrowser({ id, t, onExport }: {
+  id: string; t: Translate; onExport: (source: ExportSource) => void
+}) {
+  const [directory, setDirectory] = useState<SvnRemotePath>()
+  const [listing, setListing] = useState<SvnListing>()
+  const [selected, setSelected] = useState<SvnRemotePath>()
+  const [preview, setPreview] = useState<FileSide>()
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(150)
+  const [error, setError] = useState('')
+  const [reading, setReading] = useState(true)
+  useEffect(() => {
+    let active = true
+    void api.svnList(id, directory).then(
+      data => { if (active) { setListing(data); setReading(false) } },
+      cause => { if (active) { setError(String(cause)); setReading(false) } },
+    )
+    return () => { active = false }
+  }, [id, directory])
+  useEffect(() => {
+    if (!selected) return
+    let active = true
+    void api.svnFilePreview(id, selected, 'auto').then(
+      data => { if (active) setPreview(data.sides[1] ?? undefined) },
+      cause => { if (active) setError(String(cause)) },
+    )
+    return () => { active = false }
+  }, [id, selected])
+
+  function navigate(target: SvnRemotePath | undefined) {
+    setSelected(undefined); setPreview(undefined); setError(''); setReading(true)
+    setFilter(''); setLimit(150); setDirectory(target)
+  }
+
+  const current = listing?.location
+  const matches = listing?.entries.filter(entry => entry.name.toLowerCase().includes(filter.toLowerCase())) ?? []
+  return <div className="repository-panel">
+    {listing && current && <>
+      <p><code>{listing.url}</code> · r{current.revision}</p>
+      <div className="dialog-actions">
+        <button disabled={reading || !current.path} onClick={() =>
+          navigate({ ...current, path: current.path.split('/').slice(0, -1).join('/') })
+        }>{t('上一级', 'Parent directory')}</button>
+        <button disabled={reading || !directory} onClick={() => navigate(undefined)}>
+          {t('返回最新仓库根目录', 'Return to latest repository root')}
+        </button>
+      </div>
+      <label className="field">{t('筛选目录条目', 'Filter directory entries')}
+        <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
+      </label>
+      <div className="scroll-list">
+        {matches.slice(0, limit).map(entry => <div key={entry.name} className="reference-row">
+          <button disabled={reading} onClick={() => {
+            const target = { ...current, path: current.path ? current.path + '/' + entry.name : entry.name }
+            if (entry.kind === 'dir') navigate(target)
+            else { setPreview(undefined); setError(''); setSelected(target) }
+          }}>{entry.name}{entry.kind === 'dir' ? '/' : ''}</button>
+          {entry.size !== null && <small>{entry.size.toLocaleString()} B</small>}
+        </div>)}
+        {!matches.length && !reading && <p>{t('没有匹配条目', 'No matching entries')}</p>}
+        {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
+        {listing.truncated && <p>{t('目录超过显示上限。', 'This directory exceeds the display limit.')}</p>}
+      </div>
+    </>}
+    {(reading || selected && !preview && !error) && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+    {selected && preview && <>
+      <button onClick={() => onExport({ type: 'svnFile', repositoryId: id, location: selected, sha256: preview.sha256 })}>
+        {t('另存选中文件…', 'Save selected file as…')}
+      </button>
+      <div className="svn-file-preview">
+        <FilePreviewSide side={preview} title={selected.path} t={t}/>
+      </div>
     </>}
   </div>
 }
