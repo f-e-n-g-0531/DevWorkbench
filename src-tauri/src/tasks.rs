@@ -17,6 +17,7 @@ use crate::{
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_QUEUE: i64 = 20;
 const MAX_SNAPSHOT: usize = 512 * 1024;
+const TASK_PAGE_SIZE: usize = 50;
 
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -52,12 +53,25 @@ pub struct Task {
 }
 
 #[derive(Serialize)]
+pub struct TaskPage {
+    pub tasks: Vec<Task>,
+    next: Option<String>,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
     pub definition: Capture,
     pub length: usize,
     pub sha256: String,
     pub body: String,
+}
+
+#[derive(Serialize)]
+pub struct SnapshotInfo {
+    definition: Capture,
+    length: usize,
+    sha256: String,
 }
 
 pub(crate) fn recover(database: &rusqlite::Connection) -> Result<()> {
@@ -77,6 +91,7 @@ pub(crate) fn recover(database: &rusqlite::Connection) -> Result<()> {
            task TEXT PRIMARY KEY REFERENCES task(id), length INTEGER NOT NULL,
            sha256 TEXT NOT NULL, body BLOB NOT NULL
          );
+         CREATE INDEX IF NOT EXISTS task_workspace_sequence ON task(workspace,sequence);
          BEGIN IMMEDIATE;
          UPDATE task SET state='interrupted', result_unknown=1, finished=unixepoch(), message=NULL
             WHERE state='running';
@@ -184,18 +199,47 @@ impl Workbench {
         Ok(result)
     }
 
-    pub fn tasks(&self, workspace: &str) -> Result<Vec<Task>> {
+    pub fn tasks(&self, workspace: &str, before: Option<&str>) -> Result<TaskPage> {
         self.require_current(workspace)?;
         let database = self.db()?;
+        let sequence = before
+            .map(|id| {
+                validate_uuid(id)?;
+                database
+                    .query_row(
+                        "SELECT sequence FROM task WHERE workspace=?1 AND id=?2",
+                        params![workspace, id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()
+                    .map_err(database_error)?
+                    .ok_or_else(|| "The task page is outside the current workspace".to_owned())
+            })
+            .transpose()?;
         let mut statement = database.prepare(
             "SELECT id,state,progress,started,finished,result_unknown,evidence_id,message FROM task
-             WHERE workspace=?1 ORDER BY sequence DESC LIMIT 50",
+             WHERE workspace=?1 AND sequence<=?2 ORDER BY sequence DESC LIMIT ?3",
         ).map_err(database_error)?;
         let rows = statement
-            .query_map([workspace], task_row)
+            .query_map(
+                params![
+                    workspace,
+                    sequence.map_or(i64::MAX, |value| value.saturating_sub(1)),
+                    TASK_PAGE_SIZE as i64 + 1
+                ],
+                task_row,
+            )
             .map_err(database_error)?;
-        rows.collect::<std::result::Result<_, _>>()
-            .map_err(database_error)
+        let mut tasks = rows
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(database_error)?;
+        let next = if tasks.len() > TASK_PAGE_SIZE {
+            tasks.truncate(TASK_PAGE_SIZE);
+            tasks.last().map(|task| task.id.clone())
+        } else {
+            None
+        };
+        Ok(TaskPage { tasks, next })
     }
 
     pub fn cancel_capture(&self, workspace: &str, id: &str) -> Result<()> {
@@ -220,6 +264,17 @@ impl Workbench {
             length: body.len(),
             sha256,
             body: decode(&body).text,
+        })
+    }
+
+    pub fn read_capture_snapshot(&self, workspace: &str, id: &str) -> Result<SnapshotInfo> {
+        self.require_current(workspace)?;
+        validate_uuid(id)?;
+        let (snapshot, length, sha256) = self.verified_capture_snapshot(workspace, id)?;
+        Ok(SnapshotInfo {
+            definition: snapshot.definition,
+            length,
+            sha256,
         })
     }
 
@@ -294,22 +349,44 @@ impl Workbench {
         Ok(next)
     }
 
-    fn capture_body(&self, id: &str, input: &str) -> Result<Vec<u8>> {
-        let capture: Capture = serde_json::from_str(input).map_err(|_| "Invalid capture scope")?;
-        let (length, sha256, snapshot): (i64, String, Vec<u8>) = self.db()?.query_row(
-            "SELECT length,sha256,body FROM capture_snapshot WHERE task=?1 AND length(body)<=?2",
-            params![id, MAX_SNAPSHOT as i64],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional().map_err(database_error)?.ok_or("Capture snapshot is missing or oversized")?;
-        if snapshot.len() as i64 != length || format!("{:x}", Sha256::digest(&snapshot)) != sha256 {
+    fn verified_capture_snapshot(
+        &self,
+        workspace: &str,
+        id: &str,
+    ) -> Result<(CaptureSnapshot, usize, String)> {
+        let (length, sha256, snapshot, input): (i64, String, Vec<u8>, String) = self
+            .db()?
+            .query_row(
+                "SELECT snapshot.length,snapshot.sha256,snapshot.body,task.input
+             FROM capture_snapshot AS snapshot JOIN task ON task.id=snapshot.task
+             WHERE task.id=?1 AND task.workspace=?2 AND length(snapshot.body)<=?3",
+                params![id, workspace, MAX_SNAPSHOT as i64],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(database_error)?
+            .ok_or("Capture snapshot is missing or oversized")?;
+        let bytes = snapshot.len();
+        if bytes as i64 != length || format!("{:x}", Sha256::digest(&snapshot)) != sha256 {
             return Err("Capture snapshot length or digest does not match".into());
         }
+        let capture: Capture = serde_json::from_str(&input).map_err(|_| "Invalid capture scope")?;
         let snapshot: CaptureSnapshot =
             serde_json::from_slice(&snapshot).map_err(|_| "Invalid capture snapshot")?;
         if snapshot.definition != capture
             || snapshot.repository.item.id != capture.repository_id
             || capture.id != id
+            || capture.workspace_id != workspace
         {
+            return Err("The task input does not match its snapshot".into());
+        }
+        Ok((snapshot, bytes, sha256))
+    }
+
+    fn capture_body(&self, id: &str, input: &str) -> Result<Vec<u8>> {
+        let capture: Capture = serde_json::from_str(input).map_err(|_| "Invalid capture scope")?;
+        let (snapshot, _, _) = self.verified_capture_snapshot(&capture.workspace_id, id)?;
+        if snapshot.definition != capture {
             return Err("The task input does not match its snapshot".into());
         }
         let _mutations = self
@@ -467,14 +544,42 @@ mod tests {
                 [&damaged.id],
             )
             .unwrap();
-        application.open_workspace(&other).unwrap();
+        let snapshot = application
+            .read_capture_snapshot(&workspace.id, &good.id)
+            .unwrap();
+        assert!(snapshot.definition == good);
+        assert!(snapshot.length > 0);
+        assert_eq!(snapshot.sha256.len(), 64);
+        assert!(
+            application
+                .read_capture_snapshot(&workspace.id, &damaged.id)
+                .is_err()
+        );
+        let other_workspace = application.open_workspace(&other).unwrap().current.unwrap();
+        assert!(
+            application
+                .read_capture_snapshot(&workspace.id, &good.id)
+                .is_err()
+        );
+        assert!(
+            application
+                .read_capture_snapshot(&other_workspace.id, &good.id)
+                .is_err()
+        );
         drop(worker);
         application.drain_queue().unwrap();
         assert!(application.read_evidence(&workspace.id, &good.id).is_err());
         application.reopen(&workspace.id).unwrap();
+        assert_eq!(
+            application
+                .read_capture_snapshot(&workspace.id, &good.id)
+                .unwrap()
+                .sha256,
+            snapshot.sha256
+        );
         let evidence = application.read_evidence(&workspace.id, &good.id).unwrap();
         assert!(evidence.body.contains("+second"));
-        let tasks = application.tasks(&workspace.id).unwrap();
+        let tasks = application.tasks(&workspace.id, None).unwrap().tasks;
         assert_eq!(tasks[0].id, damaged.id);
         assert_eq!(tasks[0].state, "failed");
         assert_eq!(
@@ -485,6 +590,61 @@ mod tests {
         assert_eq!(tasks[1].state, "succeeded");
         std::fs::rename(repository.join(".git"), repository.join("old-metadata")).unwrap();
         assert_eq!(application.submit_capture(good).unwrap().state, "succeeded");
+    }
+
+    #[test]
+    fn task_pages_keep_their_workspace_and_cursor_when_new_tasks_arrive() {
+        let root = tempfile::tempdir().unwrap();
+        let application = Workbench::open(&root.path().join("data")).unwrap();
+        let one = root.path().join("one");
+        let two = root.path().join("two");
+        std::fs::create_dir(&one).unwrap();
+        std::fs::create_dir(&two).unwrap();
+        let workspace = application.open_workspace(&one).unwrap().current.unwrap();
+        let other = application.open_workspace(&two).unwrap().current.unwrap();
+        application.reopen(&workspace.id).unwrap();
+        let new_task = |workspace: &str| {
+            let id = Uuid::new_v4().to_string();
+            application
+                .db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO task(id,workspace,input,state) VALUES(?1,?2,'{}','cancelled')",
+                    params![id, workspace],
+                )
+                .unwrap();
+            id
+        };
+        let oldest = new_task(&workspace.id);
+        let foreign_cursor = new_task(&other.id);
+        let second = new_task(&workspace.id);
+        for _ in 0..TASK_PAGE_SIZE {
+            new_task(&workspace.id);
+        }
+        let page = application.tasks(&workspace.id, None).unwrap();
+        assert_eq!(page.tasks.len(), TASK_PAGE_SIZE);
+        let cursor = page.next.as_deref().unwrap();
+        assert_eq!(page.tasks.last().unwrap().id, cursor);
+        let newest = new_task(&workspace.id);
+        let older = application.tasks(&workspace.id, Some(cursor)).unwrap();
+        assert_eq!(
+            older
+                .tasks
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            [second.as_str(), oldest.as_str()]
+        );
+        assert!(older.next.is_none());
+        assert_eq!(
+            application.tasks(&workspace.id, None).unwrap().tasks[0].id,
+            newest
+        );
+        assert!(
+            application
+                .tasks(&workspace.id, Some(&foreign_cursor))
+                .is_err()
+        );
     }
 
     #[test]
@@ -511,7 +671,7 @@ mod tests {
         }
         drop(application);
         let application = Workbench::open(&data).unwrap();
-        let tasks = application.tasks(&workspace.id).unwrap();
+        let tasks = application.tasks(&workspace.id, None).unwrap().tasks;
         assert_eq!(tasks[0].state, "cancelled");
         assert_eq!(tasks[0].started, None);
         assert_eq!(tasks[1].state, "interrupted");

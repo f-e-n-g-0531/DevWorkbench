@@ -44,6 +44,12 @@ pub struct ChangeSet {
 }
 
 #[derive(Serialize)]
+pub struct IgnoredPaths {
+    paths: Vec<String>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
 pub struct HistoryItem {
     pub id: String,
     pub author: String,
@@ -87,6 +93,32 @@ pub struct GitReference {
     pub symbolic: bool,
 }
 
+#[derive(Serialize)]
+pub struct GitStash {
+    revision: String,
+    base: String,
+    subject: String,
+}
+
+#[derive(Serialize)]
+pub struct GitHeadMovement {
+    revision: String,
+    selector: String,
+    action: String,
+}
+
+#[derive(Serialize)]
+pub struct GitTreeListing {
+    entries: Vec<GitTreeEntry>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct GitTreeEntry {
+    name: String,
+    kind: &'static str,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct SvnProperty {
     #[serde(rename(deserialize = "@name"))]
@@ -103,6 +135,7 @@ pub struct SvnPathInfo {
     revision: String,
     relative_url: String,
     kind: String,
+    has_lock: bool,
     properties: Vec<SvnProperty>,
 }
 
@@ -147,8 +180,36 @@ pub enum WriteAction {
         paths: Vec<String>,
         hunks: Vec<usize>,
     },
+    RestoreHunks {
+        paths: Vec<String>,
+        hunks: Vec<usize>,
+        sha256: String,
+    },
+    EditLines {
+        paths: Vec<String>,
+        lines: Vec<usize>,
+        operation: LineOperation,
+        sha256: String,
+    },
     RestoreWorktree {
         paths: Vec<String>,
+    },
+    RestoreHistoricalFile {
+        path: String,
+        source: String,
+        sha256: String,
+    },
+    ChooseConflictSide {
+        path: String,
+        side: ConflictSide,
+        object: String,
+    },
+    StopTracking {
+        paths: Vec<String>,
+    },
+    StashSelected {
+        paths: Vec<String>,
+        message: String,
     },
     Add {
         paths: Vec<String>,
@@ -181,6 +242,17 @@ pub enum WriteAction {
         name: String,
         revision: String,
     },
+    #[serde(rename_all = "camelCase")]
+    RenameBranch {
+        name: String,
+        new_name: String,
+        revision: String,
+    },
+    SetUpstream {
+        name: String,
+        revision: String,
+        upstream: Option<Upstream>,
+    },
     SvnIgnore {
         value: Option<String>,
     },
@@ -188,6 +260,56 @@ pub enum WriteAction {
         paths: Vec<String>,
         name: Option<String>,
     },
+    SvnUpdate {
+        paths: Vec<String>,
+        target: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SvnLock {
+        paths: Vec<String>,
+        working_revision: String,
+        unlock: bool,
+    },
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum LineOperation {
+    Stage,
+    Unstage,
+    Restore,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ConflictSide {
+    Base,
+    Ours,
+    Theirs,
+}
+
+impl ConflictSide {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Base => "1",
+            Self::Ours => "2",
+            Self::Theirs => "3",
+        }
+    }
+
+    fn worktree_option(self) -> Result<&'static str> {
+        match self {
+            Self::Base => Err("Choose the current or incoming side".into()),
+            Self::Ours => Ok("--ours"),
+            Self::Theirs => Ok("--theirs"),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct Upstream {
+    name: String,
+    revision: String,
 }
 
 impl WriteAction {
@@ -197,7 +319,17 @@ impl WriteAction {
             Self::Unstage { .. } => "unstage",
             Self::StageHunks { .. } => "stageHunks",
             Self::UnstageHunks { .. } => "unstageHunks",
+            Self::RestoreHunks { .. } => "restoreHunks",
+            Self::EditLines { operation, .. } => match operation {
+                LineOperation::Stage => "stageLines",
+                LineOperation::Unstage => "unstageLines",
+                LineOperation::Restore => "restoreLines",
+            },
             Self::RestoreWorktree { .. } => "restoreWorktree",
+            Self::RestoreHistoricalFile { .. } => "restoreHistoricalFile",
+            Self::ChooseConflictSide { .. } => "chooseConflictSide",
+            Self::StopTracking { .. } => "stopTracking",
+            Self::StashSelected { .. } => "stashSelected",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
             Self::Resolve { .. } => "resolve",
@@ -206,8 +338,13 @@ impl WriteAction {
             Self::CreateReference { .. } => "createReference",
             Self::DeleteReference { .. } => "deleteReference",
             Self::SwitchBranch { .. } => "switchBranch",
+            Self::RenameBranch { .. } => "renameBranch",
+            Self::SetUpstream { .. } => "setUpstream",
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
+            Self::SvnUpdate { .. } => "svnUpdate",
+            Self::SvnLock { unlock: false, .. } => "svnLock",
+            Self::SvnLock { unlock: true, .. } => "svnUnlock",
         }
     }
 
@@ -217,16 +354,27 @@ impl WriteAction {
             | Self::Unstage { paths }
             | Self::StageHunks { paths, .. }
             | Self::UnstageHunks { paths, .. }
+            | Self::RestoreHunks { paths, .. }
+            | Self::EditLines { paths, .. }
             | Self::RestoreWorktree { paths }
+            | Self::StopTracking { paths }
+            | Self::StashSelected { paths, .. }
             | Self::Add { paths }
             | Self::Revert { paths }
             | Self::Resolve { paths }
             | Self::Commit { paths, .. }
             | Self::SvnChangelist { paths, .. }
+            | Self::SvnUpdate { paths, .. }
+            | Self::SvnLock { paths, .. }
             | Self::Amend { paths, .. } => paths,
+            Self::RestoreHistoricalFile { path, .. } | Self::ChooseConflictSide { path, .. } => {
+                std::slice::from_ref(path)
+            }
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
             | Self::SwitchBranch { .. }
+            | Self::RenameBranch { .. }
+            | Self::SetUpstream { .. }
             | Self::SvnIgnore { .. } => &[],
         }
     }
@@ -306,6 +454,7 @@ impl Workbench {
             revision: info.entry.revision,
             relative_url: info.entry.relative_url,
             kind: info.entry.kind,
+            has_lock: info.entry.lock.is_some(),
             properties,
         })
     }
@@ -313,6 +462,132 @@ impl Workbench {
     pub fn git_references(&self, id: &str) -> Result<Vec<GitReference>> {
         let repo = self.repository(id)?;
         self.read_git_refs(&repo, &["refs/heads", "refs/remotes", "refs/tags"])
+    }
+
+    pub fn git_stashes(&self, id: &str) -> Result<Vec<GitStash>> {
+        let repo = self.repository(id)?;
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        normal_git_metadata(&repo.directory, "refs/stash")?;
+        normal_git_metadata(&repo.directory, "logs/refs/stash")?;
+        let raw = self.git(
+            &repo,
+            &["stash", "list", "-n", "100", "--format=%H%x09%P%x09%gs"],
+            MAX_TEXT,
+        )?;
+        utf8(&raw)?
+            .lines()
+            .map(|line| {
+                let mut fields = line.splitn(3, '\t');
+                let revision = fields.next().ok_or("Invalid Git stash object")?;
+                let base = fields
+                    .next()
+                    .and_then(|parents| parents.split_ascii_whitespace().next())
+                    .ok_or("Invalid Git stash base")?;
+                let subject = fields.next().ok_or("Invalid Git stash subject")?;
+                validate_git_revision(revision)?;
+                validate_git_revision(base)?;
+                Ok(GitStash {
+                    revision: revision.into(),
+                    base: base.into(),
+                    subject: subject.into(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn git_head_log(&self, id: &str) -> Result<Vec<GitHeadMovement>> {
+        let repo = self.repository(id)?;
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        normal_git_metadata(&repo.directory, "logs/HEAD")?;
+        let reflog = repo.directory.join(".git/logs/HEAD");
+        match fs::symlink_metadata(&reflog) {
+            Ok(_) => drop(read_file(&reflog, MAX_STATUS)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err("Cannot inspect the Git HEAD reflog".into()),
+        }
+        let raw = self.git(
+            &repo,
+            &[
+                "reflog",
+                "show",
+                "--no-show-signature",
+                "--date=iso-strict",
+                "-z",
+                "-n",
+                "100",
+                "--format=%H%x00%gD%x00%gs",
+                "HEAD",
+                "--",
+            ],
+            MAX_TEXT,
+        )?;
+        let fields: Vec<_> = utf8(&raw)?.split_terminator('\0').collect();
+        let (entries, remaining) = fields.as_chunks::<3>();
+        if !remaining.is_empty() {
+            return Err("Unexpected Git reflog format".into());
+        }
+        entries
+            .iter()
+            .map(|[revision, selector, action]| {
+                validate_git_revision(revision)?;
+                Ok(GitHeadMovement {
+                    revision: (*revision).into(),
+                    selector: (*selector).into(),
+                    action: (*action).into(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn git_tree(&self, id: &str, revision: &str, directory: &str) -> Result<GitTreeListing> {
+        const MAX_ENTRIES: usize = 4_096;
+        let repo = self.repository(id)?;
+        self.require_git_commit(&repo, revision)?;
+        let tree = if directory.is_empty() {
+            revision.to_owned()
+        } else {
+            relative_path(directory)?;
+            format!("{revision}:{directory}")
+        };
+        let raw = self.git(
+            &repo,
+            &["ls-tree", "-z", "--full-tree", &tree, "--"],
+            MAX_TEXT,
+        )?;
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        for record in raw
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let Ok(record) = std::str::from_utf8(record) else {
+                continue;
+            };
+            let (metadata, name) = record.split_once('\t').ok_or("Invalid Git tree entry")?;
+            if name.contains('/') || relative_path(name).is_err() {
+                continue;
+            }
+            let kind = match metadata.split_ascii_whitespace().next() {
+                Some("040000") => "directory",
+                Some("100644" | "100755") => "file",
+                Some("120000") => "link",
+                Some("160000") => "submodule",
+                _ => return Err("Unknown Git tree entry mode".into()),
+            };
+            if entries.len() >= MAX_ENTRIES {
+                truncated = true;
+                break;
+            }
+            entries.push(GitTreeEntry {
+                name: name.into(),
+                kind,
+            });
+        }
+        Ok(GitTreeListing { entries, truncated })
     }
 
     fn read_git_refs(
@@ -363,33 +638,15 @@ impl Workbench {
                 name,
                 revision,
             } => (*kind, name, revision),
-            WriteAction::SwitchBranch { name, revision } => (RefKind::Branch, name, revision),
+            WriteAction::SwitchBranch { name, revision }
+            | WriteAction::RenameBranch { name, revision, .. }
+            | WriteAction::SetUpstream { name, revision, .. } => (RefKind::Branch, name, revision),
             _ => return Ok(None),
         };
-        if repo.item.kind != Kind::Git
-            || name.is_empty()
-            || name.len() > 255
-            || name.starts_with('-')
-            || matches!(name.as_str(), "HEAD" | "@" | "FETCH_HEAD" | "ORIG_HEAD")
-            || validate_git_revision(revision).is_err()
-        {
+        if repo.item.kind != Kind::Git || validate_git_revision(revision).is_err() {
             return Err("Choose a valid Git reference name and full object ID".into());
         }
-        let reference = format!("{}{name}", kind.namespace());
-        self.git(repo, &["check-ref-format", &reference], 256)
-            .map_err(|_| "Invalid Git reference name")?;
-        let mut path = repo.directory.join(".git");
-        for part in reference.split('/') {
-            path.push(part);
-            match fs::symlink_metadata(&path) {
-                Ok(metadata) if is_link(&metadata) => {
-                    return Err("Linked Git references are unavailable".into());
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(_) => return Err("Cannot inspect the Git reference".into()),
-            }
-        }
+        let reference = self.checked_git_ref_name(repo, kind, name)?;
         let entries = self.read_git_refs(repo, &[&reference])?;
         let existing = entries.iter().find(|entry| entry.name == reference);
         if matches!(action, WriteAction::CreateReference { .. }) {
@@ -411,6 +668,56 @@ impl Workbench {
             let entry = existing
                 .filter(|entry| entry.revision == *revision && !entry.symbolic)
                 .ok_or("The Git reference changed or is symbolic")?;
+            if let WriteAction::SetUpstream { upstream, .. } = action {
+                if fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok() {
+                    return Err("Changing upstream is unavailable in a shared worktree".into());
+                }
+                if let Some(upstream) = upstream {
+                    if !upstream.name.starts_with("refs/remotes/") || upstream.name.len() > 270 {
+                        return Err("Choose a remote-tracking reference".into());
+                    }
+                    validate_git_revision(&upstream.revision)?;
+                    self.git(repo, &["check-ref-format", &upstream.name], 256)?;
+                    normal_git_metadata(&repo.directory, &upstream.name)?;
+                    let refs = self.read_git_refs(repo, &[&upstream.name])?;
+                    if !refs.iter().any(|item| {
+                        item.name == upstream.name
+                            && item.revision == upstream.revision
+                            && !item.symbolic
+                    }) {
+                        return Err("The remote-tracking reference changed or is symbolic".into());
+                    }
+                } else if entry.upstream.is_empty() {
+                    return Err("The selected branch has no upstream".into());
+                }
+            }
+            if let WriteAction::RenameBranch { new_name, .. } = action {
+                let target = self.checked_git_ref_name(repo, RefKind::Branch, new_name)?;
+                if fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok() {
+                    return Err("Branch rename is unavailable in a shared worktree".into());
+                }
+                let refs = self.read_git_refs(repo, &["refs/heads"])?;
+                let target_lower = target.to_lowercase();
+                if refs.iter().any(|entry| {
+                    let existing = entry.name.to_lowercase();
+                    existing == target_lower
+                        || existing
+                            .strip_prefix(&target_lower)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                        || target_lower
+                            .strip_prefix(&existing)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                }) {
+                    return Err("The new branch name conflicts with an existing branch".into());
+                }
+                for item in [
+                    &format!("logs/{reference}"),
+                    &format!("logs/{target}"),
+                    "logs/HEAD",
+                ] {
+                    normal_git_metadata(&repo.directory, item)?;
+                }
+            }
             if matches!(kind, RefKind::Branch)
                 && matches!(action, WriteAction::DeleteReference { .. })
             {
@@ -428,6 +735,26 @@ impl Workbench {
             }
         }
         Ok(Some(reference))
+    }
+
+    fn checked_git_ref_name(
+        &self,
+        repo: &ScopedRepository,
+        kind: RefKind,
+        name: &str,
+    ) -> Result<String> {
+        if name.is_empty()
+            || name.len() > 255
+            || name.starts_with('-')
+            || matches!(name, "HEAD" | "@" | "FETCH_HEAD" | "ORIG_HEAD")
+        {
+            return Err("Choose a valid Git reference name".into());
+        }
+        let reference = format!("{}{name}", kind.namespace());
+        self.git(repo, &["check-ref-format", &reference], 256)
+            .map_err(|_| "Invalid Git reference name")?;
+        normal_git_metadata(&repo.directory, &reference)?;
+        Ok(reference)
     }
 
     fn branch_switch_paths(
@@ -525,6 +852,62 @@ impl Workbench {
         self.read_status(&self.repository(id)?)
     }
 
+    pub fn ignored_paths(&self, id: &str) -> Result<IgnoredPaths> {
+        const MAX_PATHS: usize = 2_048;
+        let repo = self.repository(id)?;
+        let mut paths = match repo.item.kind {
+            Kind::Git => {
+                let bytes = self.git(
+                    &repo,
+                    &[
+                        "ls-files",
+                        "--others",
+                        "--ignored",
+                        "--exclude-standard",
+                        "--directory",
+                        "--no-empty-directory",
+                        "-z",
+                        "--",
+                    ],
+                    MAX_STATUS,
+                )?;
+                utf8(&bytes)?
+                    .split_terminator('\0')
+                    .map(|entry| entry.strip_suffix('/').unwrap_or(entry).to_owned())
+                    .collect::<Vec<_>>()
+            }
+            Kind::Svn => {
+                let bytes = self.svn(
+                    &repo,
+                    &[
+                        "status",
+                        "--xml",
+                        "--no-ignore",
+                        "--ignore-externals",
+                        "--",
+                        ".",
+                    ],
+                    MAX_STATUS,
+                )?;
+                let status: SvnStatus = quick_xml::de::from_str(utf8(&bytes)?)
+                    .map_err(|_| "Unexpected SVN status format")?;
+                status
+                    .targets
+                    .into_iter()
+                    .flat_map(|target| target.entries)
+                    .filter(|entry| entry.status.item == "ignored")
+                    .map(|entry| svn_status_path(entry.path))
+                    .collect()
+            }
+        };
+        paths.retain(|path| relative_path(path).is_ok());
+        paths.sort_unstable();
+        paths.dedup();
+        let truncated = paths.len() > MAX_PATHS;
+        paths.truncate(MAX_PATHS);
+        Ok(IgnoredPaths { paths, truncated })
+    }
+
     fn read_status(&self, repo: &ScopedRepository) -> Result<ChangeSet> {
         match repo.item.kind {
             Kind::Git => {
@@ -577,7 +960,7 @@ impl Workbench {
             return Err("History page is out of range".into());
         }
         if let Some(path) = path {
-            selected_path(&repo, path)?;
+            checked_repository_path(&repo, path, true)?;
         }
         match repo.item.kind {
             Kind::Git => {
@@ -924,6 +1307,70 @@ impl Workbench {
         Ok(())
     }
 
+    pub(crate) fn git_revision_file(
+        &self,
+        id: &str,
+        revision: &str,
+        path: &str,
+        maximum: usize,
+    ) -> Result<Vec<u8>> {
+        let repo = self.repository(id)?;
+        self.git_committed_file(&repo, revision, path, maximum)
+    }
+
+    fn git_committed_file(
+        &self,
+        repo: &ScopedRepository,
+        revision: &str,
+        path: &str,
+        maximum: usize,
+    ) -> Result<Vec<u8>> {
+        relative_path(path)?;
+        self.require_git_commit(repo, revision)?;
+        self.git_file_at(repo, path, Some(revision), maximum)?
+            .ok_or_else(|| "No file exists at the selected Git revision".into())
+    }
+
+    fn require_git_commit(&self, repo: &ScopedRepository, revision: &str) -> Result<()> {
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        validate_git_revision(revision)?;
+        let kind = self.git(repo, &["cat-file", "-t", revision], 64)?;
+        if kind != b"commit\n" && kind != b"commit\r\n" {
+            return Err("Choose a Git commit".into());
+        }
+        Ok(())
+    }
+
+    pub fn git_file_blame(&self, id: &str, revision: &str, path: &str) -> Result<Diff> {
+        let repo = self.repository(id)?;
+        let file = self.git_committed_file(&repo, revision, path, MAX_TEXT)?;
+        if file.contains(&0) || std::str::from_utf8(&file).is_err() {
+            return Err("Line history requires a UTF-8 text file".into());
+        }
+        let output = self.git(
+            &repo,
+            &[
+                "blame",
+                "--no-progress",
+                "--date=short",
+                "--encoding=UTF-8",
+                "--root",
+                "-l",
+                revision,
+                "--",
+                path,
+            ],
+            MAX_STATUS,
+        )?;
+        Ok(Diff {
+            text: utf8(&output)?.into(),
+            encoding: "UTF-8",
+            sha256: None,
+        })
+    }
+
     fn git_preview_side(
         &self,
         repo: &ScopedRepository,
@@ -933,6 +1380,19 @@ impl Workbench {
         maximum: usize,
         side: &mut impl FnMut(usize, &str, &[u8]) -> Result<()>,
     ) -> Result<()> {
+        if let Some(bytes) = self.git_file_at(repo, path, revision, maximum)? {
+            side(index, path, &bytes)?;
+        }
+        Ok(())
+    }
+
+    fn git_file_at(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        revision: Option<&str>,
+        maximum: usize,
+    ) -> Result<Option<Vec<u8>>> {
         let raw = match revision {
             Some(revision) => {
                 if revision == "HEAD"
@@ -940,14 +1400,14 @@ impl Workbench {
                         .git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"], 256)
                         .is_err()
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
                 self.git(repo, &["ls-tree", "-z", revision, "--", path], 8192)?
             }
             None => self.git(repo, &["ls-files", "--stage", "-z", "--", path], 8192)?,
         };
         if raw.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let record = raw
             .strip_suffix(&[0])
@@ -966,8 +1426,58 @@ impl Workbench {
             return Err("Git returned a different file".into());
         }
         validate_git_revision(id)?;
-        let bytes = self.git(repo, &["cat-file", "blob", id], maximum)?;
-        side(index, path, &bytes)
+        self.git(repo, &["cat-file", "blob", id], maximum).map(Some)
+    }
+
+    pub(crate) fn git_conflict_file(
+        &self,
+        id: &str,
+        path: &str,
+        side: ConflictSide,
+        maximum: usize,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        let repo = self.repository(id)?;
+        self.git_conflict_object(&repo, path, side)?
+            .map(|object| {
+                let bytes = self.git(&repo, &["cat-file", "blob", &object], maximum)?;
+                Ok((object, bytes))
+            })
+            .transpose()
+    }
+
+    fn git_conflict_object(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        side: ConflictSide,
+    ) -> Result<Option<String>> {
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        selected_path(repo, path)?;
+        let entries = self.git(repo, &["ls-files", "--unmerged", "-z", "--", path], 16_384)?;
+        if entries.is_empty() {
+            return Err("The selected file no longer has a Git conflict".into());
+        }
+        let mut selected = None;
+        for entry in utf8(&entries)?.split_terminator('\0') {
+            let (header, actual) = entry.split_once('\t').ok_or("Invalid Git conflict entry")?;
+            let fields: Vec<_> = header.split_ascii_whitespace().collect();
+            let ["100644" | "100755", object, stage] = fields.as_slice() else {
+                return Err(
+                    "Conflicts involving links, submodules, or special entries are unavailable"
+                        .into(),
+                );
+            };
+            if actual != path || !matches!(*stage, "1" | "2" | "3") {
+                return Err("Git returned a different conflict path or stage".into());
+            }
+            validate_git_revision(object)?;
+            if *stage == side.stage() && selected.replace((*object).into()).is_some() {
+                return Err("Git returned duplicate conflict entries".into());
+            }
+        }
+        Ok(selected)
     }
 
     pub(crate) fn diff_bytes(&self, id: &str, source: &DiffSource) -> Result<Vec<u8>> {
@@ -1192,10 +1702,54 @@ impl Workbench {
         action: &WriteAction,
     ) -> Result<[u8; 32]> {
         let paths = action.paths();
+        if let WriteAction::RestoreHistoricalFile {
+            path,
+            source,
+            sha256,
+        } = action
+        {
+            let maximum = 16 * MAX_TEXT;
+            if repo.item.kind != Kind::Git {
+                return Err("Choose a Git repository".into());
+            }
+            validate_git_revision(&status.version)?;
+            let target = selected_path(repo, path)?;
+            let flags = self.git(repo, &["ls-files", "-v", "-z", "--", path], 16_384)?;
+            if status.changes.iter().any(|change| change.path == *path)
+                || flags != format!("H {path}\0").as_bytes()
+                || self
+                    .git_file_at(repo, path, Some(&status.version), maximum)?
+                    .is_none()
+            {
+                return Err(
+                    "Choose an existing tracked file without staged or working changes".into(),
+                );
+            }
+            let current = Sha256::digest(read_file(&target, maximum)?);
+            let historical = self.git_committed_file(repo, source, path, maximum)?;
+            if *sha256 != format!("{:x}", Sha256::digest(historical)) {
+                return Err("The reviewed historical file changed".into());
+            }
+            let state = serde_json::to_vec(&(action, &status.version, &status.branch))
+                .map_err(|_| "Invalid Git restoration state")?;
+            let mut hash = Sha256::new();
+            hash.update(state);
+            hash.update(current);
+            return Ok(hash.finalize().into());
+        }
         if let Some(reference) = self.checked_git_ref(repo, status, action)? {
             self.branch_switch_paths(repo, status, action)?;
             let state = serde_json::to_vec(&(reference, action, &status.version, &status.branch))
                 .map_err(|_| "Invalid Git reference state")?;
+            if matches!(
+                action,
+                WriteAction::RenameBranch { .. } | WriteAction::SetUpstream { .. }
+            ) {
+                let mut hash = Sha256::new();
+                hash.update(state);
+                hash.update(read_file(&repo.directory.join(".git/config"), 128 * 1024)?);
+                return Ok(hash.finalize().into());
+            }
             return Ok(Sha256::digest(state).into());
         }
         if let WriteAction::SvnIgnore { value } = action {
@@ -1230,12 +1784,39 @@ impl Workbench {
                 .map_err(|_| "Invalid SVN root property state")?;
             return Ok(Sha256::digest(state).into());
         }
+        if let WriteAction::SvnUpdate { paths, target } = action {
+            return self.svn_update_fingerprint(repo, paths, target);
+        }
+        if let WriteAction::SvnLock {
+            paths,
+            working_revision,
+            unlock,
+        } = action
+        {
+            return self.svn_lock_fingerprint(repo, paths, working_revision, *unlock);
+        }
         let amend = matches!(action, WriteAction::Amend { .. });
         if amend && (repo.item.kind != Kind::Git || status.version.is_empty()) {
             return Err("Amending requires a current Git commit".into());
         }
         if (paths.is_empty() && !amend) || paths.len() > MAX_SELECTION {
             return Err("Select between 1 and 256 changed files".into());
+        }
+        if let WriteAction::StashSelected { message, .. } = action {
+            if repo.item.kind != Kind::Git
+                || validate_git_revision(&status.version).is_err()
+                || status
+                    .changes
+                    .iter()
+                    .any(|change| !change.untracked && (change.index != " " || change.conflicted))
+            {
+                return Err("Stashing selected files requires a Git commit and an empty, unconflicted index".into());
+            }
+            if message.is_empty() || message.len() > 256 || message.chars().any(char::is_control) {
+                return Err("Enter a stash message of up to 256 bytes on one line".into());
+            }
+            normal_git_metadata(&repo.directory, "refs/stash")?;
+            normal_git_metadata(&repo.directory, "logs/refs/stash")?;
         }
         if let WriteAction::SvnChangelist { name, .. } = action {
             if repo.item.kind != Kind::Svn
@@ -1311,7 +1892,20 @@ impl Workbench {
             let change = status
                 .changes
                 .iter()
-                .find(|change| change.path == *path)
+                .find(|change| {
+                    change.path == *path
+                        && match action {
+                            WriteAction::Stage { .. } => change.untracked || change.worktree != " ",
+                            WriteAction::Unstage { .. }
+                            | WriteAction::Commit { .. }
+                            | WriteAction::Amend { .. }
+                                if repo.item.kind == Kind::Git =>
+                            {
+                                !change.untracked
+                            }
+                            _ => true,
+                        }
+                })
                 .ok_or("The selected path is no longer changed")?;
             let valid = match (repo.item.kind, action) {
                 (Kind::Git, WriteAction::Stage { .. }) => {
@@ -1320,16 +1914,46 @@ impl Workbench {
                 (Kind::Git, WriteAction::Unstage { .. }) => {
                     !change.untracked && change.index != " " && !change.conflicted
                 }
-                (Kind::Git, WriteAction::StageHunks { .. }) => {
-                    !change.conflicted && !change.untracked && change.worktree == "M"
+                (Kind::Git, WriteAction::ChooseConflictSide { side, object, .. }) => {
+                    side.worktree_option()?;
+                    change.conflicted
+                        && selected.is_file()
+                        && self.git_conflict_object(repo, path, *side)?.as_ref() == Some(object)
                 }
-                (Kind::Git, WriteAction::UnstageHunks { .. }) => {
-                    !change.conflicted && !change.untracked && change.index == "M"
-                }
-                (Kind::Git, WriteAction::RestoreWorktree { .. }) => {
+                (
+                    Kind::Git,
+                    WriteAction::StageHunks { .. }
+                    | WriteAction::RestoreHunks { .. }
+                    | WriteAction::EditLines {
+                        operation: LineOperation::Stage | LineOperation::Restore,
+                        ..
+                    },
+                ) => !change.conflicted && !change.untracked && change.worktree == "M",
+                (
+                    Kind::Git,
+                    WriteAction::UnstageHunks { .. }
+                    | WriteAction::EditLines {
+                        operation: LineOperation::Unstage,
+                        ..
+                    },
+                ) => !change.conflicted && !change.untracked && change.index == "M",
+                (
+                    Kind::Git,
+                    WriteAction::RestoreWorktree { .. }
+                    | WriteAction::StopTracking { .. }
+                    | WriteAction::StashSelected { .. },
+                ) => {
+                    let requires_unstaged = matches!(
+                        action,
+                        WriteAction::StopTracking { .. } | WriteAction::StashSelected { .. }
+                    );
                     if change.untracked
                         || !matches!(change.worktree.as_str(), "M" | "D")
                         || change.conflicted
+                        || (requires_unstaged
+                            && (change.index != " "
+                                || change.worktree != "M"
+                                || !selected.is_file()))
                     {
                         false
                     } else {
@@ -1393,9 +2017,14 @@ impl Workbench {
         if root_property_commit(action) {
             return Ok(Some(self.svn_root_property_patch(repo)?));
         }
-        let (paths, hunks, staged) = match action {
-            WriteAction::StageHunks { paths, hunks } => (paths, hunks, false),
-            WriteAction::UnstageHunks { paths, hunks } => (paths, hunks, true),
+        let (paths, staged) = match action {
+            WriteAction::StageHunks { paths, .. } | WriteAction::RestoreHunks { paths, .. } => {
+                (paths, false)
+            }
+            WriteAction::UnstageHunks { paths, .. } => (paths, true),
+            WriteAction::EditLines {
+                paths, operation, ..
+            } => (paths, matches!(operation, LineOperation::Unstage)),
             _ => return Ok(None),
         };
         let [path] = paths.as_slice() else {
@@ -1407,7 +2036,29 @@ impl Workbench {
         }
         args.extend(["--", path]);
         let raw = self.git(repo, &args, MAX_TEXT)?;
-        select_patch_hunks(&raw, hunks).map(Some)
+        let expected = match action {
+            WriteAction::RestoreHunks { sha256, .. } | WriteAction::EditLines { sha256, .. } => {
+                Some(sha256)
+            }
+            _ => None,
+        };
+        if expected.is_some_and(|hash| *hash != format!("{:x}", Sha256::digest(&raw))) {
+            return Err("The reviewed diff has changed".into());
+        }
+        match action {
+            WriteAction::StageHunks { hunks, .. }
+            | WriteAction::UnstageHunks { hunks, .. }
+            | WriteAction::RestoreHunks { hunks, .. } => select_patch_hunks(&raw, hunks).map(Some),
+            WriteAction::EditLines {
+                lines, operation, ..
+            } => crate::git_patch::select_lines(
+                &raw,
+                lines,
+                !matches!(operation, LineOperation::Stage),
+            )
+            .map(Some),
+            _ => Err("Unsupported patch operation".into()),
+        }
     }
 
     fn apply_selection_patch(
@@ -1421,9 +2072,25 @@ impl Workbench {
         file.write_all(patch)
             .map_err(|_| "Cannot save the approved patch")?;
         let path = display_path(file.path());
-        let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
-        if matches!(action, WriteAction::UnstageHunks { .. }) {
+        let mut args = vec!["apply", "--whitespace=nowarn"];
+        if !matches!(
+            action,
+            WriteAction::RestoreHunks { .. }
+                | WriteAction::EditLines {
+                    operation: LineOperation::Restore,
+                    ..
+                }
+        ) {
+            args.push("--cached");
+        }
+        if matches!(
+            action,
+            WriteAction::UnstageHunks { .. } | WriteAction::RestoreHunks { .. }
+        ) {
             args.push("--reverse");
+        }
+        if matches!(action, WriteAction::EditLines { .. }) {
+            args.push("--unidiff-zero");
         }
         args.extend(["--", &path]);
         self.git(repo, &args, MAX_TEXT)?;
@@ -1467,6 +2134,16 @@ impl Workbench {
                         MAX_TEXT,
                     )?;
                 }
+                WriteAction::RenameBranch { name, new_name, .. } => {
+                    self.git(repo, &["branch", "--move", "--", name, new_name], MAX_TEXT)?;
+                }
+                WriteAction::SetUpstream { name, upstream, .. } => {
+                    let option = upstream.as_ref().map_or_else(
+                        || "--unset-upstream".to_owned(),
+                        |upstream| format!("--set-upstream-to={}", upstream.name),
+                    );
+                    self.git(repo, &["branch", &option, "--", name], MAX_TEXT)?;
+                }
                 _ => return Err("Unsupported Git reference operation".into()),
             }
             return Ok(());
@@ -1509,6 +2186,16 @@ impl Workbench {
                 }
                 WriteAction::Unstage { .. } => vec!["restore", "--staged", "--"],
                 WriteAction::RestoreWorktree { .. } => vec!["restore", "--worktree", "--"],
+                WriteAction::RestoreHistoricalFile { source, .. } => {
+                    vec!["restore", "--source", source, "--worktree", "--"]
+                }
+                WriteAction::ChooseConflictSide { side, .. } => {
+                    vec!["restore", side.worktree_option()?, "--worktree", "--"]
+                }
+                WriteAction::StopTracking { .. } => vec!["rm", "--cached", "--"],
+                WriteAction::StashSelected { message, .. } => {
+                    vec!["stash", "push", "-m", message, "--"]
+                }
                 WriteAction::Commit { message, .. } => {
                     vec!["commit", "--no-gpg-sign", "-m", message.as_str()]
                 }
@@ -1538,6 +2225,20 @@ impl Workbench {
                 }
                 WriteAction::SvnChangelist { name: None, .. } => {
                     vec!["changelist", "--depth", "empty", "--remove", "--"]
+                }
+                WriteAction::SvnUpdate { target, .. } => vec![
+                    "update",
+                    "--depth",
+                    "empty",
+                    "--ignore-externals",
+                    "--accept",
+                    "postpone",
+                    "-r",
+                    target,
+                    "--",
+                ],
+                WriteAction::SvnLock { unlock, .. } => {
+                    vec![if *unlock { "unlock" } else { "lock" }, "--"]
                 }
                 _ => return Err("Unsupported SVN operation".into()),
             };
@@ -1622,7 +2323,12 @@ impl Workbench {
         output(command, maximum)
     }
 
-    fn svn(&self, repo: &ScopedRepository, arguments: &[&str], maximum: usize) -> Result<Vec<u8>> {
+    pub(crate) fn svn(
+        &self,
+        repo: &ScopedRepository,
+        arguments: &[&str],
+        maximum: usize,
+    ) -> Result<Vec<u8>> {
         let mut command = local_command("svn", &repo.directory)?;
         if fs::symlink_metadata(repo.directory.join(".svn/wc.db")).is_ok() {
             canonical_unlinked(&repo.directory.join(".svn/wc.db"))?;
@@ -1633,6 +2339,26 @@ impl Workbench {
             .args(arguments);
         output(command, maximum)
     }
+}
+
+fn normal_git_metadata(directory: &Path, location: &str) -> Result<()> {
+    let mut path = directory.join(".git");
+    for part in location.split('/') {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if is_link(&metadata)
+                    || (metadata.is_file() && crate::workspace::is_shared_file(&metadata))
+                    || (!metadata.is_dir() && !metadata.is_file()) =>
+            {
+                return Err("Linked or special Git metadata is unavailable".into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return Err("Cannot inspect the Git metadata".into()),
+        }
+    }
+    Ok(())
 }
 
 fn git_hook_override(root: &Path) -> OsString {
@@ -1817,29 +2543,38 @@ fn output(mut command: Command, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn utf8(bytes: &[u8]) -> Result<&str> {
+pub(crate) fn utf8(bytes: &[u8]) -> Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| "Non-Unicode command output is unavailable".into())
 }
 
 fn git_changes(bytes: &[u8]) -> Result<Vec<Change>> {
-    utf8(bytes)?
+    let mut changes = Vec::new();
+    for entry in utf8(bytes)?
         .split_terminator('\0')
         .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let flags = entry.get(..2).ok_or("Unexpected Git status format")?;
-            let path = entry.get(3..).ok_or("Unexpected Git status format")?;
-            relative_path(path)?;
-            Ok(Change {
-                path: path.into(),
-                index: flags[..1].into(),
-                worktree: flags[1..].into(),
-                untracked: flags == "??",
-                conflicted: matches!(flags, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"),
-                changelist: None,
-                revision: None,
-            })
-        })
-        .collect()
+    {
+        let flags = entry.get(..2).ok_or("Unexpected Git status format")?;
+        let path = entry.get(3..).ok_or("Unexpected Git status format")?;
+        if flags == "??" && legacy_private_path(path) {
+            continue;
+        }
+        relative_path(path)?;
+        changes.push(Change {
+            path: path.into(),
+            index: flags[..1].into(),
+            worktree: flags[1..].into(),
+            untracked: flags == "??",
+            conflicted: matches!(flags, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"),
+            changelist: None,
+            revision: None,
+        });
+    }
+    Ok(changes)
+}
+
+fn legacy_private_path(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.eq_ignore_ascii_case(".devworkbench"))
 }
 
 #[derive(Deserialize)]
@@ -1863,6 +2598,12 @@ struct SvnInfoEntry {
     #[serde(rename = "@kind")]
     kind: String,
     relative_url: String,
+    lock: Option<SvnLockToken>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SvnLockToken {
+    pub(crate) token: String,
 }
 
 #[derive(Deserialize)]
@@ -1920,13 +2661,11 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
                 .map(move |entry| (target.name.clone(), entry))
         })
     {
-        let path = if cfg!(windows) {
-            entry.path.replace('\\', "/")
-        } else {
-            entry.path
-        };
-        let path = path.strip_prefix("./").map(str::to_owned).unwrap_or(path);
-        if path == "." || matches!(entry.status.item.as_str(), "external" | "ignored") {
+        let path = svn_status_path(entry.path);
+        if path == "."
+            || matches!(entry.status.item.as_str(), "external" | "ignored")
+            || (entry.status.item == "unversioned" && legacy_private_path(&path))
+        {
             continue;
         }
         relative_path(&path)?;
@@ -1948,6 +2687,15 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
     }
     changes.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(changes)
+}
+
+fn svn_status_path(path: String) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path
+    };
+    path.strip_prefix("./").map(str::to_owned).unwrap_or(path)
 }
 
 #[derive(Deserialize)]
@@ -2004,7 +2752,7 @@ fn svn_path(path: &str) -> String {
     format!("./{path}@")
 }
 
-fn relative_path(path: &str) -> Result<&Path> {
+pub(crate) fn relative_path(path: &str) -> Result<&Path> {
     if path.is_empty()
         || path.len() > 8_192
         || path.split('/').any(|part| {
@@ -2028,14 +2776,23 @@ fn relative_path(path: &str) -> Result<&Path> {
     Ok(path)
 }
 
-fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
+pub(crate) fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
+    checked_repository_path(repo, path, false)
+}
+
+fn checked_repository_path(
+    repo: &ScopedRepository,
+    path: &str,
+    allow_directory: bool,
+) -> Result<PathBuf> {
     let relative = relative_path(path)?;
+    let target = repo.directory.join(relative);
     let mut full = repo.directory.clone();
     for part in relative {
         full.push(part);
         match fs::symlink_metadata(&full) {
             Ok(metadata) if is_link(&metadata) => return Err("Linked files are unavailable".into()),
-            Ok(metadata) if full == repo.directory.join(relative) && !metadata.is_file() => {
+            Ok(metadata) if full == target && !allow_directory && !metadata.is_file() => {
                 return Err("Select an individual regular file".into());
             }
             Ok(metadata) if !metadata.is_file() && !metadata.is_dir() => {
@@ -2045,7 +2802,7 @@ fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err("The selected path cannot be read".into()),
         }
-        if full != repo.directory.join(relative)
+        if (full != target || allow_directory)
             && [".git", ".svn"]
                 .iter()
                 .any(|name| fs::symlink_metadata(full.join(name)).is_ok())
@@ -2077,10 +2834,18 @@ pub(crate) fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     let handle = options
         .open(&path)
         .map_err(|_| "Cannot read the selected file")?;
+    read_open_file(handle, maximum)
+}
+
+pub(crate) fn read_open_file(handle: fs::File, maximum: usize) -> Result<Vec<u8>> {
     let metadata = handle
         .metadata()
         .map_err(|_| "Cannot inspect the selected file")?;
-    if !metadata.is_file() || is_link(&metadata) || crate::workspace::is_shared_file(&metadata) {
+    if !metadata.is_file()
+        || metadata.len() > maximum as u64
+        || is_link(&metadata)
+        || crate::workspace::is_shared_file(&metadata)
+    {
         return Err("The selected file is unavailable".into());
     }
     #[cfg(windows)]
@@ -2114,7 +2879,7 @@ fn validate_git_revision(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_svn_revision(value: &str) -> Result<()> {
+pub(crate) fn validate_svn_revision(value: &str) -> Result<()> {
     if value.is_empty()
         || value.parse::<u64>().is_err()
         || !value.bytes().all(|byte| byte.is_ascii_digit())
@@ -2229,6 +2994,231 @@ pub(crate) mod tests {
             workbench.execute_write(&approved.id).is_err(),
             "approval may be consumed once"
         );
+    }
+
+    #[test]
+    fn git_tree_reads_a_fixed_commit_without_using_working_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let directory = "paths [here]";
+        let filename = "example.txt";
+        let path = format!("{directory}/{filename}");
+        fs::create_dir(root.join(directory)).unwrap();
+        fs::write(root.join(&path), "stored file\n").unwrap();
+        run_fixture("git", &root, &["add", "--", &path]);
+        run_fixture("git", &root, &["commit", "-m", "initial"]);
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = wb.open_workspace(&root).unwrap();
+        let id = &opened.repositories[0].id;
+        let first = wb.status(id).unwrap().version;
+        let gitlink = format!("160000,{first},dependency");
+        run_fixture(
+            "git",
+            &root,
+            &["update-index", "--add", "--cacheinfo", &gitlink],
+        );
+        run_fixture("git", &root, &["commit", "-m", "record dependency"]);
+        let version = wb.status(id).unwrap().version;
+        fs::write(root.join(&path), "changed without commit\n").unwrap();
+
+        let listing = wb.git_tree(id, &version, "").unwrap();
+        assert!(
+            listing
+                .entries
+                .iter()
+                .any(|entry| entry.name == directory && entry.kind == "directory")
+        );
+        assert!(
+            listing
+                .entries
+                .iter()
+                .any(|entry| entry.name == "dependency" && entry.kind == "submodule")
+        );
+        assert_eq!(wb.git_tree(id, &first, "").unwrap().entries.len(), 1);
+        let nested = wb.git_tree(id, &version, directory).unwrap();
+        assert_eq!(nested.entries[0].name, filename);
+        assert_eq!(nested.entries[0].kind, "file");
+        let preview =
+            serde_json::to_value(wb.git_tree_preview(id, &version, &path).unwrap()).unwrap();
+        assert_eq!(preview["content"]["text"], "stored file\n");
+        assert!(wb.git_tree_preview(id, &version, "dependency").is_err());
+        assert!(wb.git_tree(id, &version, "../outside").is_err());
+        assert!(wb.git_tree(id, "HEAD", "").is_err());
+    }
+
+    #[test]
+    fn git_conflict_sides_are_read_and_replaced_only_for_the_approved_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init", "-b", "fixture-main"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        run_fixture("git", &root, &["config", "core.autocrlf", "false"]);
+        let path = "conflict [one].txt";
+        let other = "conflict two.txt";
+        let commit = |line: &str| {
+            for file in [path, other] {
+                fs::write(root.join(file), format!("{line}\n")).unwrap();
+            }
+            run_fixture("git", &root, &["add", "--", path, other]);
+            run_fixture("git", &root, &["commit", "-m", line]);
+        };
+        commit("base");
+        run_fixture("git", &root, &["switch", "-c", "incoming"]);
+        commit("incoming");
+        run_fixture("git", &root, &["switch", "fixture-main"]);
+        commit("current");
+        let mut merge = local_command("git", &root).unwrap();
+        merge.args(["merge", "--no-edit", "incoming"]);
+        assert!(output(merge, MAX_TEXT).is_err());
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = wb.open_workspace(&root).unwrap();
+        let id = &opened.repositories[0].id;
+        assert_eq!(
+            wb.status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .filter(|change| change.conflicted)
+                .count(),
+            2
+        );
+
+        for (side, expected) in [
+            (ConflictSide::Base, "base\n"),
+            (ConflictSide::Ours, "current\n"),
+            (ConflictSide::Theirs, "incoming\n"),
+        ] {
+            let preview =
+                serde_json::to_value(wb.git_conflict_preview(id, path, side).unwrap().unwrap())
+                    .unwrap();
+            assert_eq!(preview["file"]["content"]["text"], expected);
+        }
+        let (object, _) = wb
+            .git_conflict_file(id, path, ConflictSide::Theirs, MAX_TEXT)
+            .unwrap()
+            .unwrap();
+        let choose = WriteAction::ChooseConflictSide {
+            path: path.into(),
+            side: ConflictSide::Theirs,
+            object,
+        };
+        assert!(
+            wb.git_conflict_file(id, "../other.txt", ConflictSide::Theirs, MAX_TEXT)
+                .is_err()
+        );
+        let approval = wb.prepare_write(id, choose.clone()).unwrap();
+        fs::write(root.join(path), "edited during review\n").unwrap();
+        assert!(wb.execute_write(&approval.id).is_err());
+        assert_eq!(
+            fs::read(root.join(path)).unwrap(),
+            b"edited during review\n"
+        );
+
+        let other_contents = fs::read(root.join(other)).unwrap();
+        stage_or_commit(&wb, id, choose);
+        assert_eq!(fs::read(root.join(path)).unwrap(), b"incoming\n");
+        assert_eq!(fs::read(root.join(other)).unwrap(), other_contents);
+        assert!(
+            wb.status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.path == path && change.conflicted)
+        );
+        stage_or_commit(
+            &wb,
+            id,
+            WriteAction::Stage {
+                paths: vec![path.into()],
+            },
+        );
+        assert!(
+            wb.git_conflict_preview(id, path, ConflictSide::Theirs)
+                .is_err()
+        );
+        assert!(
+            wb.status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.path == other && change.conflicted)
+        );
+    }
+
+    #[test]
+    fn git_head_log_recovers_an_unreachable_commit_without_moving_head() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        run_fixture("git", &root, &["config", "core.logAllRefUpdates", "true"]);
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let workspace = wb.open_workspace(&root).unwrap();
+        let id = &workspace.repositories[0].id;
+        assert!(wb.git_head_log(id).unwrap().is_empty());
+
+        fs::write(root.join("example.txt"), "initial\n").unwrap();
+        run_fixture("git", &root, &["add", "--", "example.txt"]);
+        run_fixture("git", &root, &["commit", "-m", "initial"]);
+        let initial = wb.status(id).unwrap().version;
+        fs::write(root.join("example.txt"), "recover this\n").unwrap();
+        run_fixture("git", &root, &["commit", "-am", "recover this"]);
+        let lost = wb.status(id).unwrap().version;
+        run_fixture("git", &root, &["reset", "--hard", &initial]);
+        let reset_contents = fs::read(root.join("example.txt")).unwrap();
+        let entries = wb.git_head_log(id).unwrap();
+        assert_eq!(entries[0].revision, initial);
+        assert_eq!(entries[1].revision, lost);
+        assert!(entries[1].selector.starts_with("HEAD@{"));
+        assert!(entries[1].action.contains("recover this"));
+        assert!(
+            wb.history(id, 0, None)
+                .unwrap()
+                .iter()
+                .all(|item| item.id != lost)
+        );
+
+        stage_or_commit(
+            &wb,
+            id,
+            WriteAction::CreateReference {
+                kind: RefKind::Branch,
+                name: "recovered".into(),
+                revision: entries[1].revision.clone(),
+            },
+        );
+        assert!(
+            wb.git_references(id)
+                .unwrap()
+                .iter()
+                .any(|item| item.name == "refs/heads/recovered" && item.revision == lost)
+        );
+        assert_eq!(wb.status(id).unwrap().version, initial);
+        assert_eq!(fs::read(root.join("example.txt")).unwrap(), reset_contents);
+
+        let reflog = root.join(".git/logs/HEAD");
+        fs::hard_link(&reflog, fixture.path().join("shared-log")).unwrap();
+        assert!(wb.git_head_log(id).is_err());
     }
 
     #[test]
@@ -2470,10 +3460,356 @@ pub(crate) mod tests {
         assert!(Workbench::open(&data_root).is_err());
         drop(workbench);
         let restarted = Workbench::open(&data_root).unwrap();
-        let restored = restarted.state(false).unwrap().current.unwrap();
+        let restored = restarted.state().unwrap().current.unwrap();
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
         assert_eq!(restarted.operations().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn ignored_paths_only_list_cli_ignored_entries_for_the_selected_repository() {
+        let fixture = tempfile::tempdir().unwrap();
+        let git = fixture.path().join("git");
+        let svn = fixture.path().join("svn");
+        let remote = fixture.path().join("remote");
+        fs::create_dir(&git).unwrap();
+        run_fixture("git", &git, &["init"]);
+        run_fixture("svnadmin", fixture.path(), &["create", "remote"]);
+        let url = url::Url::from_directory_path(remote).unwrap().to_string();
+        run_fixture("svn", fixture.path(), &["checkout", "--", &url, "svn"]);
+        for checkout in [&git, &svn] {
+            fs::write(checkout.join("literal[1].build"), "ignored").unwrap();
+            fs::write(checkout.join("visible.txt"), "visible").unwrap();
+            fs::create_dir(checkout.join(".devworkbench")).unwrap();
+            fs::write(checkout.join(".devworkbench/private.txt"), "private").unwrap();
+            fs::create_dir(checkout.join("cache")).unwrap();
+            fs::write(checkout.join("cache/internal"), "ignored").unwrap();
+        }
+        let patterns = "*.build\n.devworkbench\ncache\n";
+        fs::write(git.join(".gitignore"), patterns).unwrap();
+        run_fixture("svn", &svn, &["propset", "svn:ignore", patterns, "--", "."]);
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        for checkout in [&git, &svn] {
+            let state = workbench.open_workspace(checkout).unwrap();
+            let id = &state.repositories[0].id;
+            let listing = workbench.ignored_paths(id).unwrap();
+            assert_eq!(listing.paths, ["cache", "literal[1].build"]);
+            assert!(!listing.truncated);
+            assert!(
+                workbench
+                    .status(id)
+                    .unwrap()
+                    .changes
+                    .iter()
+                    .any(|change| change.path == "visible.txt")
+            );
+        }
+    }
+
+    #[test]
+    fn git_stash_saves_only_the_reviewed_modified_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init", "-b", "initial"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let path = "edit[1].txt";
+        let unrelated = "edit1.txt";
+        for file in [path, unrelated] {
+            fs::write(repo.join(file), "base\n").unwrap();
+        }
+        run_fixture("git", &repo, &["add", "."]);
+        run_fixture("git", &repo, &["commit", "-m", "base"]);
+        fs::write(repo.join(path), "selected\n").unwrap();
+        fs::write(repo.join(unrelated), "unrelated\n").unwrap();
+        fs::write(repo.join("extra.txt"), "untracked\n").unwrap();
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        let workspace = workbench.open_workspace(&repo).unwrap();
+        let id = &workspace.repositories[0].id;
+        let action = || WriteAction::StashSelected {
+            paths: vec![path.into()],
+            message: "-reviewed selection".into(),
+        };
+        run_fixture("git", &repo, &["add", unrelated]);
+        assert!(workbench.prepare_write(id, action()).is_err());
+        run_fixture("git", &repo, &["restore", "--staged", unrelated]);
+        let stale = workbench.prepare_write(id, action()).unwrap();
+        fs::write(repo.join(path), "updated selected\n").unwrap();
+        assert!(workbench.execute_write(&stale.id).is_err());
+        assert!(workbench.git_stashes(id).unwrap().is_empty());
+        stage_or_commit(&workbench, id, action());
+        assert!(matches!(
+            fs::read_to_string(repo.join(path)).unwrap().trim_end(),
+            "base"
+        ));
+        assert_eq!(
+            fs::read_to_string(repo.join(unrelated)).unwrap(),
+            "unrelated\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("extra.txt")).unwrap(),
+            "untracked\n"
+        );
+        let stashes = workbench.git_stashes(id).unwrap();
+        let [stash] = stashes.as_slice() else {
+            panic!("expected one stash")
+        };
+        assert!(stash.subject.contains("-reviewed selection"));
+        let raw = workbench
+            .diff_bytes(
+                id,
+                &DiffSource::Compare {
+                    base: stash.base.clone(),
+                    target: stash.revision.clone(),
+                    path: None,
+                },
+            )
+            .unwrap();
+        let diff = utf8(&raw).unwrap();
+        assert!(diff.contains("+updated selected"));
+        assert!(!diff.contains("unrelated"));
+        assert!(!diff.contains("untracked"));
+    }
+
+    #[test]
+    fn git_restores_only_the_approved_historical_file_to_the_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        run_fixture("git", &checkout, &["init"]);
+        let path = "literal[1].bin";
+        let neighbor = "literal1.bin";
+        let commit = || {
+            run_fixture("git", &checkout, &["add", "--", "."]);
+            run_fixture(
+                "git",
+                &checkout,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@invalid.local",
+                    "commit",
+                    "-m",
+                    "record file versions",
+                ],
+            );
+        };
+        let original = [0, 123, 255];
+        fs::write(checkout.join(path), original).unwrap();
+        fs::write(checkout.join(neighbor), [0, 1, 2]).unwrap();
+        commit();
+        let workbench = Workbench::open(&temp.path().join("data")).unwrap();
+        let workspace = workbench.open_workspace(&checkout).unwrap();
+        let id = &workspace.repositories[0].id;
+        let source = workbench.status(id).unwrap().version;
+        let current = [0, 9, 8, 7];
+        fs::write(checkout.join(path), current).unwrap();
+        fs::write(checkout.join(neighbor), current).unwrap();
+        commit();
+        let restore = |path: &str, contents: &[u8]| WriteAction::RestoreHistoricalFile {
+            path: path.into(),
+            source: source.clone(),
+            sha256: format!("{:x}", Sha256::digest(contents)),
+        };
+        assert!(
+            workbench
+                .prepare_write(id, restore(path, &current))
+                .is_err()
+        );
+        assert!(
+            workbench
+                .prepare_write(id, restore("../outside", &original))
+                .is_err()
+        );
+        run_fixture(
+            "git",
+            &checkout,
+            &["update-index", "--assume-unchanged", "--", path],
+        );
+        assert!(
+            workbench
+                .prepare_write(id, restore(path, &original))
+                .is_err()
+        );
+        run_fixture(
+            "git",
+            &checkout,
+            &["update-index", "--no-assume-unchanged", "--", path],
+        );
+        let stale = workbench
+            .prepare_write(id, restore(path, &original))
+            .unwrap();
+        fs::write(checkout.join(path), [0, 4, 5]).unwrap();
+        assert!(workbench.execute_write(&stale.id).is_err());
+        assert_eq!(fs::read(checkout.join(path)).unwrap(), [0, 4, 5]);
+        fs::write(checkout.join(path), current).unwrap();
+        stage_or_commit(&workbench, id, restore(path, &original));
+        assert_eq!(fs::read(checkout.join(path)).unwrap(), original);
+        assert_eq!(fs::read(checkout.join(neighbor)).unwrap(), current);
+        let status = workbench.status(id).unwrap();
+        assert_eq!(status.changes.len(), 1);
+        assert_eq!(status.changes[0].path, path);
+        assert_eq!(status.changes[0].worktree, "M");
+        assert_eq!(status.changes[0].index, " ");
+    }
+
+    #[test]
+    fn git_stops_tracking_only_reviewed_files_without_deleting_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        run_fixture("git", &checkout, &["init"]);
+        let files = ["selected[1].txt", "selected1.txt", "staged.txt"];
+        for file in files {
+            fs::write(checkout.join(file), "original\n").unwrap();
+        }
+        run_fixture("git", &checkout, &["add", "--", "."]);
+        run_fixture(
+            "git",
+            &checkout,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@invalid.local",
+                "commit",
+                "-m",
+                "initial files",
+            ],
+        );
+        fs::write(checkout.join("staged.txt"), "index change\n").unwrap();
+        run_fixture("git", &checkout, &["add", "--", "staged.txt"]);
+        for file in files {
+            fs::write(checkout.join(file), "local edit\n").unwrap();
+        }
+        let workbench = Workbench::open(&temp.path().join("data")).unwrap();
+        let workspace = workbench.open_workspace(&checkout).unwrap();
+        let id = &workspace.repositories[0].id;
+        let stop_tracking = |path: &str| WriteAction::StopTracking {
+            paths: vec![path.into()],
+        };
+        assert!(
+            workbench
+                .prepare_write(id, stop_tracking("staged.txt"))
+                .is_err()
+        );
+        let stale = workbench
+            .prepare_write(id, stop_tracking(files[0]))
+            .unwrap();
+        fs::write(checkout.join(files[0]), "new local edit\n").unwrap();
+        assert!(workbench.execute_write(&stale.id).is_err());
+        stage_or_commit(&workbench, id, stop_tracking(files[0]));
+        assert_eq!(
+            fs::read_to_string(checkout.join(files[0])).unwrap(),
+            "new local edit\n"
+        );
+        let status = workbench.status(id).unwrap();
+        assert!(
+            status
+                .changes
+                .iter()
+                .any(|change| change.path == files[0] && change.index == "D")
+        );
+        assert!(status.changes.iter().any(|change| change.path == files[1]
+            && change.index == " "
+            && change.worktree == "M"));
+        assert!(
+            status
+                .changes
+                .iter()
+                .any(|change| change.path == files[2] && change.index == "M")
+        );
+        stage_or_commit(
+            &workbench,
+            id,
+            WriteAction::Stage {
+                paths: vec![files[0].into()],
+            },
+        );
+        assert!(
+            workbench
+                .status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.path == files[0] && change.index == "M")
+        );
+    }
+
+    #[test]
+    fn directory_history_is_scoped_to_literal_git_and_svn_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let git = fixture.path().join("git-workspace");
+        let svn = fixture.path().join("svn-workspace");
+        let server = fixture.path().join("svn-store");
+        let svn_url = url::Url::from_directory_path(server).unwrap();
+        fs::create_dir(&git).unwrap();
+        run_fixture("git", &git, &["init"]);
+        run_fixture("svnadmin", fixture.path(), &["create", "svn-store"]);
+        run_fixture(
+            "svn",
+            fixture.path(),
+            &[
+                "checkout",
+                "--non-interactive",
+                svn_url.as_str(),
+                "svn-workspace",
+            ],
+        );
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        for (kind, directory) in [("git", &git), ("svn", &svn)] {
+            fs::create_dir(directory.join("selected[1]")).unwrap();
+            fs::create_dir(directory.join("selected1")).unwrap();
+            for (path, message) in [
+                ("selected[1]/one.txt", "selected change"),
+                ("selected1/two.txt", "unrelated change"),
+            ] {
+                fs::write(directory.join(path), "fixture\n").unwrap();
+                if kind == "git" {
+                    run_fixture(
+                        "git",
+                        directory,
+                        &["--literal-pathspecs", "add", "--", path],
+                    );
+                    run_fixture(
+                        "git",
+                        directory,
+                        &[
+                            "-c",
+                            "user.name=Fixture",
+                            "-c",
+                            "user.email=fixture@invalid.local",
+                            "commit",
+                            "-m",
+                            message,
+                        ],
+                    );
+                } else {
+                    let folder = path.split_once('/').unwrap().0;
+                    run_fixture("svn", directory, &["add", "--", folder]);
+                    run_fixture(
+                        "svn",
+                        directory,
+                        &["commit", "--non-interactive", "-m", message, "--", folder],
+                    );
+                }
+            }
+            let opened = workbench.open_workspace(directory).unwrap();
+            let id = &opened.repositories[0].id;
+            let history = workbench.history(id, 0, Some("selected[1]")).unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].message, "selected change");
+            assert!(workbench.history(id, 0, Some("../selected1")).is_err());
+            fs::create_dir(directory.join("nested")).unwrap();
+            run_fixture("git", &directory.join("nested"), &["init"]);
+            assert!(workbench.history(id, 0, Some("nested")).is_err());
+        }
     }
 
     #[test]
@@ -2746,6 +4082,105 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn git_renames_branch_and_updates_only_the_confirmed_upstream() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init", "-b", "initial"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        fs::write(repo.join("file.txt"), "original\n").unwrap();
+        run_fixture("git", &repo, &["add", "file.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "first"]);
+        run_fixture("git", &repo, &["branch", "existing"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["remote", "add", "origin", "../unused-local-remote"],
+        );
+        run_fixture(
+            "git",
+            &repo,
+            &["update-ref", "refs/remotes/origin/initial", "HEAD"],
+        );
+        run_fixture(
+            "git",
+            &repo,
+            &["branch", "--set-upstream-to=origin/initial", "initial"],
+        );
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = workbench.open_workspace(&repo).unwrap();
+        let id = &opened.repositories[0].id;
+        let revision = workbench.status(id).unwrap().version;
+        let rename = |target: &str| WriteAction::RenameBranch {
+            name: "initial".into(),
+            new_name: target.into(),
+            revision: revision.clone(),
+        };
+        assert!(workbench.prepare_write(id, rename("existing/sub")).is_err());
+        assert!(workbench.prepare_write(id, rename("-unsafe")).is_err());
+        let stale = workbench
+            .prepare_write(id, rename("renamed/topic"))
+            .unwrap();
+        run_fixture("git", &repo, &["config", "user.name", "Changed fixture"]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        stage_or_commit(&workbench, id, rename("renamed/topic"));
+        let status = workbench.status(id).unwrap();
+        assert_eq!(status.branch, "renamed/topic");
+        assert_eq!(status.version, revision);
+        assert!(status.changes.is_empty());
+        let refs = workbench.git_references(id).unwrap();
+        assert!(refs.iter().all(|entry| entry.name != "refs/heads/initial"));
+        assert!(
+            refs.iter()
+                .any(|entry| entry.name == "refs/heads/renamed/topic"
+                    && entry.upstream == "refs/remotes/origin/initial")
+        );
+        assert!(refs.iter().any(|entry| entry.name == "refs/heads/existing"));
+        let set_upstream = |name: Option<&str>| WriteAction::SetUpstream {
+            name: "renamed/topic".into(),
+            revision: revision.clone(),
+            upstream: name.map(|name| Upstream {
+                name: name.into(),
+                revision: revision.clone(),
+            }),
+        };
+        stage_or_commit(&workbench, id, set_upstream(None));
+        let remote = "refs/remotes/origin/initial";
+        let symbolic = "refs/remotes/origin/HEAD";
+        run_fixture("git", &repo, &["symbolic-ref", symbolic, remote]);
+        assert!(
+            workbench
+                .prepare_write(id, set_upstream(Some(symbolic)))
+                .is_err()
+        );
+        let stale = workbench
+            .prepare_write(id, set_upstream(Some(remote)))
+            .unwrap();
+        run_fixture("git", &repo, &["update-ref", "-d", remote]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        run_fixture("git", &repo, &["update-ref", remote, "HEAD"]);
+        stage_or_commit(&workbench, id, set_upstream(Some(remote)));
+        let refs = workbench.git_references(id).unwrap();
+        assert!(
+            refs.iter()
+                .any(|entry| entry.name == "refs/heads/renamed/topic" && entry.upstream == remote)
+        );
+        assert!(
+            refs.iter()
+                .any(|entry| entry.name == "refs/heads/existing" && entry.upstream.is_empty())
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("file.txt")).unwrap(),
+            "original\n"
+        );
+    }
+
+    #[test]
     fn git_branch_switch_lists_and_revalidates_affected_files() {
         let fixture = tempfile::tempdir().unwrap();
         let repo = fixture.path().join("repo");
@@ -2793,6 +4228,17 @@ pub(crate) mod tests {
         assert_eq!(workbench.status(id).unwrap().branch, "next");
         assert_eq!(fs::read_to_string(repo.join("file.txt")).unwrap(), "new\n");
         let history = workbench.history(id, 0, Some("file.txt")).unwrap();
+        let original = workbench
+            .git_file_blame(id, &history[1].id, "file.txt")
+            .unwrap();
+        let changed = workbench
+            .git_file_blame(id, &history[0].id, "file.txt")
+            .unwrap();
+        assert!(original.text.starts_with(&history[1].id));
+        assert!(original.text.contains("original"));
+        assert!(changed.text.starts_with(&history[0].id));
+        assert!(changed.text.contains("new"));
+        assert!(workbench.git_file_blame(id, "HEAD", "file.txt").is_err());
         let details = workbench
             .revision_details(id, &history[0].id, Some(&history[1].id))
             .unwrap();
@@ -2866,5 +4312,106 @@ pub(crate) mod tests {
                 .is_empty()
         );
         assert_eq!(fs::read_to_string(file).unwrap(), changed);
+    }
+
+    #[test]
+    fn git_applies_selected_lines_to_the_approved_side_only() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let path = "line edits.txt";
+        let file = root.join(path);
+        let original = (0..40).map(|i| format!("line {i}\n")).collect::<String>();
+        fs::write(&file, &original).unwrap();
+        run_fixture("git", &root, &["add", "--", path]);
+        run_fixture("git", &root, &["commit", "-m", "fixture"]);
+        let changed = original
+            .replace("line 2\n", "near the start\n")
+            .replace("line 37\n", "near the end\n");
+        fs::write(&file, &changed).unwrap();
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = wb.open_workspace(&root).unwrap();
+        let id = &opened.repositories[0].id;
+        let worktree = DiffSource::Worktree { path: path.into() };
+        let index = DiffSource::Index { path: path.into() };
+        let choose = |operation, markers: &[&str]| {
+            let diff = wb
+                .diff(
+                    id,
+                    if matches!(operation, LineOperation::Unstage) {
+                        &index
+                    } else {
+                        &worktree
+                    },
+                )
+                .unwrap();
+            let lines = diff
+                .text
+                .lines()
+                .enumerate()
+                .filter_map(|(i, line)| markers.contains(&line).then_some(i + 1))
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), markers.len(), "{}", diff.text);
+            WriteAction::EditLines {
+                paths: vec![path.into()],
+                operation,
+                lines,
+                sha256: diff.sha256.unwrap(),
+            }
+        };
+        let stage = choose(
+            LineOperation::Stage,
+            &["+near the start", "-line 37", "+near the end"],
+        );
+        fs::write(
+            &file,
+            changed.replace("near the end", "edited since display"),
+        )
+        .unwrap();
+        assert!(wb.prepare_write(id, stage.clone()).is_err());
+        fs::write(&file, &changed).unwrap();
+        stage_or_commit(&wb, id, stage);
+        let cached = wb.diff(id, &index).unwrap().text;
+        assert!(cached.contains("+near the start"));
+        assert!(!cached.contains("-line 2"));
+        assert!(cached.contains("-line 37\n+near the end"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), changed);
+
+        stage_or_commit(
+            &wb,
+            id,
+            choose(LineOperation::Unstage, &["-line 37", "+near the end"]),
+        );
+        let index_after = wb.diff(id, &index).unwrap().text;
+        assert!(index_after.contains("+near the start"));
+        assert!(!index_after.contains("near the end"));
+        stage_or_commit(&wb, id, choose(LineOperation::Restore, &["-line 2"]));
+        let partial = fs::read_to_string(&file).unwrap();
+        assert!(partial.contains("line 2\nnear the start"));
+        assert!(partial.contains("near the end"));
+        assert_eq!(wb.diff(id, &index).unwrap().text, index_after);
+
+        let diff = wb.diff(id, &worktree).unwrap();
+        stage_or_commit(
+            &wb,
+            id,
+            WriteAction::RestoreHunks {
+                paths: vec![path.into()],
+                hunks: vec![1],
+                sha256: diff.sha256.unwrap(),
+            },
+        );
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            original.replace("line 2\n", "line 2\nnear the start\n")
+        );
+        assert_eq!(wb.diff(id, &index).unwrap().text, index_after);
     }
 }

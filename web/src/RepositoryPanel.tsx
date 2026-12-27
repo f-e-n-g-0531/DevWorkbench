@@ -1,13 +1,224 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type GitReference, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
-  type SvnPathInfo, type WriteAction } from './protocol'
+import { api, type ConflictSide, type GitReference, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
+  type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type ExportSource } from './protocol'
+import { FilePreviewSide } from './FilePreviewView'
 
 type Translate = (zh: string, en: string) => string
 type Common = { id: string; t: Translate; onError: (reason: unknown) => void; onPrepare: (action: WriteAction) => void }
 
-export function RevisionPanel({ id, item, kind, t, onError, onCompare }: {
+export function IgnoredPaths({ id, t }: { id: string; t: Translate }) {
+  const [listing, setListing] = useState<{ paths: string[]; truncated: boolean } | null>(null)
+  const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(150)
+  useEffect(() => {
+    let current = true
+    void api.ignoredPaths(id).then(
+      data => { if (current) setListing(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id])
+  if (error) return <p className="error-text" role="alert">{error}</p>
+  if (!listing) return <p role="status">{t('正在读取…', 'Reading…')}</p>
+  if (!listing.paths.length) return <p>{t('没有忽略项', 'No ignored paths')}</p>
+  const matches = listing.paths.filter(path => path.toLowerCase().includes(query.toLowerCase()))
+  return <div className="repository-panel">
+    <label className="field">{t('筛选忽略路径', 'Filter ignored paths')}
+      <input type="search" value={query} onChange={event => { setQuery(event.target.value); setLimit(150) }}/>
+    </label>
+    {listing.truncated && <p role="status">{t('仅显示前 2,048 项。', 'The first 2,048 paths are available.')}</p>}
+    <div className="scroll-list">
+      {matches.slice(0, limit).map(path => <div key={path} className="reference-row"><code>{path}</code></div>)}
+      {!matches.length && <p>{t('没有匹配路径', 'No matching paths')}</p>}
+      {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
+    </div>
+  </div>
+}
+
+export function GitStashes({ id, t, paths, onPrepare, onCompare }: {
+  id: string; t: Translate; paths: string[]; onPrepare: (action: WriteAction) => void
+  onCompare: (base: string, target: string) => void
+}) {
+  const [items, setItems] = useState<Awaited<ReturnType<typeof api.gitStashes>> | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let current = true
+    void api.gitStashes(id).then(
+      data => { if (current) setItems(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id])
+  return <div className="repository-panel">
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {!error && !items && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {items && !items.length && <p>{t('没有贮藏', 'No stashes')}</p>}
+    {items && items.length > 0 && <div className="scroll-list">
+      {items.map((item, index) => <div className="reference-row" key={item.revision + '/' + index}>
+        <code title={item.revision}>{item.revision.slice(0, 12)}</code>
+        <span>{item.subject}</span>
+        <button onClick={() => onCompare(item.base, item.revision)}>{t('查看差异', 'View diff')}</button>
+      </div>)}
+    </div>}
+    {paths.length > 0 && <form onSubmit={event => {
+      event.preventDefault()
+      const message = String(new FormData(event.currentTarget).get('message'))
+      onPrepare({ type: 'stashSelected', paths, message })
+    }}>
+      <p>{t('贮藏所选未暂存文件', 'Stash selected unstaged files')} · {paths.length}</p>
+      <label className="field">{t('贮藏说明', 'Stash message')}<input name="message" required maxLength={256}/></label>
+      <div className="dialog-actions"><button type="submit">{t('核对贮藏范围…', 'Review stash scope…')}</button></div>
+    </form>}
+  </div>
+}
+
+export function GitHeadLog({ id, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'>) {
+  const [items, setItems] = useState<Awaited<ReturnType<typeof api.gitHeadLog>> | null>(null)
+  const [error, setError] = useState('')
+  const [revision, setRevision] = useState('')
+  useEffect(() => {
+    let current = true
+    void api.gitHeadLog(id).then(
+      data => { if (current) setItems(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id])
+  if (error) return <p className="error-text" role="alert">{error}</p>
+  if (!items) return <p role="status">{t('正在读取…', 'Reading…')}</p>
+  if (!items.length) return <p>{t('没有 HEAD 引用日志', 'No HEAD reflog entries')}</p>
+  return <div className="repository-panel">
+    <div className="scroll-list">
+      {items.map((item, index) => <div className="reference-row" key={item.revision + '/' + index}>
+        <code title={item.revision}>{item.revision.slice(0, 12)}</code>
+        <span>{item.selector} · {item.action}</span>
+        <button type="button" aria-pressed={revision === item.revision} onClick={() => setRevision(item.revision)}>
+          {t('选作恢复点', 'Select recovery point')}
+        </button>
+      </div>)}
+    </div>
+    {revision && <form onSubmit={event => {
+      event.preventDefault()
+      const name = String(new FormData(event.currentTarget).get('branch'))
+      onPrepare({ type: 'createReference', kind: 'branch', name, revision })
+    }}>
+      <p><code>{revision}</code></p>
+      <label className="field">{t('恢复分支名称', 'Recovery branch name')}
+        <input name="branch" required maxLength={255}/>
+      </label>
+      <div className="dialog-actions"><button type="submit">{t('核对恢复分支…', 'Review recovery branch…')}</button></div>
+    </form>}
+  </div>
+}
+
+export function GitConflict({ id, path, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'> & { path: string }) {
+  const [side, setSide] = useState<ConflictSide>('ours')
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.gitConflictPreview>>>()
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const labels = { base: t('共同基线', 'Common base'), ours: t('当前侧', 'Current side'), theirs: t('传入侧', 'Incoming side') }
+  useEffect(() => {
+    let current = true
+    void api.gitConflictPreview(id, path, side).then(
+      data => { if (current) { setPreview(data); setLoading(false) } },
+      reason => { if (current) { setError(String(reason)); setLoading(false) } },
+    )
+    return () => { current = false }
+  }, [id, path, side])
+  return <div className="repository-panel">
+    <p><code>{path}</code></p>
+    <div className="actions">
+      {(Object.keys(labels) as ConflictSide[]).map(option =>
+        <button key={option} disabled={loading} aria-pressed={option === side} onClick={() => {
+          if (option === side) return
+          setError(''); setPreview(undefined); setLoading(true); setSide(option)
+        }}>{labels[option]}</button>)}
+    </div>
+    {loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {preview !== undefined && <FilePreviewSide side={preview?.file ?? null} title={labels[side]} t={t}/>}
+    {preview && side !== 'base' && <div className="dialog-actions">
+      <button onClick={() => onPrepare({ type: 'chooseConflictSide', path, side, object: preview.object })}>
+        {t('核对所选版本…', 'Review selected side…')}
+      </button>
+    </div>}
+  </div>
+}
+
+export function GitTree({ id, revision, t, onExport }: {
+  id: string; revision: string; t: Translate; onExport: (source: ExportSource) => void
+}) {
+  const [directory, setDirectory] = useState('')
+  const [listing, setListing] = useState<Awaited<ReturnType<typeof api.gitTree>>>()
+  const [path, setPath] = useState('')
+  const [file, setFile] = useState<FileSide>()
+  const [error, setError] = useState('')
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(150)
+  useEffect(() => {
+    let current = true
+    void api.gitTree(id, revision, directory).then(
+      data => { if (current) setListing(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id, revision, directory])
+  useEffect(() => {
+    if (!path) return
+    let current = true
+    void api.gitTreePreview(id, revision, path).then(
+      data => { if (current) setFile(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id, revision, path])
+
+  function navigate(next: string) {
+    setDirectory(next); setListing(undefined); setPath(''); setFile(undefined); setError('')
+    setFilter(''); setLimit(150)
+  }
+
+  const matches = listing?.entries.filter(entry => entry.name.toLowerCase().includes(filter.toLowerCase())) ?? []
+  const loading = !error && (!listing || (path !== '' && !file))
+  return <div className="repository-panel">
+    <p><code title={revision}>{revision.slice(0, 12)}</code> · <code>/{directory}</code></p>
+    <button disabled={!directory || loading} onClick={() => navigate(directory.split('/').slice(0, -1).join('/'))}>
+      {t('上一级', 'Parent directory')}
+    </button>
+    {listing && <>
+      <label className="field">{t('筛选目录条目', 'Filter directory entries')}
+        <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
+      </label>
+      <div className="scroll-list">
+        {matches.slice(0, limit).map(entry => <div key={entry.name} className="reference-row">
+          {entry.kind === 'file' || entry.kind === 'directory' ? <button disabled={loading} onClick={() => {
+            const next = directory ? directory + '/' + entry.name : entry.name
+            if (entry.kind === 'directory') navigate(next)
+            else if (next !== path) { setPath(next); setFile(undefined); setError('') }
+          }}>{entry.name}{entry.kind === 'directory' ? '/' : ''}</button> :
+            <span>{entry.name} · {entry.kind === 'link' ? t('符号链接', 'Symbolic link') : t('子模块', 'Submodule')}</span>}
+        </div>)}
+        {!matches.length && <p>{t('没有匹配条目', 'No matching entries')}</p>}
+        {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
+        {listing.truncated && <p>{t('目录超过显示上限。', 'This directory exceeds the display limit.')}</p>}
+      </div>
+    </>}
+    {loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {file && <>
+      <button onClick={() => onExport({ type: 'gitFile', repositoryId: id, revision, path, sha256: file.sha256 })}>
+        {t('另存选中文件…', 'Save selected file as…')}
+      </button>
+      <FilePreviewSide title={path} side={file} t={t}/>
+    </>}
+  </div>
+}
+
+export function RevisionPanel({ id, item, kind, t, onError, onCompare, onBrowseTree }: {
   id: string; item: HistoryItem; kind: Kind; t: Translate
   onError: (reason: unknown) => void; onCompare: (base: string, target: string, path?: string) => void
+  onBrowseTree: () => void
 }) {
   const [data, setData] = useState<RevisionDetails | null>(null)
   const [parent, setParent] = useState<string>()
@@ -26,6 +237,7 @@ export function RevisionPanel({ id, item, kind, t, onError, onCompare }: {
   return <div className="repository-panel">
     <p><code>{item.id}</code> · {item.author} · {item.date}</p>
     <pre>{item.message}</pre>
+    {kind === 'git' && <button onClick={onBrowseTree}>{t('浏览文件树…', 'Browse file tree…')}</button>}
     {data && data.parents.length > 1 && <label className="field">{t('对比父提交', 'Compare parent')}
       <select value={base} onChange={event => { setLoading(true); setLimit(150); setParent(event.target.value) }}>
         {data.parents.map((value, index) => <option key={value} value={value}>{index + 1} · {value}</option>)}
@@ -51,6 +263,8 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
   branch: string; version: string
 }) {
   const [items, setItems] = useState<GitReference[] | null>(null)
+  const [rename, setRename] = useState<{ name: string; revision: string } | null>(null)
+  const [tracking, setTracking] = useState<GitReference | null>(null)
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(150)
   useEffect(() => {
@@ -72,6 +286,7 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
   }
 
   const matches = items?.filter(item => item.name.toLowerCase().includes(filter.toLowerCase())) ?? []
+  const remotes = items?.filter(item => item.name.startsWith('refs/remotes/') && !item.symbolic) ?? []
   return <div className="repository-panel">
     <label className="field">{t('筛选引用', 'Filter references')}
       <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
@@ -91,6 +306,10 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
           {!active && !item.symbolic && local && <button onClick={() => onPrepare({
             type: 'switchBranch', name, revision: item.revision,
           })}>{t('切换…', 'Switch…')}</button>}
+          {!item.symbolic && local && <button onClick={() => { setTracking(null); setRename({ name, revision: item.revision }) }}>
+            {t('重命名…', 'Rename…')}</button>}
+          {!item.symbolic && local && (remotes.length > 0 || item.upstream) &&
+            <button onClick={() => { setRename(null); setTracking(item) }}>{t('上游…', 'Upstream…')}</button>}
           {!active && !item.symbolic && (local || tag) && <button onClick={() => onPrepare({
             type: 'deleteReference', kind: local ? 'branch' : 'tag', name, revision: item.revision,
           })}>{t('删除…', 'Delete…')}</button>}
@@ -98,6 +317,45 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
       })}
       {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
     </div>
+    {rename && <form key={rename.name} onSubmit={event => {
+      event.preventDefault()
+      const newName = String(new FormData(event.currentTarget).get('newName'))
+      onPrepare({ type: 'renameBranch', ...rename, newName })
+    }}>
+      <p>{t('重命名本地分支', 'Rename local branch')} <code>{rename.name}</code></p>
+      <label className="field">{t('新分支名', 'New branch name')}
+        <input name="newName" required maxLength={255}/>
+      </label>
+      <div className="dialog-actions">
+        <button type="button" onClick={() => setRename(null)}>{t('取消', 'Cancel')}</button>
+        <button type="submit">{t('核对重命名…', 'Review rename…')}</button>
+      </div>
+    </form>}
+    {tracking && <form key={tracking.name} onSubmit={event => {
+      event.preventDefault()
+      const selection = new FormData(event.currentTarget).get('upstream')
+      const remote = remotes.find(item => item.name === selection)
+      if (remote || (selection === '' && tracking.upstream)) {
+        onPrepare({
+          type: 'setUpstream', name: tracking.name.slice('refs/heads/'.length), revision: tracking.revision,
+          upstream: remote ? { name: remote.name, revision: remote.revision } : null,
+        })
+      }
+    }}>
+      <p>{t('设置分支上游', 'Configure branch upstream')} <code>{tracking.name}</code></p>
+      {tracking.upstream && <p>{t('当前上游', 'Current upstream')} <code>{tracking.upstream}</code></p>}
+      <label className="field">{t('新上游', 'New upstream')}
+        <select name="upstream" defaultValue={remotes.some(remote => remote.name === tracking.upstream)
+          ? tracking.upstream : remotes[0]?.name ?? ''}>
+          {tracking.upstream && <option value="">{t('移除上游', 'Remove upstream')}</option>}
+          {remotes.map(remote => <option key={remote.name} value={remote.name}>{remote.name}</option>)}
+        </select>
+      </label>
+      <div className="dialog-actions">
+        <button type="button" onClick={() => setTracking(null)}>{t('取消', 'Cancel')}</button>
+        <button type="submit">{t('核对上游设置…', 'Review upstream settings…')}</button>
+      </div>
+    </form>}
     <form onSubmit={create}>
       <label className="field">{t('引用类型', 'Reference type')}<select name="kind">
         <option value="branch">{t('本地分支', 'Local branch')}</option>
@@ -127,6 +385,11 @@ export function SvnProperties({ id, t, onError, onPrepare, path }: Common & { pa
     {loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
     {info && <>
       <p><code>{info.relativeUrl}</code> · r{info.revision} · {info.kind}</p>
+      {info.kind === 'file' && <div className="actions">
+        <button onClick={() => onPrepare({
+          type: 'svnLock', paths: [path], workingRevision: info.revision, unlock: info.hasLock,
+        })}>{info.hasLock ? t('核对解锁…', 'Review unlock…') : t('核对锁定…', 'Review lock…')}</button>
+      </div>}
       <div className="scroll-list">
         {info.properties.map(property => <div key={property.name}>
           <strong>{property.name}{property.encoding ? ` (${property.encoding})` : ''}</strong>
@@ -160,6 +423,102 @@ export function SvnProperties({ id, t, onError, onPrepare, path }: Common & { pa
           <button type="submit">{t('核对根目录属性提交…', 'Review root property commit…')}</button>
         </div>
       </form>}
+    </>}
+  </div>
+}
+
+export function SvnWorkingFile({ path, ...props }: Common & { path: string }) {
+  const [selectedPath, setSelectedPath] = useState(path)
+  return <div className="repository-panel">
+    <form onSubmit={event => {
+      event.preventDefault()
+      setSelectedPath(String(new FormData(event.currentTarget).get('file')))
+    }}>
+      <label className="field">{props.t('工作副本内的文件路径', 'File path in the working copy')}
+        <input name="file" required maxLength={8192} defaultValue={path} placeholder="src/file.txt"/>
+      </label>
+      <div className="dialog-actions">
+        <button type="submit">{props.t('读取文件信息', 'Read file information')}</button>
+      </div>
+    </form>
+    {selectedPath && selectedPath !== '.' &&
+      <SvnProperties key={selectedPath} {...props} path={selectedPath}/>}
+  </div>
+}
+
+export function SvnBrowser({ id, t, onExport }: {
+  id: string; t: Translate; onExport: (source: ExportSource) => void
+}) {
+  const [directory, setDirectory] = useState<SvnRemotePath>()
+  const [listing, setListing] = useState<SvnListing>()
+  const [selected, setSelected] = useState<SvnRemotePath>()
+  const [preview, setPreview] = useState<FileSide>()
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(150)
+  const [error, setError] = useState('')
+  const [reading, setReading] = useState(true)
+  useEffect(() => {
+    let active = true
+    void api.svnList(id, directory).then(
+      data => { if (active) { setListing(data); setReading(false) } },
+      cause => { if (active) { setError(String(cause)); setReading(false) } },
+    )
+    return () => { active = false }
+  }, [id, directory])
+  useEffect(() => {
+    if (!selected) return
+    let active = true
+    void api.svnFilePreview(id, selected, 'auto').then(
+      data => { if (active) setPreview(data.sides[1] ?? undefined) },
+      cause => { if (active) setError(String(cause)) },
+    )
+    return () => { active = false }
+  }, [id, selected])
+
+  function navigate(target: SvnRemotePath | undefined) {
+    setSelected(undefined); setPreview(undefined); setError(''); setReading(true)
+    setFilter(''); setLimit(150); setDirectory(target)
+  }
+
+  const current = listing?.location
+  const matches = listing?.entries.filter(entry => entry.name.toLowerCase().includes(filter.toLowerCase())) ?? []
+  return <div className="repository-panel">
+    {listing && current && <>
+      <p><code>{listing.url}</code> · r{current.revision}</p>
+      <div className="dialog-actions">
+        <button disabled={reading || !current.path} onClick={() =>
+          navigate({ ...current, path: current.path.split('/').slice(0, -1).join('/') })
+        }>{t('上一级', 'Parent directory')}</button>
+        <button disabled={reading || !directory} onClick={() => navigate(undefined)}>
+          {t('返回最新仓库根目录', 'Return to latest repository root')}
+        </button>
+      </div>
+      <label className="field">{t('筛选目录条目', 'Filter directory entries')}
+        <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
+      </label>
+      <div className="scroll-list">
+        {matches.slice(0, limit).map(entry => <div key={entry.name} className="reference-row">
+          <button disabled={reading} onClick={() => {
+            const target = { ...current, path: current.path ? current.path + '/' + entry.name : entry.name }
+            if (entry.kind === 'dir') navigate(target)
+            else { setPreview(undefined); setError(''); setSelected(target) }
+          }}>{entry.name}{entry.kind === 'dir' ? '/' : ''}</button>
+          {entry.size !== null && <small>{entry.size.toLocaleString()} B</small>}
+        </div>)}
+        {!matches.length && !reading && <p>{t('没有匹配条目', 'No matching entries')}</p>}
+        {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
+        {listing.truncated && <p>{t('目录超过显示上限。', 'This directory exceeds the display limit.')}</p>}
+      </div>
+    </>}
+    {(reading || selected && !preview && !error) && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+    {selected && preview && <>
+      <button onClick={() => onExport({ type: 'svnFile', repositoryId: id, location: selected, sha256: preview.sha256 })}>
+        {t('另存选中文件…', 'Save selected file as…')}
+      </button>
+      <div className="svn-file-preview">
+        <FilePreviewSide side={preview} title={selected.path} t={t}/>
+      </div>
     </>}
   </div>
 }

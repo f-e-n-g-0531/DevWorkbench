@@ -24,7 +24,7 @@ pub struct Workbench {
     pub(crate) approvals: Mutex<HashMap<String, crate::repository::ApprovedWrite>>,
     pub(crate) task_worker: crate::tasks::TaskWorker,
     pub(crate) ai_gate: Mutex<()>,
-    pub(crate) ai_pending: Mutex<Option<(String, crate::ai::PendingAi)>>,
+    pub(crate) ai_request: Mutex<Option<(String, crate::ai::AiRequest)>>,
     pub(crate) update_pending: Mutex<Option<crate::updates::PendingUpdate>>,
     pub(crate) preview_gate: Mutex<()>,
     _lock: File,
@@ -78,6 +78,7 @@ pub(crate) struct ActiveWorkspace {
     pub directory: PathBuf,
     pub identity: String,
     pub repositories: Vec<ScopedRepository>,
+    scan_limited: bool,
 }
 
 #[derive(Serialize)]
@@ -150,7 +151,7 @@ impl SelectedDirectory {
         Ok(&self.path)
     }
 
-    pub(crate) fn open_for_export(&self) -> Result<cap_std::fs::Dir> {
+    pub(crate) fn open_verified(&self) -> Result<cap_std::fs::Dir> {
         let dir =
             cap_std::fs::Dir::open_ambient_dir(self.verified()?, cap_std::ambient_authority())
                 .map_err(|_| "Cannot open the selected directory")?;
@@ -217,6 +218,21 @@ fn lock<T>(value: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
 }
 
 impl Workbench {
+    pub(crate) fn open_current_directory(&self, id: &str) -> Result<cap_std::fs::Dir> {
+        let selected = {
+            let active = lock(&self.active)?;
+            let workspace = active
+                .as_ref()
+                .filter(|active| active.item.id == id)
+                .ok_or("Workspace selection has expired")?;
+            SelectedDirectory {
+                path: canonical_unlinked(&workspace.directory)?,
+                identity: workspace.identity.clone(),
+            }
+        };
+        selected.open_verified()
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         if !root.is_absolute() {
             return Err("The data root must be absolute".into());
@@ -275,7 +291,7 @@ impl Workbench {
             approvals: Mutex::new(HashMap::new()),
             task_worker: Mutex::new(()),
             ai_gate: Mutex::new(()),
-            ai_pending: Mutex::new(None),
+            ai_request: Mutex::new(None),
             update_pending: Mutex::new(None),
             preview_gate: Mutex::new(()),
             _lock: data_lock,
@@ -473,8 +489,9 @@ impl Workbench {
             item,
             identity,
             repositories,
+            scan_limited,
         });
-        self.state(scan_limited)
+        self.state()
     }
 
     pub fn refresh(&self) -> Result<WorkspaceState> {
@@ -483,7 +500,7 @@ impl Workbench {
             .map(|active| active.item.id.clone());
         match id {
             Some(id) => self.reopen(&id),
-            None => self.state(false),
+            None => self.state(),
         }
     }
 
@@ -507,7 +524,7 @@ impl Workbench {
         self.activate(workspace_id)
     }
 
-    pub fn state(&self, scan_limited: bool) -> Result<WorkspaceState> {
+    pub fn state(&self) -> Result<WorkspaceState> {
         let active = lock(&self.active)?.clone();
         let recent = {
             let database = self.db()?;
@@ -520,6 +537,7 @@ impl Workbench {
         };
         Ok(WorkspaceState {
             current: active.as_ref().map(|active| active.item.clone()),
+            scan_limited: active.as_ref().is_some_and(|active| active.scan_limited),
             repositories: active
                 .map(|active| {
                     active
@@ -530,7 +548,6 @@ impl Workbench {
                 })
                 .unwrap_or_default(),
             recent: recent.into_iter().map(|(item, _)| item).collect(),
-            scan_limited,
         })
     }
 
@@ -906,4 +923,67 @@ pub(crate) fn legacy_windows_identity(path: &Path) -> Result<String> {
         attributes.ftCreationTime.dwHighDateTime,
         attributes.ftCreationTime.dwLowDateTime
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::tests::run_fixture;
+
+    #[test]
+    fn scanning_distinguishes_same_names_and_preserves_each_workspace_depth() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("checkout");
+        let data = fixture.path().join("settings");
+        let other = fixture.path().join("other");
+        for relative in ["", "east/project", "west/project", "west/project/deeper"] {
+            let repository = root.join(relative);
+            fs::create_dir_all(&repository).unwrap();
+            run_fixture("git", &repository, &["init"]);
+        }
+        fs::create_dir(&other).unwrap();
+        let workbench = Workbench::open(&data).unwrap();
+        let initial = workbench.open_workspace(&root).unwrap();
+        let id = initial.current.unwrap().id;
+        assert_eq!(initial.repositories.len(), 1);
+        let name = initial.repositories[0].name.clone();
+        assert_eq!(
+            workbench.set_depth(&id, 0).unwrap().repositories[0].name,
+            name
+        );
+        let all = workbench.set_depth(&id, 2).unwrap();
+        let labels: Vec<_> = all
+            .repositories
+            .iter()
+            .map(|repo| repo.name.as_str())
+            .collect();
+        assert_eq!(labels, ["checkout", "east/project", "west/project"]);
+        assert!(!all.scan_limited);
+        let other_id = workbench
+            .open_workspace(&other)
+            .unwrap()
+            .current
+            .unwrap()
+            .id;
+        assert_ne!(id, other_id);
+        assert!(workbench.set_depth(&id, 1).is_err());
+        drop(workbench);
+        let restarted = Workbench::open(&data).unwrap();
+        let active = restarted.state().unwrap().current.unwrap();
+        assert_eq!((active.id, active.depth), (other_id, 1));
+        let reopened = restarted.reopen(&id).unwrap();
+        assert_eq!(reopened.current.unwrap().depth, 2);
+        assert_eq!(reopened.repositories.len(), 3);
+        let moved = fixture.path().join("moved");
+        fs::rename(&root, &moved).unwrap();
+        assert_eq!(
+            restarted.refresh().unwrap().current.unwrap().availability,
+            Availability::Missing
+        );
+        let restored = restarted.open_workspace(&moved).unwrap();
+        assert_eq!(
+            (restored.current.unwrap().id, restored.repositories.len()),
+            (id, 3)
+        );
+    }
 }
