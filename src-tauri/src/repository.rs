@@ -162,6 +162,9 @@ pub enum WriteAction {
     RestoreWorktree {
         paths: Vec<String>,
     },
+    StopTracking {
+        paths: Vec<String>,
+    },
     Add {
         paths: Vec<String>,
     },
@@ -234,6 +237,7 @@ impl WriteAction {
                 LineOperation::Restore => "restoreLines",
             },
             Self::RestoreWorktree { .. } => "restoreWorktree",
+            Self::StopTracking { .. } => "stopTracking",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
             Self::Resolve { .. } => "resolve",
@@ -259,6 +263,7 @@ impl WriteAction {
             | Self::RestoreHunks { paths, .. }
             | Self::EditLines { paths, .. }
             | Self::RestoreWorktree { paths }
+            | Self::StopTracking { paths }
             | Self::Add { paths }
             | Self::Revert { paths }
             | Self::Resolve { paths }
@@ -1437,7 +1442,20 @@ impl Workbench {
             let change = status
                 .changes
                 .iter()
-                .find(|change| change.path == *path)
+                .find(|change| {
+                    change.path == *path
+                        && match action {
+                            WriteAction::Stage { .. } => change.untracked || change.worktree != " ",
+                            WriteAction::Unstage { .. }
+                            | WriteAction::Commit { .. }
+                            | WriteAction::Amend { .. }
+                                if repo.item.kind == Kind::Git =>
+                            {
+                                !change.untracked
+                            }
+                            _ => true,
+                        }
+                })
                 .ok_or("The selected path is no longer changed")?;
             let valid = match (repo.item.kind, action) {
                 (Kind::Git, WriteAction::Stage { .. }) => {
@@ -1463,10 +1481,18 @@ impl Workbench {
                         ..
                     },
                 ) => !change.conflicted && !change.untracked && change.index == "M",
-                (Kind::Git, WriteAction::RestoreWorktree { .. }) => {
+                (
+                    Kind::Git,
+                    WriteAction::RestoreWorktree { .. } | WriteAction::StopTracking { .. },
+                ) => {
+                    let stop_tracking = matches!(action, WriteAction::StopTracking { .. });
                     if change.untracked
                         || !matches!(change.worktree.as_str(), "M" | "D")
                         || change.conflicted
+                        || (stop_tracking
+                            && (change.index != " "
+                                || change.worktree != "M"
+                                || !selected.is_file()))
                     {
                         false
                     } else {
@@ -1689,6 +1715,7 @@ impl Workbench {
                 }
                 WriteAction::Unstage { .. } => vec!["restore", "--staged", "--"],
                 WriteAction::RestoreWorktree { .. } => vec!["restore", "--worktree", "--"],
+                WriteAction::StopTracking { .. } => vec!["rm", "--cached", "--"],
                 WriteAction::Commit { message, .. } => {
                     vec!["commit", "--no-gpg-sign", "-m", message.as_str()]
                 }
@@ -2708,6 +2735,89 @@ pub(crate) mod tests {
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
         assert_eq!(restarted.operations().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn git_stops_tracking_only_reviewed_files_without_deleting_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        run_fixture("git", &checkout, &["init"]);
+        let files = ["selected[1].txt", "selected1.txt", "staged.txt"];
+        for file in files {
+            fs::write(checkout.join(file), "original\n").unwrap();
+        }
+        run_fixture("git", &checkout, &["add", "--", "."]);
+        run_fixture(
+            "git",
+            &checkout,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@invalid.local",
+                "commit",
+                "-m",
+                "initial files",
+            ],
+        );
+        fs::write(checkout.join("staged.txt"), "index change\n").unwrap();
+        run_fixture("git", &checkout, &["add", "--", "staged.txt"]);
+        for file in files {
+            fs::write(checkout.join(file), "local edit\n").unwrap();
+        }
+        let workbench = Workbench::open(&temp.path().join("data")).unwrap();
+        let workspace = workbench.open_workspace(&checkout).unwrap();
+        let id = &workspace.repositories[0].id;
+        let stop_tracking = |path: &str| WriteAction::StopTracking {
+            paths: vec![path.into()],
+        };
+        assert!(
+            workbench
+                .prepare_write(id, stop_tracking("staged.txt"))
+                .is_err()
+        );
+        let stale = workbench
+            .prepare_write(id, stop_tracking(files[0]))
+            .unwrap();
+        fs::write(checkout.join(files[0]), "new local edit\n").unwrap();
+        assert!(workbench.execute_write(&stale.id).is_err());
+        stage_or_commit(&workbench, id, stop_tracking(files[0]));
+        assert_eq!(
+            fs::read_to_string(checkout.join(files[0])).unwrap(),
+            "new local edit\n"
+        );
+        let status = workbench.status(id).unwrap();
+        assert!(
+            status
+                .changes
+                .iter()
+                .any(|change| change.path == files[0] && change.index == "D")
+        );
+        assert!(status.changes.iter().any(|change| change.path == files[1]
+            && change.index == " "
+            && change.worktree == "M"));
+        assert!(
+            status
+                .changes
+                .iter()
+                .any(|change| change.path == files[2] && change.index == "M")
+        );
+        stage_or_commit(
+            &workbench,
+            id,
+            WriteAction::Stage {
+                paths: vec![files[0].into()],
+            },
+        );
+        assert!(
+            workbench
+                .status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.path == files[0] && change.index == "M")
+        );
     }
 
     #[test]

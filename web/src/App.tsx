@@ -397,6 +397,7 @@ export function App() {
     restoreHunks: t('还原工作区所选差异块', 'Restore selected worktree hunks'),
     editLines: t('应用所选差异行', 'Apply selected diff lines'),
     restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
+    stopTracking: t('停止跟踪所选文件', 'Stop tracking selected files'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
@@ -528,6 +529,9 @@ export function App() {
                 onClick={() => setModal('svnChangelist')}>{t('变更列表…', 'Changelist…')}</button>}
               {repo.kind === 'git' && <button disabled={!selection.length || busy || !selection.every(path => trackedWorking.some(change => change.path === path && !change.conflicted))}
                 onClick={() => void prepare({ type: 'restoreWorktree', paths: selection })}>{actions.restoreWorktree}</button>}
+              {repo.kind === 'git' && <button disabled={busy || !selection.length || !selection.every(path =>
+                trackedWorking.some(change => change.path === path && !change.conflicted && change.worktree === 'M' && change.index === ' '))}
+                onClick={() => void prepare({ type: 'stopTracking', paths: selection })}>{actions.stopTracking}…</button>}
             </div>
             {repo.kind === 'git' && <>
               <div className="section-title"><strong>{t('已暂存', 'Index')}</strong><span>{staged.length}</span></div>
@@ -787,6 +791,8 @@ export function App() {
         <p>{approval.repository}</p>
         <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
         {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
+        {approval.action.type === 'stopTracking' && <p>{t('保留磁盘上的文件，并在 Git 暂存区记录删除。',
+          'Keep the files on disk and stage their removal from Git.')}</p>}
         {'revision' in approval.action && <p><code>{
           approval.action.type === 'switchBranch' || approval.action.kind === 'branch' ? 'refs/heads/' : 'refs/tags/'
         }{approval.action.name} · {approval.action.revision}</code></p>}
