@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type AiApproval, type AiResult, type AiSettings, type AiScope, type ReviewPath,
+import { api, type AiApproval, type AiResult, type AiSettings, type AiScope, type ReviewPath, type Task,
   type Repository } from './protocol'
 
 type Translate = (zh: string, en: string) => string
@@ -20,6 +20,8 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   const [message, setMessage] = useState('')
   const [excludes, setExcludes] = useState('')
   const [projects, setProjects] = useState([{ repositoryId: repositoryId ?? '', base: '', target: '' }])
+  const [savedCaptures, setSavedCaptures] = useState<Task[]>([])
+  const [selectedCaptures, setSelectedCaptures] = useState<string[]>([])
 
   async function run(action: () => Promise<void>) {
     if (busy) return
@@ -36,6 +38,14 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   }
 
   useEffect(() => { void loadConfiguration().catch(onError) }, [])
+  useEffect(() => {
+    if (tab !== 'report') return
+    let live = true
+    void api.tasks(workspaceId).then(tasks => {
+      if (live) setSavedCaptures(tasks.filter(task => task.state === 'succeeded' && task.evidenceId))
+    }, error => { if (live) onError(error) })
+    return () => { live = false }
+  }, [tab, workspaceId])
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -61,7 +71,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     setMessage('')
     setOutput([])
     void run(async () => {
-      const rules = scope.type === 'review' ? excludes.split('\n').map(line => line.trim()).filter(Boolean) : []
+      const rules = scope.type === 'evidenceReport' ? [] : excludes.split('\n').map(line => line.trim()).filter(Boolean)
       setApproval(await api.prepareAi(workspaceId, scope, rules))
     })
   }
@@ -118,7 +128,8 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
         if (repositoryId) prepare({ type: 'review', repositoryId, paths: reviewPaths })
       }}>{t('预览审查范围', 'Preview review scope')}</button>
     </>}
-    {tab === 'report' && <form onSubmit={event => { event.preventDefault(); prepare({ type: 'report', projects }) }}>
+    {tab === 'report' && <>
+      <form onSubmit={event => { event.preventDefault(); prepare({ type: 'report', projects }) }}>
       {projects.map((project, index) => <fieldset key={index}>
         <label className="field">{t('项目', 'Project')}<select value={project.repositoryId}
           onChange={event => setProject(index, 'repositoryId', event.target.value)} required>
@@ -135,8 +146,24 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
       <button type="button" disabled={projects.length >= 12} onClick={() => setProjects(previous => [...previous, {
         repositoryId: '', base: '', target: '',
       }])}>{t('添加项目', 'Add project')}</button>
+      <label className="field">{t('排除规则（每行一项）', 'Exclusions (one per line)')}
+        <textarea rows={3} value={excludes} onChange={event => setExcludes(event.target.value)}/></label>
       <button className="primary" disabled={busy}>{t('采集并核对差异', 'Capture and review scope')}</button>
-    </form>}
+      </form>
+      {savedCaptures.length > 0 && <fieldset><legend>{t('复用已采集证据', 'Reuse captured evidence')}</legend>
+        {savedCaptures.map(task => {
+          const id = task.evidenceId ?? ''
+          const checked = selectedCaptures.includes(id)
+          return <label className="field" key={id}>
+            <span><input type="checkbox" checked={checked} disabled={busy || (!checked && selectedCaptures.length === 12)}
+              onChange={() => setSelectedCaptures(previous => checked ? previous.filter(value => value !== id) : [...previous, id])}/>
+            {' '}{new Date((task.finished ?? 0) * 1000).toLocaleString()} · {id.slice(0, 12)}</span>
+          </label>
+        })}
+        <button disabled={busy || selectedCaptures.length === 0} onClick={() => prepare({ type: 'evidenceReport', ids: selectedCaptures })}>
+          {t('核对已采集证据', 'Review captured evidence')}</button>
+      </fieldset>}
+    </>}
     {tab === 'settings' && <form key={configuration?.endpoint ?? 'empty'} onSubmit={save}>
       <label className="field">{t('服务基础地址', 'Service base URL')}
         <input name="endpoint" required type="url" defaultValue={configuration?.endpoint ?? ''}/></label>

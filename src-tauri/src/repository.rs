@@ -249,6 +249,71 @@ impl Workbench {
         Ok(decode(&self.diff_bytes(id, source)?))
     }
 
+    pub(crate) fn comparison_paths(
+        &self,
+        id: &str,
+        base: &str,
+        target: &str,
+    ) -> Result<Vec<String>> {
+        let repo = self.repository(id)?;
+        let paths: Vec<String> = match repo.item.kind {
+            Kind::Git => {
+                validate_git_revision(base)?;
+                validate_git_revision(target)?;
+                let bytes = self.git(
+                    &repo,
+                    &[
+                        "diff",
+                        "--name-only",
+                        "--no-renames",
+                        "-z",
+                        base,
+                        target,
+                        "--",
+                    ],
+                    MAX_TEXT,
+                )?;
+                utf8(&bytes)?
+                    .split_terminator('\0')
+                    .map(str::to_owned)
+                    .collect()
+            }
+            Kind::Svn => {
+                validate_svn_revision(base)?;
+                validate_svn_revision(target)?;
+                let range = format!("{base}:{target}");
+                let bytes = self.svn(
+                    &repo,
+                    &["diff", "--summarize", "--xml", "-r", &range, "--", "."],
+                    MAX_TEXT,
+                )?;
+                let summary: SvnDiff = quick_xml::de::from_str(utf8(&bytes)?)
+                    .map_err(|_| "Invalid SVN comparison summary")?;
+                summary
+                    .paths
+                    .items
+                    .into_iter()
+                    .filter(|entry| entry.kind == "file")
+                    .map(|item| {
+                        let path = if cfg!(windows) {
+                            item.path.replace('\\', "/")
+                        } else {
+                            item.path
+                        };
+                        path.strip_prefix("./").unwrap_or(&path).to_owned()
+                    })
+                    .collect()
+            }
+        };
+        if paths.len() > MAX_SELECTION {
+            return Err("Filtered comparison contains too many changed files".into());
+        }
+        for path in &paths {
+            relative_path(path)?;
+        }
+        Ok(paths)
+    }
+
     pub(crate) fn preview_contents(
         &self,
         id: &str,
@@ -416,7 +481,15 @@ impl Workbench {
             (Kind::Git, DiffSource::Compare { base, target, path }) => {
                 validate_git_revision(base)?;
                 validate_git_revision(target)?;
-                let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", base, target, "--"];
+                let mut args = vec![
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    base,
+                    target,
+                    "--",
+                ];
                 if let Some(path) = path {
                     relative_path(path)?;
                     args.push(path);
@@ -960,6 +1033,25 @@ struct SvnLog {
 }
 
 #[derive(Deserialize)]
+struct SvnDiff {
+    paths: SvnDiffPaths,
+}
+
+#[derive(Deserialize)]
+struct SvnDiffPaths {
+    #[serde(rename = "path", default)]
+    items: Vec<SvnDiffPath>,
+}
+
+#[derive(Deserialize)]
+struct SvnDiffPath {
+    #[serde(rename = "@kind")]
+    kind: String,
+    #[serde(rename = "$text")]
+    path: String,
+}
+
+#[derive(Deserialize)]
 struct SvnLogEntry {
     #[serde(rename = "@revision")]
     revision: String,
@@ -1381,6 +1473,10 @@ pub(crate) mod tests {
         assert_eq!(
             workbench.history(repo, 0).unwrap()[0].message,
             "SVN fixture"
+        );
+        assert_eq!(
+            workbench.comparison_paths(repo, "0", "1").unwrap(),
+            ["alpha.txt"]
         );
         fs::write(workspace.join("alpha.txt"), "updated\n").unwrap();
         let mut sides = Vec::new();

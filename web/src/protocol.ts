@@ -59,6 +59,7 @@ export interface Task {
   id: string
   state: string
   progress: number
+  finished?: number
   evidenceId?: string
   resultUnknown: boolean
   message?: string
@@ -74,6 +75,7 @@ export interface AiSettings {
 export interface ReviewPath { path: string; staged: boolean }
 export type AiScope = { type: 'review'; repositoryId: string; paths: ReviewPath[] }
   | { type: 'report'; projects: { repositoryId: string; base: string; target: string }[] }
+  | { type: 'evidenceReport'; ids: string[] }
 export interface AiApproval {
   id: string; endpoint: string; model: string; batches: number; estimatedTokens: number
   bytes: number; completedBatches: number; scope: string[]; payloads: string[]

@@ -174,6 +174,20 @@ impl Workbench {
     }
 
     pub fn read_evidence(&self, workspace: &str, id: &str) -> Result<Evidence> {
+        let (definition, sha256, body) = self.verified_evidence(workspace, id)?;
+        Ok(Evidence {
+            definition,
+            length: body.len(),
+            sha256,
+            body: decode(&body).text,
+        })
+    }
+
+    pub(crate) fn verified_evidence(
+        &self,
+        workspace: &str,
+        id: &str,
+    ) -> Result<(Capture, String, Vec<u8>)> {
         self.require_current(workspace)?;
         validate_uuid(id)?;
         let database = self.db()?;
@@ -186,13 +200,9 @@ impl Workbench {
         if body.len() as i64 != length || format!("{:x}", Sha256::digest(&body)) != sha256 {
             return Err("Evidence length or digest does not match".into());
         }
-        Ok(Evidence {
-            definition: serde_json::from_str(&definition)
-                .map_err(|_| "Invalid evidence definition")?,
-            length: body.len(),
-            sha256,
-            body: decode(&body).text,
-        })
+        let definition =
+            serde_json::from_str(&definition).map_err(|_| "Invalid evidence definition")?;
+        Ok((definition, sha256, body))
     }
 
     pub(crate) fn require_current(&self, id: &str) -> Result<()> {
