@@ -15,7 +15,7 @@ mod workspace;
 use std::{path::PathBuf, sync::Arc};
 
 use repository::{
-    ChangeSet, ConflictSide, Diff, DiffSource, GitHeadMovement, GitReference,
+    ChangeSet, ConflictSide, Diff, DiffSource, GitConflictEditor, GitHeadMovement, GitReference,
     GitRemoteConfiguration, GitRemoteStatus, GitStash, HistoryItem, IgnoredPaths, RevisionDetails,
     SvnPathInfo, Upstream, WriteAction, WriteApproval,
 };
@@ -201,6 +201,18 @@ async fn git_conflict_preview(
 ) -> Result<Option<preview::GitConflictPreview>> {
     run_local(state, move |workbench| {
         workbench.git_conflict_preview(&id, &path, side)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_conflict_editor(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    path: String,
+) -> Result<GitConflictEditor> {
+    run_local(state, move |workbench| {
+        workbench.git_conflict_editor(&id, &path)
     })
     .await
 }
@@ -667,6 +679,7 @@ pub fn run() {
             git_stashes,
             git_head_log,
             git_conflict_preview,
+            git_conflict_editor,
             git_tree,
             git_tree_preview,
             git_file_blame,

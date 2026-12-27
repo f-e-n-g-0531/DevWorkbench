@@ -23,6 +23,7 @@
     "allow-git-stashes",
     "allow-git-head-log",
     "allow-git-conflict-preview",
+    "allow-git-conflict-editor",
     "allow-git-tree",
     "allow-git-tree-preview",
     "allow-git-file-blame",

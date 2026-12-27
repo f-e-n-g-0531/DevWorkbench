@@ -572,6 +572,14 @@ impl Workbench {
 }
 
 impl ScopedRepository {
+    pub(crate) fn open_verified(&self) -> Result<cap_std::fs::Dir> {
+        SelectedDirectory {
+            path: self.directory.clone(),
+            identity: self.identity.clone(),
+        }
+        .open_verified()
+    }
+
     pub(crate) fn verify_in(&self, directory: &Path, identity: &str) -> Result<()> {
         let workspace_path = canonical_unlinked(directory)?;
         let repository_path = canonical_unlinked(&self.directory)?;

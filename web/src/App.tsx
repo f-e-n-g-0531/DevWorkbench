@@ -229,7 +229,9 @@ export function App() {
 
   function report(reason: unknown) {
     const message = reason instanceof Error ? reason.message : String(reason)
-    setError(message === 'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping'
+    setError(message === 'The Git conflict or working file changed. Review it again'
+      ? t('Git 冲突或工作文件已变化。请重新打开冲突并核对。', message)
+      : message === 'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping'
       ? t('此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。', message)
       : message)
   }
@@ -388,7 +390,7 @@ export function App() {
     if (!repo || busy) return
     setBusy(true)
     try {
-      setModal(null)
+      if (action.type !== 'resolveGitConflict') setModal(null)
       setApproval(await api.prepareWrite(repo.id, action))
     } catch (reason) { report(reason) }
     finally { setBusy(false) }
@@ -409,7 +411,8 @@ export function App() {
     setApproval(null)
     try {
       await api.executeWrite(approval.id, repoId)
-      setSelection([])
+      if (approval.action.type === 'resolveGitConflict') setModal(null)
+      else setSelection([])
       setIndexSelection([])
       setSource(null)
       setDiff(null)
@@ -509,6 +512,7 @@ export function App() {
     stopTracking: t('停止跟踪所选文件', 'Stop tracking selected files'),
     restoreHistoricalFile: t('恢复历史文件', 'Restore historical file'),
     chooseConflictSide: t('写入所选冲突版本', 'Write selected conflict version'),
+    resolveGitConflict: t('写入 Git 冲突处理结果', 'Write Git conflict resolution'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
@@ -897,7 +901,7 @@ export function App() {
       <GitHeadLog key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitConflict' && repo && conflictPath && <Dialog title={t('Git 文件冲突', 'Git file conflict')} onClose={close} closeLabel={cancelLabel}>
-      <GitConflict key={repo.id + '/' + conflictPath} id={repo.id} path={conflictPath} t={t} onPrepare={action => void prepare(action)}/>
+      <GitConflict key={repo.id + '/' + conflictPath} id={repo.id} path={conflictPath} t={t} busy={busy} onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitStashes' && repo?.kind === 'git' && <Dialog title={t('Git 贮藏', 'Git stashes')} onClose={close} closeLabel={cancelLabel}>
       <GitStashes key={repo.id} id={repo.id} t={t} canStashAll={Boolean(status.version && status.changes.length &&
@@ -982,6 +986,19 @@ export function App() {
           <p>{t('用该版本覆盖工作文件。核对内容后可暂存以解决冲突。', 'Replace the working file with this version. Review its contents and stage the file to resolve the conflict.')}</p>
           <p><code>{approval.action.path}</code></p>
           <p>{approval.action.side === 'ours' ? t('当前侧', 'Current side') : t('传入侧', 'Incoming side')} <code>{approval.action.object}</code></p>
+        </>}
+        {approval.action.type === 'resolveGitConflict' && <>
+          <p><code>{approval.action.path}</code></p>
+          {approval.action.resolution.type === 'delete' ? <>
+            <p>{approval.action.resolution.side === 'ours' ? t('当前侧已删除文件。', 'The current side deleted the file.')
+              : t('传入侧已删除文件。', 'The incoming side deleted the file.')}</p>
+            <p>{t('删除所列工作文件。单独暂存该路径才会在 Git 中记录删除。', 'Delete the listed working file. Stage this path separately to record the deletion in Git.')}</p>
+          </> : <>
+            <p>{t('以以下内容替换工作文件。请单独暂存该文件以解决冲突。', 'Replace the working file with this content. Stage it separately to resolve the conflict.')}</p>
+            {approval.conflict?.format && <p>{approval.conflict.format.encoding} · {approval.conflict.format.lineEnding}</p>}
+            <pre className="approved-patch">{approval.action.resolution.text || t('空文件', 'Empty file')}</pre>
+          </>}
+          {approval.conflict && <p>{t('工作文件 SHA-256', 'Working file SHA-256')} <code>{approval.conflict.workingSha256}</code></p>}
         </>}
         {approval.action.type === 'stopTracking' && <p>{t('保留磁盘上的文件，并在 Git 暂存区记录删除。',
           'Keep the files on disk and stage their removal from Git.')}</p>}
