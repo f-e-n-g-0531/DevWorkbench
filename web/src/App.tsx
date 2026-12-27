@@ -11,7 +11,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'compare' | 'tasks' | 'ai' | 'updates' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'compare' | 'tasks' | 'ai' | 'updates' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -328,13 +328,16 @@ export function App() {
   const cancelLabel = t('关闭', 'Close')
   const working = status.changes.filter(change => repo?.kind === 'svn' || change.untracked || change.worktree !== ' ')
   const staged = status.changes.filter(change => !change.untracked && change.index !== ' ')
+  const trackedWorking = working.filter(change => !change.untracked)
   const visibleHistory = history.filter(item =>
     [item.id, item.author, item.message].some(field => field.toLowerCase().includes(search.toLowerCase())),
   )
   const actions = {
     stage: t('暂存所选', 'Stage selected'), unstage: t('取消暂存', 'Unstage selected'),
+    restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
-    commit: t('提交', 'Commit'),
+    resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
+    commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
   }
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
 
@@ -363,6 +366,12 @@ export function App() {
             <button onClick={() => { setMenu(''); setPane('changes') }}>{t('查看工作区变更', 'Show changes')}</button>
             <button onClick={() => { setMenu(''); setPane('history') }}>{t('查看提交历史', 'Show history')}</button>
             <button onClick={() => { setMenu(''); setModal('compare') }}>{t('比较版本…', 'Compare revisions…')}</button>
+            {repo.kind === 'git' && <>
+              <button disabled={busy || !working.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: working.map(change => change.path) }) }}>{t('暂存全部待暂存文件…', 'Stage all working changes…')}</button>
+              <button disabled={busy || !trackedWorking.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: trackedWorking.map(change => change.path) }) }}>{t('仅暂存已跟踪文件…', 'Stage tracked files only…')}</button>
+              <button disabled={busy || !staged.length} onClick={() => { setMenu(''); void prepare({ type: 'unstage', paths: staged.map(change => change.path) }) }}>{t('取消全部暂存…', 'Unstage all…')}</button>
+              <button disabled={busy || !status.version} onClick={() => { setMenu(''); setModal('amend') }}>{actions.amend}…</button>
+            </>}
           </div>}
         </div>}
         <div>
@@ -412,6 +421,10 @@ export function App() {
               })}>{repo.kind === 'git' ? actions.stage : actions.add}</button>
               {repo.kind === 'svn' && <button disabled={!selection.length || busy} onClick={() =>
                 void prepare({ type: 'revert', paths: selection })}>{actions.revert}</button>}
+              {repo.kind === 'svn' && <button disabled={!selection.length || busy || !selection.every(path => working.some(change => change.path === path && change.conflicted))}
+                onClick={() => void prepare({ type: 'resolve', paths: selection })}>{actions.resolve}</button>}
+              {repo.kind === 'git' && <button disabled={!selection.length || busy || !selection.every(path => trackedWorking.some(change => change.path === path && !change.conflicted))}
+                onClick={() => void prepare({ type: 'restoreWorktree', paths: selection })}>{actions.restoreWorktree}</button>}
             </div>
             {repo.kind === 'git' && <>
               <div className="section-title"><strong>{t('已暂存', 'Index')}</strong><span>{staged.length}</span></div>
@@ -548,11 +561,11 @@ export function App() {
         </div>)}
       </div>
     </Dialog>}
-    {modal === 'commit' && <Dialog title={actions.commit} onClose={close} closeLabel={cancelLabel}>
+    {(modal === 'commit' || modal === 'amend') && <Dialog title={actions[modal]} onClose={close} closeLabel={cancelLabel}>
       <form onSubmit={event => {
         event.preventDefault()
         const message = new FormData(event.currentTarget).get('message')
-        if (typeof message === 'string') void prepare({ type: 'commit',
+        if (typeof message === 'string') void prepare({ type: modal,
           paths: repo?.kind === 'git' ? staged.map(change => change.path) : selection, message })
       }}>
         <label className="field">{t('提交说明', 'Commit message')}<textarea name="message" required rows={6}/></label>
@@ -565,7 +578,7 @@ export function App() {
         <p>{approval.repository}</p>
         <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
         <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>
-        {approval.action.type === 'commit' && <pre>{approval.action.message}</pre>}
+        {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
       </div>
       <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
         <button className="primary" disabled={busy} onClick={() => void execute()}>{t('确认执行', 'Confirm operation')}</button></div>

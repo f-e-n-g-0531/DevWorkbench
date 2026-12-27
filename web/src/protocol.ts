@@ -36,8 +36,8 @@ export interface HistoryItem { id: string; author: string; date: string; message
 export type DiffSource = { type: 'index' | 'worktree'; path: string }
   | { type: 'compare'; base: string; target: string; path?: string }
 export interface Diff { text: string; encoding: string }
-export type WriteAction = { type: 'stage' | 'unstage' | 'add' | 'revert'; paths: string[] }
-  | { type: 'commit'; paths: string[]; message: string }
+export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add' | 'revert' | 'resolve'; paths: string[] }
+  | { type: 'commit' | 'amend'; paths: string[]; message: string }
 export interface WriteApproval { id: string; repository: string; action: WriteAction; version: string }
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
