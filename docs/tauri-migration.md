@@ -80,7 +80,7 @@ AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、C
 | DW-05.2 | UTF-8/BOM、UTF-16/32、GBK/GB18030 文本回退 | `repository_preview` 有界双端文件读取 | 部分。双端文件选择支持自动或显式编码，补丁/BOM 和 GB18030 继续复用原解析。无 BOM 自动识别仍有限。 |
 | DW-05.3 | 并排、叠加、擦拭、高亮、DDS/LFS | 有界解码为 PNG 缩略图 + React 比较 | 部分。PNG/JPEG/GIF/BMP/WebP/DDS 的静态预览，双图提供四种模式。Git LFS 指针保留文本，实际 LFS 对象取用待迁移。桌面视觉待验。 |
 | DW-05.4 | DOCX/ODT/ODS/ODP、XLSX、PPTX/PDF | 有界 ZIP/XML 提取 | 部分。Office/ODF 的选定 XML 结构提取可见文本，PDF、结构化表格和格式化展示待迁移。 |
-| DW-05.5 | ZIP、7z、RAR、TAR、GZ、BZ2、XZ 及容器别名 | 限制目录条目、文档解压及输出 | 部分。ZIP 和若干 ZIP 容器，显示条目长度、压缩长度及 CRC32。其余归档格式待迁移。 |
+| DW-05.5 | ZIP、7z、RAR、TAR、GZ、BZ2、XZ 及容器别名 | 流式目录与受限解压 | 部分。ZIP/容器逐项显示，最多 1024 条。TAR、GZ、BZ2 和 XZ 流式校验解压大小和条目 SHA-256。真实归档夹具、32 MiB 膨胀上限与错误回退通过。7z/RAR、GNU sparse 及连接多个压缩流的完整目录待迁移。 |
 | DW-05.6 | 二进制前 4 KiB、每侧 2/16 MiB、摘要、取消/过期 | 有界双端读取及请求状态隔离 | 部分。单侧读取最多 16 MiB，文本 2 MiB，二进制前 4 KiB、全量摘要，默认单个预览任务。前端丢弃过期结果；后台取消和真机内存待验。 |
 
 ## DW-06 AI 审查

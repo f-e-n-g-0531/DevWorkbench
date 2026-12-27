@@ -58,7 +58,7 @@ export type TextEncoding = 'auto' | 'utf8' | 'utf16Le' | 'utf16Be' | 'utf32Le' |
 export type FileContent = { kind: 'text'; text: string; encoding: string }
   | { kind: 'binary'; hex: string; truncated: boolean }
   | { kind: 'image'; png: string; width: number; height: number }
-  | { kind: 'archive'; entries: { name: string; bytes: number; packed: number; crc: string }[]; truncated: boolean; document: string }
+  | { kind: 'archive'; entries: { name: string; bytes: number; packed: number | null; crc: string | null; sha256: string | null }[]; truncated: boolean; document: string }
 export interface FileSide { bytes: number; sha256: string; content: FileContent }
 export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add' | 'revert' | 'resolve'; paths: string[] }

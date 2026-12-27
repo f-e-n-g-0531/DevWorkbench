@@ -33,9 +33,10 @@ export function FilePreviewSide({ side, title, t }: { side: FileSide | null; tit
       {content.truncated && <p>{t('只显示前 1024 个条目。', 'Showing the first 1,024 entries.')}</p>}
       <table>
         <thead><tr><th>{t('条目', 'Entry')}</th><th>{t('大小', 'Bytes')}</th>
-          <th>{t('压缩后', 'Packed')}</th><th>CRC32</th></tr></thead>
+          <th>{t('压缩后', 'Packed')}</th><th>{t('校验', 'Digest')}</th></tr></thead>
         <tbody>{content.entries.map((item, index) => <tr key={index}>
-          <td>{item.name}</td><td>{item.bytes}</td><td>{item.packed}</td><td>{item.crc}</td>
+          <td>{item.name}</td><td>{item.bytes}</td><td>{item.packed ?? '—'}</td>
+          <td title={item.sha256 ?? undefined}>{item.crc ? 'CRC32 ' + item.crc : item.sha256 ? 'SHA-256 ' + item.sha256 : '—'}</td>
         </tr>)}</tbody>
       </table>
     </div>}
