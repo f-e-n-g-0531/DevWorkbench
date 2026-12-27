@@ -161,6 +161,10 @@ pub enum WriteAction {
         name: String,
         revision: String,
     },
+    SwitchBranch {
+        name: String,
+        revision: String,
+    },
     SvnIgnore {
         value: Option<String>,
     },
@@ -181,6 +185,7 @@ impl WriteAction {
             Self::Amend { .. } => "amend",
             Self::CreateReference { .. } => "createReference",
             Self::DeleteReference { .. } => "deleteReference",
+            Self::SwitchBranch { .. } => "switchBranch",
             Self::SvnIgnore { .. } => "svnIgnore",
         }
     }
@@ -199,6 +204,7 @@ impl WriteAction {
             | Self::Amend { paths, .. } => paths,
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
+            | Self::SwitchBranch { .. }
             | Self::SvnIgnore { .. } => &[],
         }
     }
@@ -219,6 +225,7 @@ pub struct WriteApproval {
     pub action: WriteAction,
     pub version: String,
     pub patch: Option<String>,
+    pub affected_paths: Vec<String>,
 }
 
 pub(crate) struct ApprovedWrite {
@@ -321,23 +328,25 @@ impl Workbench {
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<Option<String>> {
-        let (kind, name, revision, create) = match action {
+        let (kind, name, revision) = match action {
             WriteAction::CreateReference {
                 kind,
                 name,
                 revision,
-            } => (*kind, name, revision, true),
-            WriteAction::DeleteReference {
+            }
+            | WriteAction::DeleteReference {
                 kind,
                 name,
                 revision,
-            } => (*kind, name, revision, false),
+            } => (*kind, name, revision),
+            WriteAction::SwitchBranch { name, revision } => (RefKind::Branch, name, revision),
             _ => return Ok(None),
         };
         if repo.item.kind != Kind::Git
             || name.is_empty()
             || name.len() > 255
             || name.starts_with('-')
+            || matches!(name.as_str(), "HEAD" | "@" | "FETCH_HEAD" | "ORIG_HEAD")
             || validate_git_revision(revision).is_err()
         {
             return Err("Choose a valid Git reference name and full object ID".into());
@@ -359,7 +368,7 @@ impl Workbench {
         }
         let entries = self.read_git_refs(repo, &[&reference])?;
         let existing = entries.iter().find(|entry| entry.name == reference);
-        if create {
+        if matches!(action, WriteAction::CreateReference { .. }) {
             if existing.is_some() || !entries.is_empty() {
                 return Err(
                     "This Git reference already exists or conflicts with an existing name".into(),
@@ -378,7 +387,9 @@ impl Workbench {
             let entry = existing
                 .filter(|entry| entry.revision == *revision && !entry.symbolic)
                 .ok_or("The Git reference changed or is symbolic")?;
-            if matches!(kind, RefKind::Branch) {
+            if matches!(kind, RefKind::Branch)
+                && matches!(action, WriteAction::DeleteReference { .. })
+            {
                 if name == &status.branch || repo.directory.join(".git/worktrees").exists() {
                     return Err(
                         "Cannot delete an active branch or a branch in a shared worktree".into(),
@@ -393,6 +404,97 @@ impl Workbench {
             }
         }
         Ok(Some(reference))
+    }
+
+    fn branch_switch_paths(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        action: &WriteAction,
+    ) -> Result<Vec<String>> {
+        let WriteAction::SwitchBranch { name, revision } = action else {
+            return Ok(Vec::new());
+        };
+        if repo.item.kind != Kind::Git
+            || &status.branch == name
+            || validate_git_revision(revision).is_err()
+            || status.changes.iter().any(|change| !change.untracked)
+            || [
+                "MERGE_HEAD",
+                "CHERRY_PICK_HEAD",
+                "REVERT_HEAD",
+                "rebase-merge",
+                "rebase-apply",
+                "sequencer",
+            ]
+            .iter()
+            .any(|name| fs::symlink_metadata(repo.directory.join(".git").join(name)).is_ok())
+        {
+            return Err(
+                "Choose another branch from a clean Git working tree without an active operation"
+                    .into(),
+            );
+        }
+        validate_git_revision(&status.version)?;
+        let bytes = self.git(
+            repo,
+            &[
+                "diff",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+                &status.version,
+                revision,
+                "--",
+            ],
+            MAX_TEXT,
+        )?;
+        let terminated = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+        let records: Vec<_> = if terminated.is_empty() {
+            Vec::new()
+        } else {
+            utf8(terminated)?.split('\0').collect()
+        };
+        let (entries, remaining) = records.as_chunks::<2>();
+        if !remaining.is_empty() || entries.len() > MAX_SELECTION {
+            return Err("The branch changes exceed the confirmation limit".into());
+        }
+        let mut affected = Vec::with_capacity(entries.len());
+        for [header, path] in entries {
+            let modes: Vec<_> = header
+                .trim_start_matches(':')
+                .split_ascii_whitespace()
+                .take(2)
+                .collect();
+            let [old_mode, new_mode] = modes.as_slice() else {
+                return Err("Invalid Git branch differences".into());
+            };
+            if ![old_mode, new_mode]
+                .into_iter()
+                .all(|mode| matches!(*mode, "000000" | "100644" | "100755"))
+            {
+                return Err(
+                    "Branch switch includes a symbolic link, submodule, or special entry".into(),
+                );
+            }
+            let target = selected_path(repo, path)?;
+            match fs::symlink_metadata(&target) {
+                Ok(_) if *old_mode == "000000" => {
+                    return Err("The target branch would replace an untracked file".into());
+                }
+                Ok(_) => {
+                    read_file(&target, 16 * MAX_TEXT)?;
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound && *old_mode == "000000" => {}
+                Err(_) => return Err("The selected working files changed".into()),
+            }
+            affected.push((*path).into());
+        }
+        Ok(affected)
     }
 
     pub fn status(&self, id: &str) -> Result<ChangeSet> {
@@ -816,6 +918,7 @@ impl Workbench {
         let status = self.read_status(&repo)?;
         let fingerprint = self.fingerprint(&repo, &status, &action)?;
         let patch = self.selection_patch(&repo, &action)?;
+        let affected_paths = self.branch_switch_paths(&repo, &status, &action)?;
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
             id: approval_id.clone(),
@@ -823,6 +926,7 @@ impl Workbench {
             action: action.clone(),
             version: status.version,
             patch: patch.as_deref().map(|bytes| decode(bytes).text),
+            affected_paths,
         };
         let mut pending = self
             .approvals
@@ -885,6 +989,7 @@ impl Workbench {
     ) -> Result<[u8; 32]> {
         let paths = action.paths();
         if let Some(reference) = self.checked_git_ref(repo, status, action)? {
+            self.branch_switch_paths(repo, status, action)?;
             let state = serde_json::to_vec(&(reference, action, &status.version, &status.branch))
                 .map_err(|_| "Invalid Git reference state")?;
             return Ok(Sha256::digest(state).into());
@@ -1092,6 +1197,20 @@ impl Workbench {
                         256,
                     )?;
                 }
+                WriteAction::SwitchBranch { name, .. } => {
+                    self.git(
+                        repo,
+                        &[
+                            "switch",
+                            "--no-guess",
+                            "--no-recurse-submodules",
+                            "--no-overwrite-ignore",
+                            "--",
+                            name,
+                        ],
+                        MAX_TEXT,
+                    )?;
+                }
                 _ => return Err("Unsupported Git reference operation".into()),
             }
             return Ok(());
@@ -1220,6 +1339,7 @@ impl Workbench {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_DIR", display_path(&metadata))
             .env("GIT_WORK_TREE", display_path(&repo.directory))
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args([
                 "--no-pager",
                 "--literal-pathspecs",
@@ -2262,6 +2382,55 @@ pub(crate) mod tests {
         assert_eq!(read_file(&source, 100).unwrap(), b"sample");
         fs::hard_link(&source, &linked).unwrap();
         assert!(read_file(&linked, 100).is_err());
+    }
+
+    #[test]
+    fn git_branch_switch_lists_and_revalidates_affected_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init", "-b", "initial"]);
+        run_fixture("git", &repo, &["config", "core.autocrlf", "false"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        fs::write(repo.join("file.txt"), "original\n").unwrap();
+        run_fixture("git", &repo, &["add", "file.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "first"]);
+        run_fixture("git", &repo, &["switch", "-c", "next"]);
+        fs::write(repo.join("file.txt"), "new\n").unwrap();
+        fs::write(repo.join("extra.txt"), "added\n").unwrap();
+        run_fixture("git", &repo, &["add", "file.txt", "extra.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "second"]);
+        run_fixture("git", &repo, &["switch", "initial"]);
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = workbench.open_workspace(&repo).unwrap();
+        let id = &opened.repositories[0].id;
+        let next = workbench
+            .git_references(id)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.name == "refs/heads/next")
+            .unwrap();
+        let action = WriteAction::SwitchBranch {
+            name: "next".into(),
+            revision: next.revision,
+        };
+        let approval = workbench.prepare_write(id, action.clone()).unwrap();
+        assert_eq!(approval.affected_paths, ["extra.txt", "file.txt"]);
+        fs::write(repo.join("extra.txt"), "untracked\n").unwrap();
+        assert!(workbench.execute_write(&approval.id).is_err());
+        assert_eq!(
+            fs::read_to_string(repo.join("extra.txt")).unwrap(),
+            "untracked\n"
+        );
+        fs::remove_file(repo.join("extra.txt")).unwrap();
+        stage_or_commit(&workbench, id, action);
+        assert_eq!(workbench.status(id).unwrap().branch, "next");
+        assert_eq!(fs::read_to_string(repo.join("file.txt")).unwrap(), "new\n");
     }
 
     #[test]

@@ -368,6 +368,7 @@ export function App() {
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
     createReference: t('新建 Git 引用', 'Create Git reference'),
     deleteReference: t('删除 Git 引用', 'Delete Git reference'),
+    switchBranch: t('切换 Git 分支', 'Switch Git branch'),
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
   }
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
@@ -657,7 +658,10 @@ export function App() {
         <p>{approval.repository}</p>
         <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
         {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
-        {'revision' in approval.action && <p><code>{approval.action.kind === 'branch' ? 'refs/heads/' : 'refs/tags/'}{approval.action.name} · {approval.action.revision}</code></p>}
+        {'revision' in approval.action && <p><code>{
+          approval.action.type === 'switchBranch' || approval.action.kind === 'branch' ? 'refs/heads/' : 'refs/tags/'
+        }{approval.action.name} · {approval.action.revision}</code></p>}
+        {approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'svnIgnore' && <>
           <p><code>./ · svn:ignore</code></p>
           {approval.action.value === null ? <p>{t('删除此属性', 'Remove this property')}</p> : <pre>{approval.action.value}</pre>}

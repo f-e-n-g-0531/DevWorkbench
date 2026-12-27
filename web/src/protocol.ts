@@ -55,8 +55,11 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
   | { type: 'createReference' | 'deleteReference'; kind: RefKind; name: string; revision: string }
+  | { type: 'switchBranch'; name: string; revision: string }
   | { type: 'svnIgnore'; value: string | null }
-export interface WriteApproval { id: string; repository: string; action: WriteAction; version: string; patch: string | null }
+export interface WriteApproval {
+  id: string; repository: string; action: WriteAction; version: string; patch: string | null; affectedPaths: string[]
+}
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
   id: string

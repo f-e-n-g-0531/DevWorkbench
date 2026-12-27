@@ -45,6 +45,9 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
           <code title={item.revision}>{item.name}</code>
           {active && <span>{t('当前', 'Current')}</span>}
           {item.upstream && <span title={item.upstream}>→ {item.upstream}</span>}
+          {!active && !item.symbolic && local && <button onClick={() => onPrepare({
+            type: 'switchBranch', name, revision: item.revision,
+          })}>{t('切换…', 'Switch…')}</button>}
           {!active && !item.symbolic && (local || tag) && <button onClick={() => onPrepare({
             type: 'deleteReference', kind: local ? 'branch' : 'tag', name, revision: item.revision,
           })}>{t('删除…', 'Delete…')}</button>}
