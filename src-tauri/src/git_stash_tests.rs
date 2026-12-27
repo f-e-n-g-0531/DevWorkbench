@@ -310,3 +310,118 @@ fn stash_apply_rejects_an_ignored_file_at_a_path_saved_as_untracked() {
     assert_eq!(f.read("extra.txt"), "keep ignored file\n");
     assert_eq!(f.workbench.git_stashes(&f.id).unwrap().len(), 1);
 }
+
+#[test]
+fn stash_default_pop_rejects_distinct_staged_blobs() {
+    for working in ["base\n", "working\n"] {
+        let f = Fixture::new();
+        let path = "tracked[1].txt";
+        f.write(path, "staged\n");
+        f.git(&["add", "--", path]);
+        f.write(path, working);
+        f.git(&["stash", "push", "-m", "distinct staged and working trees"]);
+        let stash = f.target(0);
+        let staged = format!("{}^2:{path}", stash.revision);
+        assert_eq!(f.git(&["show", &staged]), "staged\n");
+        let default = WriteAction::PopStash {
+            stash: stash.clone(),
+            restore_index: false,
+        };
+        let log = f.read(STASH_LOG_PATH);
+        let check = f.workbench.prepare_write(&f.id, default.clone());
+        assert!(matches!(check, Err(error) if error == UNSAFE_DEFAULT_POP));
+        let repo = f.workbench.repository(&f.id).unwrap();
+        assert_eq!(
+            f.workbench.execute_stash(&repo, &default, &[]).unwrap_err(),
+            UNSAFE_DEFAULT_POP,
+        );
+        assert_eq!(f.read(STASH_LOG_PATH), log);
+        assert_eq!(f.read(path), "base\n");
+        assert_eq!(f.git(&["show", &format!(":{path}")]), "base\n");
+
+        let approval = f.approve(WriteAction::ApplyStash {
+            stash: stash.clone(),
+            restore_index: false,
+        });
+        assert_eq!(
+            approval.affected_paths.contains(&path.into()),
+            working != "base\n"
+        );
+        f.execute(&approval).unwrap();
+        assert_eq!(f.read(path), working);
+        assert_eq!(f.git(&["show", &staged]), "staged\n");
+        assert_eq!(f.read(STASH_LOG_PATH), log);
+        f.git(&["restore", "--", path]);
+
+        f.apply(WriteAction::PopStash {
+            stash,
+            restore_index: true,
+        });
+        assert_eq!(f.read(path), working);
+        assert_eq!(f.git(&["show", &format!(":{path}")]), "staged\n");
+        assert!(f.workbench.git_stashes(&f.id).unwrap().is_empty());
+    }
+}
+
+const STASH_LOG_PATH: &str = ".git/logs/refs/stash";
+
+#[test]
+fn stash_default_pop_restores_matching_staged_content_and_untracked_files() {
+    let f = Fixture::new();
+    let path = "tracked[1].txt";
+    f.write(path, "staged and working\n");
+    f.git(&["add", "--", path]);
+    f.write("extra.txt", "untracked\n");
+    f.apply(WriteAction::StashAll {
+        message: "matching staged content".into(),
+        include_untracked: true,
+    });
+    let approval = f.approve(WriteAction::PopStash {
+        stash: f.target(0),
+        restore_index: false,
+    });
+    assert_eq!(approval.affected_paths, ["extra.txt", path]);
+    f.execute(&approval).unwrap();
+    assert_eq!(f.read(path), "staged and working\n");
+    assert_eq!(f.read("extra.txt"), "untracked\n");
+    assert_eq!(f.git(&["show", &format!(":{path}")]), "base\n");
+    assert!(f.workbench.git_stashes(&f.id).unwrap().is_empty());
+}
+
+#[test]
+fn stash_packed_top_and_last_refuse_deletion_without_changes() {
+    let f = Fixture::new();
+    f.stash("target", "tracked[1].txt");
+    f.write("outside.txt", "keep\n");
+    let initial = f.target(0);
+    let approval = f.approve(WriteAction::DropStash {
+        stash: initial.clone(),
+    });
+    f.git(&["pack-refs", "--all"]);
+    let packed = f.read(".git/packed-refs");
+    let log = f.read(STASH_LOG_PATH);
+    assert!(packed.contains(&format!("{} refs/stash", initial.revision)));
+    assert!(!f.repo.join(".git/refs/stash").exists());
+    assert!(
+        f.execute(&approval)
+            .unwrap_err()
+            .contains("loose Git stash reference")
+    );
+    assert!(
+        matches!(f.workbench.prepare_write(&f.id, WriteAction::PopStash {
+        stash: f.target(0), restore_index: false,
+    }), Err(error) if error.contains("loose Git stash reference"))
+    );
+    // A loose tip does not make removal of the last entry safe if an older packed value could reappear.
+    f.write(".git/refs/stash", &format!("{}\n", initial.revision));
+    assert!(
+        matches!(f.workbench.prepare_write(&f.id, WriteAction::DropStash {
+        stash: f.target(0),
+    }), Err(error) if error.contains("last stash has a packed reference"))
+    );
+    assert_eq!(f.read(".git/packed-refs"), packed);
+    assert_eq!(f.read(STASH_LOG_PATH), log);
+    assert_eq!(f.target(0).revision, initial.revision);
+    assert_eq!(f.read("tracked[1].txt"), "base\n");
+    assert_eq!(f.read("outside.txt"), "keep\n");
+}

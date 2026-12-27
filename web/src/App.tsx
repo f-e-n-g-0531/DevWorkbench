@@ -228,7 +228,10 @@ export function App() {
   const t: Translate = (chinese, english) => preferences.language === 'zh-CN' ? chinese : english
 
   function report(reason: unknown) {
-    setError(reason instanceof Error ? reason.message : String(reason))
+    const message = reason instanceof Error ? reason.message : String(reason)
+    setError(message === 'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping'
+      ? t('此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。', message)
+      : message)
   }
 
   function applyWorkspace(next: WorkspaceState) {
@@ -999,7 +1002,7 @@ export function App() {
           {approval.action.type === 'popStash' && <p>{t('应用成功后删除该条目。失败或冲突时保留。', 'Remove this entry after a successful apply. Keep it on failure or conflict.')}</p>}
           {'restoreIndex' in approval.action && <p>{approval.action.restoreIndex
             ? t('恢复原暂存区状态。', 'Restore the original index state.')
-            : t('按 Git 默认方式应用工作树改动。', 'Apply working-tree changes with Git defaults.')}</p>}
+            : t('按 Git 默认方式应用工作树改动。贮藏时的暂存区状态需要单独勾选恢复。', 'Apply working-tree changes with Git defaults. Enable Restore index to restore the saved index state.')}</p>}
           {approval.action.type === 'dropStash' && <p>{t('从贮藏列表删除该条目。', 'Remove this entry from the stash list.')}</p>}
           {approval.action.type === 'renameStash' && <pre>{approval.action.message}</pre>}
         </>}

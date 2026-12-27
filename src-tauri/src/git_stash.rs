@@ -10,6 +10,7 @@ mod tests;
 const STASH_REF: &str = "refs/stash";
 const STASH_LOG: &str = "logs/refs/stash";
 const STASH_LIMIT: usize = 100;
+const UNSAFE_DEFAULT_POP: &str = "This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StashTarget {
@@ -155,12 +156,24 @@ impl Workbench {
             }
             if applying {
                 check_stash_worktree(repo, status)?;
+                self.check_stash_pop_index(repo, action, &stash)?;
                 paths.extend(self.stash_diff_paths(
                     repo,
                     &stash.base,
                     Some(&stash.target.revision),
                 )?);
-                paths.extend(self.stash_diff_paths(repo, &stash.base, Some(&stash.index))?);
+                if matches!(
+                    action,
+                    WriteAction::ApplyStash {
+                        restore_index: true,
+                        ..
+                    } | WriteAction::PopStash {
+                        restore_index: true,
+                        ..
+                    }
+                ) {
+                    paths.extend(self.stash_diff_paths(repo, &stash.base, Some(&stash.index))?);
+                }
                 if let Some(untracked) = stash.untracked {
                     restore_untracked.extend(self.stash_untracked_paths(repo, &untracked)?);
                     paths.extend(restore_untracked.iter().cloned());
@@ -222,7 +235,7 @@ impl Workbench {
             MAX_STATUS,
         )?));
         if applying || matches!(action, WriteAction::StashAll { .. }) {
-            if paths.is_empty() || paths.len() > MAX_SELECTION {
+            if paths.len() > MAX_SELECTION || paths.is_empty() && !applying {
                 return Err("The Git stash requires between 1 and 256 reviewed files".into());
             }
             let index = self.stash_index(repo, &paths)?;
@@ -262,6 +275,35 @@ impl Workbench {
             }
         }
         Ok((hash.finalize().into(), paths.into_iter().collect()))
+    }
+
+    fn check_stash_pop_index(
+        &self,
+        repo: &ScopedRepository,
+        action: &WriteAction,
+        stash: &GitStash,
+    ) -> Result<()> {
+        if matches!(
+            action,
+            WriteAction::PopStash {
+                restore_index: false,
+                ..
+            }
+        ) {
+            let staged: BTreeSet<_> = self
+                .stash_diff_paths(repo, &stash.base, Some(&stash.index))?
+                .into_iter()
+                .collect();
+            if !staged.is_empty()
+                && self
+                    .stash_diff_paths(repo, &stash.index, Some(&stash.target.revision))?
+                    .iter()
+                    .any(|path| staged.contains(path))
+            {
+                return Err(UNSAFE_DEFAULT_POP.into());
+            }
+        }
+        Ok(())
     }
 
     fn stash_diff_paths(
@@ -362,6 +404,7 @@ impl Workbench {
                 let pop = matches!(action, WriteAction::PopStash { .. });
                 if pop {
                     check_stash_drop(repo, &log, target.entry)?;
+                    self.check_stash_pop_index(repo, action, &stash)?;
                 }
                 let mut args = vec![
                     "-c",

@@ -196,6 +196,8 @@ export function GitStashes({ id, t, paths, canStashAll, onPrepare, onCompare }: 
       <label><input type="checkbox" checked={restoreIndex} onChange={event => setRestoreIndex(event.target.checked)}/>
         {t('恢复原暂存区状态', 'Restore the original index state')}
       </label>
+      <p>{t('暂存内容与贮藏的工作树内容不同时，可使用「应用」保留条目，或勾选恢复暂存区后再弹出。',
+        'If staged changes differ from the stashed working tree, apply to keep the entry or enable Restore index before popping.')}</p>
       <div className="dialog-actions">
         <button onClick={() => onCompare(selected.base, selected.revision)}>{t('查看差异', 'View diff')}</button>
         <button onClick={() => onPrepare({ type: 'applyStash', stash: selected, restoreIndex })}>{t('应用…', 'Apply…')}</button>
