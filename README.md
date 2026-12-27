@@ -1,72 +1,43 @@
 # DevWorkbench
 
-DevWorkbench 是面向 Windows 的工程工作台，用于在同一个工作区中管理多个 Git 和 SVN 仓库。你可以查看和处理变更、比较历史版本、整理发布报告，也可以按需使用 AI 代码审查。
+DevWorkbench 是用于管理多个 Git 和 SVN 仓库的桌面工作台。当前开发入口使用 Tauri 2、React/TypeScript 和 Rust/SQLite，面向 Windows、macOS 和 Linux。可打开多个仓库、查看与提交变更、比较历史版本、采集差异证据，并在核对发送范围后使用 AI 审查和报告。
 
-[下载正式版](https://github.com/f-e-n-g-0531/DevWorkbench/releases/latest) · [预览版与历史版本](https://github.com/f-e-n-g-0531/DevWorkbench/releases) · [桌面使用指南](docs/desktop.md)
+[开发版桌面指南](docs/tauri-desktop.md) · [迁移验收表](docs/tauri-migration.md) · [既有正式版](https://github.com/f-e-n-g-0531/DevWorkbench/releases/latest)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/changes-light.png">
   <img src="docs/images/changes-dark.png" alt="DevWorkbench 示例工作区，左侧显示仓库和文件变更，右侧显示代码差异">
 </picture>
 
-## 主要功能
+## 构建开发版
 
-- 在一个工作区中扫描和切换多个 Git、SVN 仓库
-- 查看工作区变更、提交历史、分支、标签和修订记录
-- 逐行或按差异块暂存 Git 变更，并导出补丁
-- 比较文本、图片、DDS、文档和压缩包等文件
-- 选择两个版本采集差异证据，生成 Markdown 发布报告和 QA 测试建议
-- 对文件、文件夹或提交记录发起 AI 代码审查
-- 保存工作区、窗口布局、认证和报告设置
+安装 Node.js、根 `package.json` 指定的 pnpm、Rust，以及当前系统的 Tauri 2 构建依赖。使用 Git 或 SVN 时，将对应程序放入桌面进程的 `PATH`。Windows 使用 MSVC 和 WebView2，macOS 使用 Xcode 命令行工具，Linux 使用 WebKitGTK 4.1 等系统开发库。
 
-## 系统要求
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build
+cargo check --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+pnpm tauri build --no-bundle --ci --no-sign -- --locked
+```
 
-- Windows x64 或 x86
-- 与程序架构匹配的 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
-- 使用 Git 功能时安装 [Git for Windows](https://git-scm.com/downloads/win)
-- 使用 SVN 功能时安装 [Subversion 命令行工具](https://subversion.apache.org/packages.html#windows)
+`pnpm tauri dev` 启动本地开发窗口。Release 构建不启动窗口。开发用字面版本为 `0.2.11`，发布版本需另行决定。Windows 无安装包构建已验证，安装包和 macOS/Linux 实测见验收表。
 
-程序使用框架依赖部署。Git 和 SVN 是可选依赖，只在使用对应仓库时需要安装。
+## 开发版使用
 
-## 安装和首次使用
+- 选择「工作区 → 打开工作区」，再选择仓库目录或共用父目录。扫描深度按工作区设置。
+- 在「版本变更」选文件查看差异。Git 写入需要确认待暂存、取消暂存或待提交文件，SVN 写入沿用所选路径。
+- 在「全部提交」选两个版本比较，在「本地任务与证据」读取已校验的差异证据。
+- 在「工程台 → AI 审查与报告」配置服务，逐次核对接收方、模型和正文后确认发送。服务 Token 存于系统凭据库。
+- 用 `--data-root <绝对路径>` 隔离测试数据。设置支持显式导入旧版工作区记录及同一 Windows 用户的活动 AI 配置。
 
-1. 从发行页下载与系统架构匹配的 ZIP。64 位系统通常选择文件名以 `win-x64.zip` 结尾的包，32 位系统选择 `win-x86.zip`。
-2. 将 ZIP 完整解压到可写目录，并保留 `host/` 子目录。
-3. 启动 `DevWorkbench.exe`，选择「工作区 → 打开工作区…」。
-4. 选择仓库目录或包含多个仓库的父目录。默认扫描根目录和一级子目录，深层仓库可在「设置 → 仓库扫描深度…」中调整。
+## 文档
 
-## 常用操作
-
-| 目标 | 操作入口 |
-| --- | --- |
-| 提交改动 | 在「版本变更」选择仓库。Git 先暂存需要提交的内容，SVN 选择提交路径。 |
-| 追溯修改 | 在「全部提交」按说明、作者、Git 哈希或 SVN 修订号搜索并比较版本。 |
-| 整理发布报告 | 在「代码报告」选择项目、A 基线和 B 目标，采集差异后导出 Markdown 或生成报告。 |
-| 审查代码 | 在「版本变更」中右击文件、文件夹或提交记录，选择「AI 代码审查」。 |
-| 检查更新 | 在「工程台 → 检查更新…」选择 Release 或 Preview。 |
-
-完整操作说明见[桌面使用指南](docs/desktop.md)。
-
-## AI 与数据安全
-
-查看差异、提交代码和采集差异证据都不需要配置 AI。使用 AI 功能前，在「设置 → AI 配置…」选择服务、协议和模型。确认发送后，所选范围内的源码差异、注释和文件信息可能会传给该服务。
-
-工作区的 `.devworkbench/` 目录可能包含源码、差异证据和报告。提交或分享工作区前，请检查其中的内容。认证信息和 AI 配置使用当前 Windows 用户的 DPAPI 加密保存。
-
-## 文档导航
-
-### 普通用户
-
-- [Windows 桌面使用指南](docs/desktop.md) 介绍工作区、版本控制、差异、报告、AI 审查、数据位置和更新。
-
-### 扩展开发者
-
-- [本地宿主 API](docs/task-host.md) 介绍宿主连接、工作区身份、任务、证据和差异快照。
-
-### 项目贡献者和维护者
-
-- [代码结构](docs/architecture.md) 说明工程边界、模块职责和数据流。
-- [Windows 构建、验证与发布](docs/build-and-release.md) 说明本地构建、验收、CI 和发布流程。
+- Tauri 的工作区、IPC、宿主兼容性和平台边界。[应用架构](docs/tauri-architecture.md)
+- 最新迁移状态、Windows 实测和功能缺口。[迁移验收表](docs/tauri-migration.md)
+- 已发布 WPF 版的界面和外部命名管道 API。[旧桌面指南](docs/desktop.md) · [旧宿主协议](docs/task-host.md)
 
 ## 许可证
 

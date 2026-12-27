@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [代码报告](#代码报告) · [AI 代码审查](#ai-代码审查) · [数据位置与更新](#数据位置与更新)
 
-本文面向使用 DevWorkbench 的 Windows 用户。安装程序、运行时和 Git/SVN 依赖请先查看[首页的系统要求和安装说明](../README.md)。
+本文记录已发布 WPF 版，运行需要匹配程序架构的 .NET 10 Desktop Runtime。Tauri 开发版见[桌面使用指南](tauri-desktop.md)及[迁移验收表](tauri-migration.md)。
 
 ## 目录
 
