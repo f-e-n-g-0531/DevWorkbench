@@ -1,0 +1,542 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { api, type Change, type ChangeSet, type Diff, type DiffSource, type HistoryItem, type Operation,
+  type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction,
+  type WriteApproval, type Task } from './protocol'
+import { DiffView } from './DiffView'
+import type { DiffLayout } from './diff'
+
+const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
+const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
+const none: ChangeSet = { changes: [], version: '', branch: '' }
+
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'compare' | 'tasks' | null
+type Pane = 'changes' | 'history'
+type Translate = (chinese: string, english: string) => string
+
+function Dialog({ title, children, onClose, closeLabel }: {
+  title: string; children: ReactNode; onClose: () => void; closeLabel: string
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
+  return <dialog ref={dialog} aria-label={title} onCancel={event => { event.preventDefault(); onClose() }}>
+    <header><strong>{title}</strong><button aria-label={closeLabel} onClick={onClose}>×</button></header>
+    {children}
+  </dialog>
+}
+
+function ChangeList({ changes, selection, onSelect, onPreview, onActivate, t }: {
+  changes: Change[]; selection: string[]; onSelect: (path: string) => void;
+  onPreview: (path: string) => void; onActivate?: (path: string) => void; t: Translate
+}) {
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(300)
+  const [collapsed, setCollapsed] = useState<string[]>([])
+  const filtered = changes.filter(change => change.path.toLowerCase().includes(filter.toLowerCase()))
+  let previousFolder = ''
+  return <div className="change-list">
+    {changes.length > 0 && <input type="search" aria-label={t('筛选路径', 'Filter paths')}
+      placeholder={t('筛选路径', 'Filter paths')}
+      value={filter} onChange={event => { setFilter(event.target.value); setLimit(300) }} />}
+    {!changes.length && <p className="muted compact">{t('没有变更', 'No changes')}</p>}
+    {filtered.slice(0, limit).map(change => {
+      const separator = change.path.lastIndexOf('/')
+      const folder = change.path.slice(0, Math.max(0, separator))
+      const name = change.path.slice(separator + 1)
+      const folderChanged = folder && folder !== previousFolder
+      previousFolder = folder
+      const hidden = folder && collapsed.includes(folder)
+      const marker = change.conflicted ? '!' : change.untracked ? '?' : (change.index + change.worktree).trim()
+      return <div key={change.path}>
+        {folderChanged && <button className="folder-row" title={folder} aria-expanded={!hidden}
+          onClick={() => setCollapsed(hidden ? collapsed.filter(item => item !== folder) : [...collapsed, folder])}>
+          {hidden ? '▸' : '▾'} {folder}
+        </button>}
+        {!hidden && <div className="change-row">
+          <input type="checkbox" checked={selection.includes(change.path)} aria-label={change.path}
+            onChange={() => onSelect(change.path)} />
+          <button title={change.path} onClick={() => onPreview(change.path)}
+            onDoubleClick={onActivate ? () => onActivate(change.path) : undefined}>
+            <span className={'marker ' + (change.conflicted ? 'conflict' : '')}>{marker}</span>{name}
+          </button>
+        </div>}
+      </div>
+    })}
+    {filtered.length > limit && <button onClick={() => setLimit(limit + 300)}>{t('加载更多', 'Load more')}</button>}
+  </div>
+}
+
+function toggle(items: string[], value: string) {
+  return items.includes(value) ? items.filter(item => item !== value) : [...items, value]
+}
+
+export function App() {
+  const [workspace, setWorkspace] = useState(initialWorkspace)
+  const [preferences, setPreferences] = useState(initialPrefs)
+  const [repoId, setRepoId] = useState('')
+  const [pane, setPane] = useState<Pane>('changes')
+  const [modal, setModal] = useState<ModalState>(null)
+  const [menu, setMenu] = useState('')
+  const [picker, setPicker] = useState<PickerPage | null>(null)
+  const [log, setLog] = useState<Operation[]>([])
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [status, setStatus] = useState(none)
+  const [selection, setSelection] = useState<string[]>([])
+  const [indexSelection, setIndexSelection] = useState<string[]>([])
+  const [source, setSource] = useState<DiffSource | null>(null)
+  const [diff, setDiff] = useState<Diff | null>(null)
+  const [layout, setLayout] = useState<DiffLayout>('unified')
+  const [history, setHistory] = useState<HistoryItem[]>([])
+  const [offset, setOffset] = useState(0)
+  const [search, setSearch] = useState('')
+  const [base, setBase] = useState('')
+  const [target, setTarget] = useState('')
+  const [approval, setApproval] = useState<WriteApproval | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [focus, setFocus] = useState(false)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const switching = useRef(false)
+  const statusEpoch = useRef(0)
+  const repo = workspace.repositories.find(item => item.id === repoId)
+  const t: Translate = (chinese, english) => preferences.language === 'zh-CN' ? chinese : english
+
+  function report(reason: unknown) {
+    setError(reason instanceof Error ? reason.message : String(reason))
+  }
+
+  function applyWorkspace(next: WorkspaceState) {
+    setWorkspace(next)
+    setRepoId(current => next.repositories.some(item => item.id === current) ? current : next.repositories[0]?.id ?? '')
+  }
+
+  async function updateWorkspace(request: () => Promise<WorkspaceState>) {
+    if (switching.current) return
+    switching.current = true
+    setBusy(true)
+    try {
+      const next = await request()
+      applyWorkspace(next)
+      setModal(null)
+      if (next.repositories.some(item => item.id === repoId)) await refreshStatus(repoId)
+    } catch (reason) { report(reason) }
+    finally { setBusy(false); switching.current = false }
+  }
+
+  async function refreshStatus(id: string) {
+    const epoch = ++statusEpoch.current
+    try {
+      const next = await api.status(id)
+      if (epoch === statusEpoch.current) setStatus(next)
+    } catch (reason) {
+      if (epoch === statusEpoch.current) report(reason)
+    }
+  }
+
+  useEffect(() => {
+    void api.state().then(applyWorkspace, report)
+    void api.preferences().then(setPreferences, report)
+  }, [])
+  useEffect(() => {
+    document.documentElement.dataset.theme = preferences.theme
+    document.documentElement.lang = preferences.language
+  }, [preferences])
+  useEffect(() => {
+    setStatus(none)
+    setSource(null)
+    setDiff(null)
+    setSelection([])
+    setIndexSelection([])
+    setHistory([])
+    setOffset(0)
+    setBase('')
+    setTarget('')
+    if (repoId) void refreshStatus(repoId)
+    return () => { statusEpoch.current += 1 }
+  }, [repoId])
+  useEffect(() => {
+    let live = true
+    if (repoId && source) {
+      setDiff(null)
+      void api.diff(repoId, source).then(
+        value => { if (live) setDiff(value) },
+        reason => { if (live) report(reason) },
+      )
+    }
+    return () => { live = false }
+  }, [repoId, source])
+  useEffect(() => {
+    if (!repoId || pane !== 'history') return
+    let live = true
+    void api.history(repoId, offset).then(
+      items => {
+        if (live) setHistory(previous => offset === 0 ? items : [...previous.slice(0, offset), ...items])
+      },
+      reason => { if (live) report(reason) },
+    )
+    return () => { live = false }
+  }, [repoId, pane, offset])
+  useEffect(() => {
+    const id = workspace.current?.id
+    if (!id || modal !== 'tasks') return
+    let live = true
+    const refresh = () => void api.tasks(id).then(
+      next => { if (live) setTasks(next) },
+      reason => { if (live) { live = false; report(reason) } },
+    )
+    refresh()
+    const timer = window.setInterval(() => { if (live) refresh() }, 1000)
+    return () => { live = false; window.clearInterval(timer) }
+  }, [modal, workspace.current?.id])
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenu('')
+      if (document.querySelector('dialog[open]')) return
+      if (event.key === 'F5') {
+        event.preventDefault()
+        void updateWorkspace(api.refresh)
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+        if (!repoId) return
+        event.preventDefault()
+        setPane('history')
+        requestAnimationFrame(() => searchInput.current?.focus())
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [repoId])
+
+  async function openPicker() {
+    setMenu('')
+    setPicker(null)
+    setModal('picker')
+    try { setPicker(await api.browse({ action: 'start' })) }
+    catch (reason) { report(reason) }
+  }
+
+  async function navigate(id?: string) {
+    if (!picker || busy) return
+    setBusy(true)
+    try {
+      setPicker(await api.browse(id
+        ? { action: 'enter', pageId: picker.id, id }
+        : { action: 'parent', pageId: picker.id }))
+    } catch (reason) { report(reason) }
+    finally { setBusy(false) }
+  }
+
+  async function prepare(action: WriteAction) {
+    if (!repo || busy) return
+    setBusy(true)
+    try {
+      setModal(null)
+      setApproval(await api.prepareWrite(repo.id, action))
+    } catch (reason) { report(reason) }
+    finally { setBusy(false) }
+  }
+
+  async function execute() {
+    if (!approval || busy) return
+    setBusy(true)
+    setApproval(null)
+    try {
+      await api.executeWrite(approval.id)
+      setSelection([])
+      setIndexSelection([])
+      setSource(null)
+      setDiff(null)
+      await refreshStatus(repoId)
+    } catch (reason) { report(reason) }
+    finally { setBusy(false) }
+  }
+
+  async function savePreferences(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const value = { theme: fields.get('theme'), language: fields.get('language') } as Preferences
+    try {
+      await api.savePreferences(value)
+      setPreferences(value)
+      setModal(null)
+    } catch (reason) { report(reason) }
+  }
+
+  function chooseRepository(repository: Repository) {
+    setMenu('')
+    setRepoId(repository.id)
+  }
+
+  function showCompare(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    setSource({ type: 'compare', base: String(fields.get('base')), target: String(fields.get('target')) })
+    setModal(null)
+  }
+
+  async function captureDiff() {
+    if (!workspace.current || !repo || source?.type !== 'compare') return
+    try {
+      await api.submitCapture({
+        id: crypto.randomUUID(), workspaceId: workspace.current.id, repositoryId: repo.id,
+        base: source.base, target: source.target, path: source.path,
+      })
+      setModal('tasks')
+    } catch (reason) { report(reason) }
+  }
+
+  async function viewEvidence(id: string) {
+    const workspaceId = workspace.current?.id
+    if (!workspaceId) return
+    try {
+      const evidence = await api.evidence(workspaceId, id)
+      setSource(null)
+      setDiff({ text: evidence.body, encoding: 'SHA-256 ' + evidence.sha256.slice(0, 12) })
+      setModal(null)
+    } catch (reason) { report(reason) }
+  }
+
+  function showLog() {
+    setMenu('')
+    setLog([])
+    setModal('log')
+    void api.log().then(setLog, report)
+  }
+
+  const close = () => setModal(null)
+  const cancelLabel = t('关闭', 'Close')
+  const working = status.changes.filter(change => repo?.kind === 'svn' || change.untracked || change.worktree !== ' ')
+  const staged = status.changes.filter(change => !change.untracked && change.index !== ' ')
+  const visibleHistory = history.filter(item =>
+    [item.id, item.author, item.message].some(field => field.toLowerCase().includes(search.toLowerCase())),
+  )
+  const actions = {
+    stage: t('暂存所选', 'Stage selected'), unstage: t('取消暂存', 'Unstage selected'),
+    add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
+    commit: t('提交', 'Commit'),
+  }
+  const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
+
+  return <div className="workbench" onClick={event => {
+    if (menu && event.target instanceof Element && !event.target.closest('.menu-bar')) setMenu('')
+  }}>
+    <header className="topbar">
+      <strong className="brand">DevWorkbench</strong>
+      <nav className="menu-bar" aria-label={t('菜单', 'Menu')}>
+        <div>
+          <button onClick={() => setMenu(menu === 'workspace' ? '' : 'workspace')}
+            aria-expanded={menu === 'workspace'}>{t('工作区', 'Workspace')}</button>
+          {menu === 'workspace' && <div className="dropdown">
+            <button onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>
+            <button onClick={() => { setMenu(''); void updateWorkspace(api.refresh) }}>{t('刷新工作区', 'Refresh workspace')} <kbd>F5</kbd></button>
+            {workspace.recent.length > 0 && <small>{t('最近工作区', 'Recent workspaces')}</small>}
+            {workspace.recent.map(item => <button key={item.id} title={item.path} onClick={() => {
+              setMenu(''); void updateWorkspace(() => api.reopen(item.id))
+            }}>{item.path}</button>)}
+          </div>}
+        </div>
+        {repo && <div>
+          <button onClick={() => setMenu(menu === 'vcs' ? '' : 'vcs')}
+            aria-expanded={menu === 'vcs'}>{repo.kind === 'git' ? 'Git' : 'SVN'}</button>
+          {menu === 'vcs' && <div className="dropdown">
+            <button onClick={() => { setMenu(''); setPane('changes') }}>{t('查看工作区变更', 'Show changes')}</button>
+            <button onClick={() => { setMenu(''); setPane('history') }}>{t('查看提交历史', 'Show history')}</button>
+            <button onClick={() => { setMenu(''); setModal('compare') }}>{t('比较版本…', 'Compare revisions…')}</button>
+          </div>}
+        </div>}
+        <div>
+          <button onClick={() => setMenu(menu === 'workbench' ? '' : 'workbench')}
+            aria-expanded={menu === 'workbench'}>{t('工程台', 'Workbench')}</button>
+          {menu === 'workbench' && <div className="dropdown">
+            <button onClick={showLog}>{t('版本控制日志…', 'Version control log…')}</button>
+            {workspace.current && <button onClick={() => { setMenu(''); setModal('tasks') }}>
+              {t('本地任务与证据…', 'Local tasks and evidence…')}</button>}
+          </div>}
+        </div>
+        <button onClick={() => { setMenu(''); setModal('preferences') }}>{t('设置', 'Settings')}</button>
+      </nav>
+      <button className="open-button" onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>
+    </header>
+    <div className="workspace-bar">
+      <span className="workspace-path" title={workspace.current?.path}>{workspace.current?.path ?? t('尚未打开工作区', 'No workspace is open')}</span>
+      {workspace.current && workspace.current.availability !== 'available' &&
+        <span className="warning">{t('原工作区不可用', 'Original workspace unavailable')} ({workspace.current.availability})</span>}
+      {workspace.scanLimited && <span className="warning">{t('已达到扫描上限', 'Scan limit reached')}</span>}
+    </div>
+    {repo ? <>
+      <div className="repository-tabs" role="group" aria-label={t('仓库', 'Repositories')}>
+        {workspace.repositories.map(item => <button key={item.id} title={item.path}
+          aria-pressed={item.id === repoId} onClick={() => chooseRepository(item)}><small>{item.kind}</small>{item.name}</button>)}
+      </div>
+      <div className="toolbar">
+        <button aria-pressed={pane === 'changes'} onClick={() => setPane('changes')}>{t('版本变更', 'Changes')}</button>
+        <button aria-pressed={pane === 'history'} onClick={() => setPane('history')}>{t('全部提交', 'History')}</button>
+        <span className="branch" title={status.version}>{status.branch || status.version.slice(0, 12)}</span>
+        <button onClick={() => setModal('compare')}>{t('比较版本…', 'Compare…')}</button>
+        <button onClick={() => void updateWorkspace(api.refresh)} disabled={busy}>{t('刷新', 'Refresh')}</button>
+      </div>
+      <main className={'work-area ' + (focus ? 'focused' : '')}>
+        {!focus && <aside className="sidebar">
+          {pane === 'changes' ? <>
+            <div className="section-title"><strong>{t('工作区', 'Working tree')}</strong><span>{working.length}</span></div>
+            <ChangeList key={repoId + ':working'} changes={working} selection={selection}
+              onSelect={path => setSelection(toggle(selection, path))} onPreview={path => setSource({ type: 'worktree', path })}
+              onActivate={repo.kind === 'git' ? path => void prepare({ type: 'stage', paths: [path] }) : undefined} t={t} />
+            <div className="actions">
+              <button disabled={!selection.length || busy} onClick={() => void prepare({
+                type: repo.kind === 'git' ? 'stage' : 'add', paths: selection,
+              })}>{repo.kind === 'git' ? actions.stage : actions.add}</button>
+              {repo.kind === 'svn' && <button disabled={!selection.length || busy} onClick={() =>
+                void prepare({ type: 'revert', paths: selection })}>{actions.revert}</button>}
+            </div>
+            {repo.kind === 'git' && <>
+              <div className="section-title"><strong>{t('已暂存', 'Index')}</strong><span>{staged.length}</span></div>
+              <ChangeList key={repoId + ':staged'} changes={staged} selection={indexSelection}
+                onSelect={path => setIndexSelection(toggle(indexSelection, path))}
+                onPreview={path => setSource({ type: 'index', path })}
+                onActivate={path => void prepare({ type: 'unstage', paths: [path] })} t={t}/>
+              <div className="actions"><button disabled={!indexSelection.length || busy} onClick={() =>
+                void prepare({ type: 'unstage', paths: indexSelection })}>{actions.unstage}</button></div>
+            </>}
+            <div className="actions"><button className="primary" disabled={!canCommit || busy}
+              onClick={() => setModal('commit')}>{actions.commit}…</button></div>
+          </> : <>
+            <div className="section-title"><strong>{t('提交历史', 'History')}</strong><span>{history.length}</span></div>
+            <div className="history">
+              <input ref={searchInput} type="search" placeholder={t('搜索已加载提交', 'Search loaded history')}
+                aria-label={t('搜索已加载提交', 'Search loaded history')} value={search} onChange={event => setSearch(event.target.value)} />
+              {visibleHistory.map(item => <div className="history-row" key={item.id}>
+                <div><code>{item.id.slice(0, 12)}</code> <span>{item.author}</span></div>
+                <strong title={item.message}>{item.message.split('\n')[0]}</strong>
+                <small>{item.date}</small>
+                <div className="actions compact">
+                  <button onClick={() => setBase(item.id)} aria-pressed={base === item.id}>{t('设为基线 A', 'Set base A')}</button>
+                  <button onClick={() => setTarget(item.id)} aria-pressed={target === item.id}>{t('设为目标 B', 'Set target B')}</button>
+                </div>
+              </div>)}
+              {history.length === offset + 100 && history.length < 1000 &&
+                <button onClick={() => setOffset(offset + 100)}>{t('加载更多', 'Load more')}</button>}
+            </div>
+          </>}
+        </aside>}
+        <section className="preview">
+          <div className="preview-toolbar">
+            <strong title={source && 'path' in source ? source.path : undefined}>
+              {source && 'path' in source && source.path ? source.path : t('版本差异', 'Diff')}
+            </strong>
+            {diff && <span className="muted">{diff.encoding}</span>}
+            <div className="spacer"/>
+            {source?.type === 'compare' && diff && <button onClick={() => void captureDiff()}>
+              {t('采集差异证据', 'Capture evidence')}</button>}
+            <button aria-pressed={layout === 'unified'} onClick={() => setLayout('unified')}>{t('单栏', 'Unified')}</button>
+            <button aria-pressed={layout === 'split'} onClick={() => setLayout('split')}>{t('左右', 'Split')}</button>
+            <button aria-pressed={layout === 'raw'} onClick={() => setLayout('raw')}>{t('原始', 'Raw')}</button>
+            <button aria-pressed={focus} onClick={() => setFocus(!focus)}>{t('专注', 'Focus')}</button>
+          </div>
+          {diff ? <DiffView diff={diff} layout={layout} /> : <p className="muted empty">
+            {source ? t('等待读取差异', 'Waiting for diff') : t('选中文件或比较两个版本', 'Select a file or compare revisions')}
+          </p>}
+        </section>
+      </main>
+    </> : <main className="empty-workspace">
+      <p>{workspace.current ? t('扫描范围内没有可读取的仓库。', 'No readable repositories in the scan range.')
+        : t('打开包含 Git 或 SVN 仓库的目录。', 'Open a directory containing Git or SVN repositories.')}</p>
+      {!workspace.current && <button className="primary" onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>}
+    </main>}
+    <footer className="statusbar"><span>{workspace.repositories.length} {t('个仓库', 'repositories')}</span>
+      {busy && <span>{t('正在执行操作', 'Operation in progress')}</span>}
+      <span className="spacer"/><span>{workspace.current && t('扫描深度 ', 'Scan depth ') + workspace.current.depth}</span>
+    </footer>
+    {modal === 'picker' && <Dialog title={t('打开工作区', 'Open workspace')} onClose={close} closeLabel={cancelLabel}>
+      <div className="picker-location"><button disabled={!picker?.hasParent || busy} onClick={() => void navigate()}>↑</button>
+        <span>{picker?.location ?? t('选择位置', 'Choose a location')}</span></div>
+      <div className="picker-list">
+        {picker?.entries.map(item => <button key={item.id} disabled={busy} onClick={() => void navigate(item.id)}>{item.label}</button>)}
+        {picker?.truncated && <p className="warning">{t('只显示限定数量的目录。', 'Directory listing is limited.')}</p>}
+      </div>
+      <div className="dialog-actions"><button onClick={close}>{t('取消', 'Cancel')}</button>
+        <button className="primary" disabled={!picker?.location || busy} onClick={() =>
+          picker && void updateWorkspace(() => api.selectDirectory(picker.id))}>{t('选择此目录', 'Use this directory')}</button></div>
+    </Dialog>}
+    {modal === 'preferences' && <Dialog title={t('设置', 'Settings')} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={savePreferences}>
+        <fieldset><legend>{t('外观', 'Appearance')}</legend>
+          {(['system', 'dark', 'light'] as const).map(theme =>
+            <label key={theme}><input type="radio" name="theme" value={theme} defaultChecked={preferences.theme === theme}/>
+              {theme === 'system' ? t('跟随系统', 'System') : theme === 'dark' ? t('深色', 'Dark') : t('浅色', 'Light')}</label>)}
+        </fieldset>
+        <fieldset><legend>{t('语言', 'Language')}</legend>
+          <label><input type="radio" name="language" value="zh-CN" defaultChecked={preferences.language === 'zh-CN'}/>简体中文</label>
+          <label><input type="radio" name="language" value="en-US" defaultChecked={preferences.language === 'en-US'}/>English</label>
+        </fieldset>
+        {workspace.current && <fieldset><legend>{t('工作区扫描深度', 'Workspace scan depth')}</legend>
+          {[0, 1, 2].map(depth => <button type="button" key={depth} aria-pressed={workspace.current?.depth === depth}
+            disabled={busy} onClick={() => {
+              const id = workspace.current?.id
+              if (id) void updateWorkspace(() => api.setDepth(id, depth))
+            }}>{depth}</button>)}
+        </fieldset>}
+        <div className="dialog-actions"><button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
+          <button className="primary" type="submit">{t('保存', 'Save')}</button></div>
+      </form>
+    </Dialog>}
+    {modal === 'log' && <Dialog title={t('版本控制日志', 'Version control log')} onClose={close} closeLabel={cancelLabel}>
+      <div className="log">{log.map((item, index) => <p key={index}>
+        {new Date(item.time * 1000).toLocaleString(preferences.language)} · {item.kind.toUpperCase()} · {item.action} ·
+        {item.succeeded ? t(' 成功', ' Succeeded') : t(' 失败', ' Failed')}</p>)}
+        {!log.length && <p className="muted">{t('没有操作记录', 'No operations recorded')}</p>}</div>
+    </Dialog>}
+    {modal === 'compare' && <Dialog title={t('比较版本', 'Compare revisions')} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={showCompare}>
+        <label className="field">{t('基线 A', 'Base A')}<input name="base" required value={base}
+          onChange={event => setBase(event.target.value)}/></label>
+        <label className="field">{t('目标 B', 'Target B')}<input name="target" required value={target}
+          onChange={event => setTarget(event.target.value)}/></label>
+        <div className="dialog-actions"><button type="button" onClick={() => { setBase(target); setTarget(base) }}
+          disabled={!base || !target}>{t('交换 A/B', 'Swap A/B')}</button>
+          <button className="primary" type="submit">{t('比较', 'Compare')}</button></div>
+      </form>
+    </Dialog>}
+    {modal === 'tasks' && <Dialog title={t('本地任务与证据', 'Local tasks and evidence')} onClose={close} closeLabel={cancelLabel}>
+      <div className="log">
+        {!tasks.length && <p className="muted">{t('没有差异采集任务', 'No evidence capture tasks')}</p>}
+        {tasks.map(task => <div className="history-row" key={task.id}>
+          <strong>{task.id.slice(0, 12)} · {task.state} · {task.progress}%</strong>
+          {task.resultUnknown && <span>{t('中断前结果未知', 'Outcome before interruption is unknown')}</span>}
+          {task.message && <span>{task.message}</span>}
+          {task.evidenceId && <button onClick={() => task.evidenceId && void viewEvidence(task.evidenceId)}>
+            {t('查看已校验的证据', 'View verified evidence')}</button>}
+          {workspace.current && ['queued', 'running'].includes(task.state) && <button onClick={() => {
+            const id = workspace.current?.id
+            if (id) void api.cancelCapture(id, task.id).catch(report)
+          }}>{t('取消任务', 'Cancel task')}</button>}
+        </div>)}
+      </div>
+    </Dialog>}
+    {modal === 'commit' && <Dialog title={actions.commit} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={event => {
+        event.preventDefault()
+        const message = new FormData(event.currentTarget).get('message')
+        if (typeof message === 'string') void prepare({ type: 'commit',
+          paths: repo?.kind === 'git' ? staged.map(change => change.path) : selection, message })
+      }}>
+        <label className="field">{t('提交说明', 'Commit message')}<textarea name="message" required rows={6}/></label>
+        <div className="dialog-actions"><button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
+          <button className="primary" type="submit">{t('核对提交范围', 'Review commit scope')}</button></div>
+      </form>
+    </Dialog>}
+    {approval && <Dialog title={actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
+      <div className="confirmation">
+        <p>{approval.repository}</p>
+        <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
+        <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>
+        {approval.action.type === 'commit' && <pre>{approval.action.message}</pre>}
+      </div>
+      <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
+        <button className="primary" disabled={busy} onClick={() => void execute()}>{t('确认执行', 'Confirm operation')}</button></div>
+    </Dialog>}
+    {error && <Dialog title={t('操作失败', 'Operation failed')} onClose={() => setError('')} closeLabel={cancelLabel}>
+      <p className="error-text" role="alert">{error}</p>
+      <div className="dialog-actions"><button className="primary" onClick={() => setError('')}>{t('确定', 'OK')}</button></div>
+    </Dialog>}
+  </div>
+}
