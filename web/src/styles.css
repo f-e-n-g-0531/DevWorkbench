@@ -184,3 +184,4 @@ fieldset label, fieldset button { margin-right: 10px; }
 .file-preview-side img { max-width: 100%; height: auto; object-fit: contain; min-height: 0; }
 .image-comparison { display: grid; place-items: start center; overflow: auto; isolation: isolate; }
 .image-comparison img { grid-area: 1 / 1; max-width: 100%; height: auto; }
+.approved-patch { max-height: 40vh; overflow: auto; white-space: pre; }

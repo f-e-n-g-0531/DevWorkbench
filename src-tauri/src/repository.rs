@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -72,14 +72,40 @@ pub struct Diff {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum WriteAction {
-    Stage { paths: Vec<String> },
-    Unstage { paths: Vec<String> },
-    RestoreWorktree { paths: Vec<String> },
-    Add { paths: Vec<String> },
-    Revert { paths: Vec<String> },
-    Resolve { paths: Vec<String> },
-    Commit { paths: Vec<String>, message: String },
-    Amend { paths: Vec<String>, message: String },
+    Stage {
+        paths: Vec<String>,
+    },
+    Unstage {
+        paths: Vec<String>,
+    },
+    StageHunks {
+        paths: Vec<String>,
+        hunks: Vec<usize>,
+    },
+    UnstageHunks {
+        paths: Vec<String>,
+        hunks: Vec<usize>,
+    },
+    RestoreWorktree {
+        paths: Vec<String>,
+    },
+    Add {
+        paths: Vec<String>,
+    },
+    Revert {
+        paths: Vec<String>,
+    },
+    Resolve {
+        paths: Vec<String>,
+    },
+    Commit {
+        paths: Vec<String>,
+        message: String,
+    },
+    Amend {
+        paths: Vec<String>,
+        message: String,
+    },
 }
 
 impl WriteAction {
@@ -87,6 +113,8 @@ impl WriteAction {
         match self {
             Self::Stage { .. } => "stage",
             Self::Unstage { .. } => "unstage",
+            Self::StageHunks { .. } => "stageHunks",
+            Self::UnstageHunks { .. } => "unstageHunks",
             Self::RestoreWorktree { .. } => "restoreWorktree",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
@@ -100,6 +128,8 @@ impl WriteAction {
         match self {
             Self::Stage { paths }
             | Self::Unstage { paths }
+            | Self::StageHunks { paths, .. }
+            | Self::UnstageHunks { paths, .. }
             | Self::RestoreWorktree { paths }
             | Self::Add { paths }
             | Self::Revert { paths }
@@ -124,11 +154,13 @@ pub struct WriteApproval {
     pub repository: String,
     pub action: WriteAction,
     pub version: String,
+    pub patch: Option<String>,
 }
 
 pub(crate) struct ApprovedWrite {
     repository_id: String,
     fingerprint: [u8; 32],
+    patch: Option<Vec<u8>>,
     action: WriteAction,
     created: Instant,
 }
@@ -454,6 +486,7 @@ impl Workbench {
                         "diff",
                         "--no-ext-diff",
                         "--no-textconv",
+                        "--no-renames",
                         "--cached",
                         "--",
                         path,
@@ -473,7 +506,14 @@ impl Workbench {
                 } else {
                     self.git(
                         &repo,
-                        &["diff", "--no-ext-diff", "--no-textconv", "--", path],
+                        &[
+                            "diff",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--no-renames",
+                            "--",
+                            path,
+                        ],
                         MAX_TEXT,
                     )?
                 }
@@ -543,12 +583,14 @@ impl Workbench {
         let repo = self.repository(id)?;
         let status = self.read_status(&repo)?;
         let fingerprint = self.fingerprint(&repo, &status, &action)?;
+        let patch = self.selection_patch(&repo, &action)?;
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
             id: approval_id.clone(),
             repository: repo.item.path,
             action: action.clone(),
             version: status.version,
+            patch: patch.as_deref().map(|bytes| decode(bytes).text),
         };
         let mut pending = self
             .approvals
@@ -560,6 +602,7 @@ impl Workbench {
             ApprovedWrite {
                 repository_id: id.into(),
                 fingerprint,
+                patch,
                 action,
                 created: Instant::now(),
             },
@@ -586,7 +629,14 @@ impl Workbench {
         if self.fingerprint(&repo, &status, &approved.action)? != approved.fingerprint {
             return Err("The repository changed. Review the selection again".into());
         }
-        let result = self.apply_write(&repo, &status, &approved.action);
+        let result = if let Some(patch) = approved.patch {
+            if self.selection_patch(&repo, &approved.action)?.as_ref() != Some(&patch) {
+                return Err("The selected diff hunks changed".into());
+            }
+            self.apply_selection_patch(&repo, &approved.action, &patch)
+        } else {
+            self.apply_write(&repo, &status, &approved.action)
+        };
         self.record(repo.item.kind, approved.action.label(), result.is_ok())?;
         result
     }
@@ -635,6 +685,12 @@ impl Workbench {
                 }
                 (Kind::Git, WriteAction::Unstage { .. }) => {
                     !change.untracked && change.index != " " && !change.conflicted
+                }
+                (Kind::Git, WriteAction::StageHunks { .. }) => {
+                    !change.conflicted && !change.untracked && change.worktree == "M"
+                }
+                (Kind::Git, WriteAction::UnstageHunks { .. }) => {
+                    !change.conflicted && !change.untracked && change.index == "M"
                 }
                 (Kind::Git, WriteAction::RestoreWorktree { .. }) => {
                     if change.untracked
@@ -687,6 +743,48 @@ impl Workbench {
             }
         }
         Ok(hash.finalize().into())
+    }
+
+    fn selection_patch(
+        &self,
+        repo: &ScopedRepository,
+        action: &WriteAction,
+    ) -> Result<Option<Vec<u8>>> {
+        let (paths, hunks, staged) = match action {
+            WriteAction::StageHunks { paths, hunks } => (paths, hunks, false),
+            WriteAction::UnstageHunks { paths, hunks } => (paths, hunks, true),
+            _ => return Ok(None),
+        };
+        let [path] = paths.as_slice() else {
+            return Err("Select hunks in one file".into());
+        };
+        let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
+        if staged {
+            args.push("--cached");
+        }
+        args.extend(["--", path]);
+        let raw = self.git(repo, &args, MAX_TEXT)?;
+        select_patch_hunks(&raw, hunks).map(Some)
+    }
+
+    fn apply_selection_patch(
+        &self,
+        repo: &ScopedRepository,
+        action: &WriteAction,
+        patch: &[u8],
+    ) -> Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(&self.root)
+            .map_err(|_| "Cannot allocate patch storage")?;
+        file.write_all(patch)
+            .map_err(|_| "Cannot save the approved patch")?;
+        let path = display_path(file.path());
+        let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+        if matches!(action, WriteAction::UnstageHunks { .. }) {
+            args.push("--reverse");
+        }
+        args.extend(["--", &path]);
+        self.git(repo, &args, MAX_TEXT)?;
+        Ok(())
     }
 
     fn apply_write(
@@ -814,6 +912,50 @@ fn git_hook_override(root: &Path) -> OsString {
     let mut value = OsString::from("core.hooksPath=");
     value.push(display_path(&root.join("disabled-hooks")));
     value
+}
+
+fn select_patch_hunks(raw: &[u8], selected: &[usize]) -> Result<Vec<u8>> {
+    if selected.is_empty()
+        || selected.len() > MAX_SELECTION
+        || selected.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err("Choose an ordered set of diff hunks".into());
+    }
+    let mut result = Vec::new();
+    let mut hunk_count = 0;
+    let mut include = true;
+    let mut header_lines = 0;
+    for line in raw.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"@@ -") {
+            hunk_count += 1;
+            include = selected.binary_search(&hunk_count).is_ok();
+        } else if hunk_count == 0 {
+            let allowed_header: [&[u8]; 4] = [b"diff --git ", b"index ", b"--- a/", b"+++ b/"];
+            let Some(prefix) = allowed_header.get(header_lines) else {
+                return Err("The selected change is not a plain text patch".into());
+            };
+            // Git quotes the entire path if required by the repository filename.
+            let quoted = matches!(header_lines, 2 | 3)
+                && line.starts_with(if header_lines == 2 {
+                    b"--- \"a/"
+                } else {
+                    b"+++ \"b/"
+                });
+            if !line.starts_with(prefix) && !quoted {
+                return Err("The selected change is not a plain text patch".into());
+            }
+            header_lines += 1;
+        } else if !matches!(line.first(), Some(b' ' | b'+' | b'-' | b'\\')) {
+            return Err("Unexpected content in the selected diff".into());
+        }
+        if include {
+            result.extend_from_slice(line);
+        }
+    }
+    if header_lines != 4 || hunk_count < *selected.last().unwrap_or(&0) {
+        return Err("The selected diff hunks no longer exist".into());
+    }
+    Ok(result)
 }
 
 fn safe_config_label(key: &str) -> &str {
@@ -1588,5 +1730,66 @@ pub(crate) mod tests {
         assert_eq!(read_file(&source, 100).unwrap(), b"sample");
         fs::hard_link(&source, &linked).unwrap();
         assert!(read_file(&linked, 100).is_err());
+    }
+
+    #[test]
+    fn git_stages_and_unstages_only_the_approved_hunk() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let y = (0..40).map(|i| format!("line {i}\n")).collect::<String>();
+        let file = root.join("two hunks.txt");
+        fs::write(&file, &y).unwrap();
+        run_fixture("git", &root, &["add", "--", "two hunks.txt"]);
+        run_fixture("git", &root, &["commit", "-m", "fixture"]);
+        let changed = y
+            .replace("line 2\n", "first hunk\n")
+            .replace("line 37\n", "second hunk\n");
+        fs::write(&file, &changed).unwrap();
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = wb.open_workspace(&root).unwrap();
+        let id = &opened.repositories[0].id;
+        let path = "two hunks.txt".to_owned();
+        let action = || WriteAction::StageHunks {
+            paths: vec![path.clone()],
+            hunks: vec![2],
+        };
+        let stale = wb.prepare_write(id, action()).unwrap();
+        assert!(stale.patch.unwrap().contains("+second hunk"));
+        fs::write(
+            &file,
+            changed.replace("second hunk", "changed after review"),
+        )
+        .unwrap();
+        assert!(wb.execute_write(&stale.id).is_err());
+        fs::write(&file, &changed).unwrap();
+        stage_or_commit(&wb, id, action());
+        let staged = wb
+            .diff(id, &DiffSource::Index { path: path.clone() })
+            .unwrap();
+        assert!(staged.text.contains("+second hunk"));
+        assert!(!staged.text.contains("+first hunk"));
+        stage_or_commit(
+            &wb,
+            id,
+            WriteAction::UnstageHunks {
+                paths: vec![path.clone()],
+                hunks: vec![1],
+            },
+        );
+        assert!(
+            wb.diff(id, &DiffSource::Index { path })
+                .unwrap()
+                .text
+                .is_empty()
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), changed);
     }
 }

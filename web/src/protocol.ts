@@ -45,7 +45,8 @@ export interface FileSide { bytes: number; sha256: string; content: FileContent 
 export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
-export interface WriteApproval { id: string; repository: string; action: WriteAction; version: string }
+  | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
+export interface WriteApproval { id: string; repository: string; action: WriteAction; version: string; patch: string | null }
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
   id: string

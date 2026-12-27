@@ -12,7 +12,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'compare' | 'tasks' | 'ai' | 'updates' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'compare' | 'tasks' | 'ai' | 'updates' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -339,12 +339,17 @@ export function App() {
   )
   const actions = {
     stage: t('暂存所选', 'Stage selected'), unstage: t('取消暂存', 'Unstage selected'),
+    stageHunks: t('暂存所选差异块', 'Stage selected hunks'),
+    unstageHunks: t('取消暂存所选差异块', 'Unstage selected hunks'),
     restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
   }
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
+  const hunkAction = source?.type === 'index' ? 'unstageHunks' : 'stageHunks'
+  const canSelectHunks = repo?.kind === 'git' && source && source.type !== 'compare' && !filePreview
+    && diff && /(^|\n)@@ -/.test(diff.text)
 
   return <div className="workbench" onClick={event => {
     if (menu && event.target instanceof Element && !event.target.closest('.menu-bar')) setMenu('')
@@ -472,6 +477,7 @@ export function App() {
               {t('采集差异证据', 'Capture evidence')}</button>}
             {source?.path && <button aria-pressed={filePreview} onClick={() => setFilePreview(!filePreview)}>
               {t('文件预览', 'File preview')}</button>}
+            {canSelectHunks && <button disabled={busy} onClick={() => setModal('hunks')}>{actions[hunkAction]}…</button>}
             {!filePreview && <>
             <button aria-pressed={layout === 'unified'} onClick={() => setLayout('unified')}>{t('单栏', 'Unified')}</button>
             <button aria-pressed={layout === 'split'} onClick={() => setLayout('split')}>{t('左右', 'Split')}</button>
@@ -572,6 +578,20 @@ export function App() {
         </div>)}
       </div>
     </Dialog>}
+    {modal === 'hunks' && canSelectHunks &&
+      <Dialog title={actions[hunkAction]} onClose={close} closeLabel={cancelLabel}>
+        <form onSubmit={event => {
+          event.preventDefault()
+          const hunks = new FormData(event.currentTarget).getAll('hunk').map(Number)
+          if (hunks.length) void prepare({ type: hunkAction, paths: [source.path], hunks })
+        }}>
+          <fieldset className="picker-list"><legend>{source.path}</legend>
+            {diff.text.split('\n').filter(line => line.startsWith('@@ -')).slice(0, 1024).map((line, index) =>
+              <label key={index}><input name="hunk" type="checkbox" value={index + 1}/> <code>{line.slice(0, 200)}</code></label>)}
+          </fieldset>
+          <div className="dialog-actions"><button className="primary" disabled={busy}>{t('核对选中差异块', 'Review selected hunks')}</button></div>
+        </form>
+      </Dialog>}
     {(modal === 'commit' || modal === 'amend') && <Dialog title={actions[modal]} onClose={close} closeLabel={cancelLabel}>
       <form onSubmit={event => {
         event.preventDefault()
@@ -590,6 +610,7 @@ export function App() {
         <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
         <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>
         {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
+        {approval.patch && <pre className="approved-patch">{approval.patch}</pre>}
       </div>
       <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
         <button className="primary" disabled={busy} onClick={() => void execute()}>{t('确认执行', 'Confirm operation')}</button></div>
