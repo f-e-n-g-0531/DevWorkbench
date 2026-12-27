@@ -83,6 +83,7 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
 }) {
   const [items, setItems] = useState<GitReference[] | null>(null)
   const [rename, setRename] = useState<{ name: string; revision: string } | null>(null)
+  const [tracking, setTracking] = useState<GitReference | null>(null)
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(150)
   useEffect(() => {
@@ -104,6 +105,7 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
   }
 
   const matches = items?.filter(item => item.name.toLowerCase().includes(filter.toLowerCase())) ?? []
+  const remotes = items?.filter(item => item.name.startsWith('refs/remotes/') && !item.symbolic) ?? []
   return <div className="repository-panel">
     <label className="field">{t('筛选引用', 'Filter references')}
       <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
@@ -123,8 +125,10 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
           {!active && !item.symbolic && local && <button onClick={() => onPrepare({
             type: 'switchBranch', name, revision: item.revision,
           })}>{t('切换…', 'Switch…')}</button>}
-          {!item.symbolic && local && <button onClick={() => setRename({ name, revision: item.revision })}>
+          {!item.symbolic && local && <button onClick={() => { setTracking(null); setRename({ name, revision: item.revision }) }}>
             {t('重命名…', 'Rename…')}</button>}
+          {!item.symbolic && local && (remotes.length > 0 || item.upstream) &&
+            <button onClick={() => { setRename(null); setTracking(item) }}>{t('上游…', 'Upstream…')}</button>}
           {!active && !item.symbolic && (local || tag) && <button onClick={() => onPrepare({
             type: 'deleteReference', kind: local ? 'branch' : 'tag', name, revision: item.revision,
           })}>{t('删除…', 'Delete…')}</button>}
@@ -144,6 +148,31 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
       <div className="dialog-actions">
         <button type="button" onClick={() => setRename(null)}>{t('取消', 'Cancel')}</button>
         <button type="submit">{t('核对重命名…', 'Review rename…')}</button>
+      </div>
+    </form>}
+    {tracking && <form key={tracking.name} onSubmit={event => {
+      event.preventDefault()
+      const selection = new FormData(event.currentTarget).get('upstream')
+      const remote = remotes.find(item => item.name === selection)
+      if (remote || (selection === '' && tracking.upstream)) {
+        onPrepare({
+          type: 'setUpstream', name: tracking.name.slice('refs/heads/'.length), revision: tracking.revision,
+          upstream: remote ? { name: remote.name, revision: remote.revision } : null,
+        })
+      }
+    }}>
+      <p>{t('设置分支上游', 'Configure branch upstream')} <code>{tracking.name}</code></p>
+      {tracking.upstream && <p>{t('当前上游', 'Current upstream')} <code>{tracking.upstream}</code></p>}
+      <label className="field">{t('新上游', 'New upstream')}
+        <select name="upstream" defaultValue={remotes.some(remote => remote.name === tracking.upstream)
+          ? tracking.upstream : remotes[0]?.name ?? ''}>
+          {tracking.upstream && <option value="">{t('移除上游', 'Remove upstream')}</option>}
+          {remotes.map(remote => <option key={remote.name} value={remote.name}>{remote.name}</option>)}
+        </select>
+      </label>
+      <div className="dialog-actions">
+        <button type="button" onClick={() => setTracking(null)}>{t('取消', 'Cancel')}</button>
+        <button type="submit">{t('核对上游设置…', 'Review upstream settings…')}</button>
       </div>
     </form>}
     <form onSubmit={create}>

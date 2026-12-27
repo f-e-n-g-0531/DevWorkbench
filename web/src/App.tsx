@@ -458,6 +458,7 @@ export function App() {
     deleteReference: t('删除 Git 引用', 'Delete Git reference'),
     switchBranch: t('切换 Git 分支', 'Switch Git branch'),
     renameBranch: t('重命名 Git 分支', 'Rename Git branch'),
+    setUpstream: t('设置 Git 分支上游', 'Configure Git branch upstream'),
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
     svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
     svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
@@ -873,10 +874,14 @@ export function App() {
           'Keep the files on disk and stage their removal from Git.')}</p>}
         {'revision' in approval.action && <p><code>{
           approval.action.type === 'switchBranch' || approval.action.type === 'renameBranch'
+            || approval.action.type === 'setUpstream'
             || approval.action.kind === 'branch' ? 'refs/heads/' : 'refs/tags/'
         }{approval.action.name} · {approval.action.revision}</code></p>}
         {approval.action.type === 'renameBranch' &&
           <p>{t('新引用', 'New reference')} <code>refs/heads/{approval.action.newName}</code></p>}
+        {approval.action.type === 'setUpstream' && (approval.action.upstream
+          ? <p>{t('新上游', 'New upstream')} <code>{approval.action.upstream.name} · {approval.action.upstream.revision}</code></p>
+          : <p>{t('移除此分支的上游设置', 'Remove this branch’s upstream')}</p>)}
         {approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'svnIgnore' && <>
           <p><code>./ · svn:ignore</code></p>

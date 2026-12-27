@@ -213,6 +213,11 @@ pub enum WriteAction {
         new_name: String,
         revision: String,
     },
+    SetUpstream {
+        name: String,
+        revision: String,
+        upstream: Option<Upstream>,
+    },
     SvnIgnore {
         value: Option<String>,
     },
@@ -240,6 +245,12 @@ pub enum LineOperation {
     Restore,
 }
 
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct Upstream {
+    name: String,
+    revision: String,
+}
+
 impl WriteAction {
     fn label(&self) -> &'static str {
         match self {
@@ -265,6 +276,7 @@ impl WriteAction {
             Self::DeleteReference { .. } => "deleteReference",
             Self::SwitchBranch { .. } => "switchBranch",
             Self::RenameBranch { .. } => "renameBranch",
+            Self::SetUpstream { .. } => "setUpstream",
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
             Self::SvnUpdate { .. } => "svnUpdate",
@@ -296,6 +308,7 @@ impl WriteAction {
             | Self::DeleteReference { .. }
             | Self::SwitchBranch { .. }
             | Self::RenameBranch { .. }
+            | Self::SetUpstream { .. }
             | Self::SvnIgnore { .. } => &[],
         }
     }
@@ -434,7 +447,8 @@ impl Workbench {
                 revision,
             } => (*kind, name, revision),
             WriteAction::SwitchBranch { name, revision }
-            | WriteAction::RenameBranch { name, revision, .. } => (RefKind::Branch, name, revision),
+            | WriteAction::RenameBranch { name, revision, .. }
+            | WriteAction::SetUpstream { name, revision, .. } => (RefKind::Branch, name, revision),
             _ => return Ok(None),
         };
         if repo.item.kind != Kind::Git || validate_git_revision(revision).is_err() {
@@ -462,6 +476,29 @@ impl Workbench {
             let entry = existing
                 .filter(|entry| entry.revision == *revision && !entry.symbolic)
                 .ok_or("The Git reference changed or is symbolic")?;
+            if let WriteAction::SetUpstream { upstream, .. } = action {
+                if fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok() {
+                    return Err("Changing upstream is unavailable in a shared worktree".into());
+                }
+                if let Some(upstream) = upstream {
+                    if !upstream.name.starts_with("refs/remotes/") || upstream.name.len() > 270 {
+                        return Err("Choose a remote-tracking reference".into());
+                    }
+                    validate_git_revision(&upstream.revision)?;
+                    self.git(repo, &["check-ref-format", &upstream.name], 256)?;
+                    normal_git_metadata(&repo.directory, &upstream.name)?;
+                    let refs = self.read_git_refs(repo, &[&upstream.name])?;
+                    if !refs.iter().any(|item| {
+                        item.name == upstream.name
+                            && item.revision == upstream.revision
+                            && !item.symbolic
+                    }) {
+                        return Err("The remote-tracking reference changed or is symbolic".into());
+                    }
+                } else if entry.upstream.is_empty() {
+                    return Err("The selected branch has no upstream".into());
+                }
+            }
             if let WriteAction::RenameBranch { new_name, .. } = action {
                 let target = self.checked_git_ref_name(repo, RefKind::Branch, new_name)?;
                 if fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok() {
@@ -1456,7 +1493,10 @@ impl Workbench {
             self.branch_switch_paths(repo, status, action)?;
             let state = serde_json::to_vec(&(reference, action, &status.version, &status.branch))
                 .map_err(|_| "Invalid Git reference state")?;
-            if matches!(action, WriteAction::RenameBranch { .. }) {
+            if matches!(
+                action,
+                WriteAction::RenameBranch { .. } | WriteAction::SetUpstream { .. }
+            ) {
                 let mut hash = Sha256::new();
                 hash.update(state);
                 hash.update(read_file(&repo.directory.join(".git/config"), 128 * 1024)?);
@@ -1821,6 +1861,13 @@ impl Workbench {
                 }
                 WriteAction::RenameBranch { name, new_name, .. } => {
                     self.git(repo, &["branch", "--move", "--", name, new_name], MAX_TEXT)?;
+                }
+                WriteAction::SetUpstream { name, upstream, .. } => {
+                    let option = upstream.as_ref().map_or_else(
+                        || "--unset-upstream".to_owned(),
+                        |upstream| format!("--set-upstream-to={}", upstream.name),
+                    );
+                    self.git(repo, &["branch", &option, "--", name], MAX_TEXT)?;
                 }
                 _ => return Err("Unsupported Git reference operation".into()),
             }
@@ -3459,7 +3506,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn git_renames_the_confirmed_branch_and_preserves_its_upstream() {
+    fn git_renames_branch_and_updates_only_the_confirmed_upstream() {
         let fixture = tempfile::tempdir().unwrap();
         let repo = fixture.path().join("repo");
         fs::create_dir(&repo).unwrap();
@@ -3518,6 +3565,39 @@ pub(crate) mod tests {
                     && entry.upstream == "refs/remotes/origin/initial")
         );
         assert!(refs.iter().any(|entry| entry.name == "refs/heads/existing"));
+        let set_upstream = |name: Option<&str>| WriteAction::SetUpstream {
+            name: "renamed/topic".into(),
+            revision: revision.clone(),
+            upstream: name.map(|name| Upstream {
+                name: name.into(),
+                revision: revision.clone(),
+            }),
+        };
+        stage_or_commit(&workbench, id, set_upstream(None));
+        let remote = "refs/remotes/origin/initial";
+        let symbolic = "refs/remotes/origin/HEAD";
+        run_fixture("git", &repo, &["symbolic-ref", symbolic, remote]);
+        assert!(
+            workbench
+                .prepare_write(id, set_upstream(Some(symbolic)))
+                .is_err()
+        );
+        let stale = workbench
+            .prepare_write(id, set_upstream(Some(remote)))
+            .unwrap();
+        run_fixture("git", &repo, &["update-ref", "-d", remote]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        run_fixture("git", &repo, &["update-ref", remote, "HEAD"]);
+        stage_or_commit(&workbench, id, set_upstream(Some(remote)));
+        let refs = workbench.git_references(id).unwrap();
+        assert!(
+            refs.iter()
+                .any(|entry| entry.name == "refs/heads/renamed/topic" && entry.upstream == remote)
+        );
+        assert!(
+            refs.iter()
+                .any(|entry| entry.name == "refs/heads/existing" && entry.upstream.is_empty())
+        );
         assert_eq!(
             fs::read_to_string(repo.join("file.txt")).unwrap(),
             "original\n"
