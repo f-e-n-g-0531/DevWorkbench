@@ -20,6 +20,7 @@
     "allow-launch-repository-tool",
     "allow-git-references",
     "allow-git-stashes",
+    "allow-git-head-log",
     "allow-git-file-blame",
     "allow-svn-path-info",
     "allow-svn-list",

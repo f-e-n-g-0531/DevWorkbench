@@ -73,6 +73,45 @@ export function GitStashes({ id, t, paths, onPrepare, onCompare }: {
   </div>
 }
 
+export function GitHeadLog({ id, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'>) {
+  const [items, setItems] = useState<Awaited<ReturnType<typeof api.gitHeadLog>> | null>(null)
+  const [error, setError] = useState('')
+  const [revision, setRevision] = useState('')
+  useEffect(() => {
+    let current = true
+    void api.gitHeadLog(id).then(
+      data => { if (current) setItems(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id])
+  if (error) return <p className="error-text" role="alert">{error}</p>
+  if (!items) return <p role="status">{t('正在读取…', 'Reading…')}</p>
+  if (!items.length) return <p>{t('没有 HEAD 引用日志', 'No HEAD reflog entries')}</p>
+  return <div className="repository-panel">
+    <div className="scroll-list">
+      {items.map((item, index) => <div className="reference-row" key={item.revision + '/' + index}>
+        <code title={item.revision}>{item.revision.slice(0, 12)}</code>
+        <span>{item.selector} · {item.action}</span>
+        <button type="button" aria-pressed={revision === item.revision} onClick={() => setRevision(item.revision)}>
+          {t('选作恢复点', 'Select recovery point')}
+        </button>
+      </div>)}
+    </div>
+    {revision && <form onSubmit={event => {
+      event.preventDefault()
+      const name = String(new FormData(event.currentTarget).get('branch'))
+      onPrepare({ type: 'createReference', kind: 'branch', name, revision })
+    }}>
+      <p><code>{revision}</code></p>
+      <label className="field">{t('恢复分支名称', 'Recovery branch name')}
+        <input name="branch" required maxLength={255}/>
+      </label>
+      <div className="dialog-actions"><button type="submit">{t('核对恢复分支…', 'Review recovery branch…')}</button></div>
+    </form>}
+  </div>
+}
+
 export function RevisionPanel({ id, item, kind, t, onError, onCompare }: {
   id: string; item: HistoryItem; kind: Kind; t: Translate
   onError: (reason: unknown) => void; onCompare: (base: string, target: string, path?: string) => void

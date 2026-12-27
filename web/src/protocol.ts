@@ -151,6 +151,7 @@ export const api = {
   launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
   gitStashes: (id: string) => invoke<{ revision: string; base: string; subject: string }[]>('git_stashes', { id }),
+  gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
   gitFileBlame: (id: string, revision: string, path: string) =>
     invoke<Diff>('git_file_blame', { id, revision, path }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),

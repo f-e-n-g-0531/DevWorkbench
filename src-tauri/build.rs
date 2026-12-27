@@ -18,6 +18,7 @@ fn main() {
         "launch_repository_tool",
         "git_references",
         "git_stashes",
+        "git_head_log",
         "git_file_blame",
         "svn_path_info",
         "svn_list",

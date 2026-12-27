@@ -100,6 +100,13 @@ pub struct GitStash {
     subject: String,
 }
 
+#[derive(Serialize)]
+pub struct GitHeadMovement {
+    revision: String,
+    selector: String,
+    action: String,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct SvnProperty {
     #[serde(rename(deserialize = "@name"))]
@@ -439,6 +446,52 @@ impl Workbench {
                     revision: revision.into(),
                     base: base.into(),
                     subject: subject.into(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn git_head_log(&self, id: &str) -> Result<Vec<GitHeadMovement>> {
+        let repo = self.repository(id)?;
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        normal_git_metadata(&repo.directory, "logs/HEAD")?;
+        let reflog = repo.directory.join(".git/logs/HEAD");
+        match fs::symlink_metadata(&reflog) {
+            Ok(_) => drop(read_file(&reflog, MAX_STATUS)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err("Cannot inspect the Git HEAD reflog".into()),
+        }
+        let raw = self.git(
+            &repo,
+            &[
+                "reflog",
+                "show",
+                "--no-show-signature",
+                "--date=iso-strict",
+                "-z",
+                "-n",
+                "100",
+                "--format=%H%x00%gD%x00%gs",
+                "HEAD",
+                "--",
+            ],
+            MAX_TEXT,
+        )?;
+        let fields: Vec<_> = utf8(&raw)?.split_terminator('\0').collect();
+        let (entries, remaining) = fields.as_chunks::<3>();
+        if !remaining.is_empty() {
+            return Err("Unexpected Git reflog format".into());
+        }
+        entries
+            .iter()
+            .map(|[revision, selector, action]| {
+                validate_git_revision(revision)?;
+                Ok(GitHeadMovement {
+                    revision: (*revision).into(),
+                    selector: (*selector).into(),
+                    action: (*action).into(),
                 })
             })
             .collect()
@@ -2783,6 +2836,68 @@ pub(crate) mod tests {
             workbench.execute_write(&approved.id).is_err(),
             "approval may be consumed once"
         );
+    }
+
+    #[test]
+    fn git_head_log_recovers_an_unreachable_commit_without_moving_head() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        run_fixture("git", &root, &["config", "core.logAllRefUpdates", "true"]);
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let workspace = wb.open_workspace(&root).unwrap();
+        let id = &workspace.repositories[0].id;
+        assert!(wb.git_head_log(id).unwrap().is_empty());
+
+        fs::write(root.join("example.txt"), "initial\n").unwrap();
+        run_fixture("git", &root, &["add", "--", "example.txt"]);
+        run_fixture("git", &root, &["commit", "-m", "initial"]);
+        let initial = wb.status(id).unwrap().version;
+        fs::write(root.join("example.txt"), "recover this\n").unwrap();
+        run_fixture("git", &root, &["commit", "-am", "recover this"]);
+        let lost = wb.status(id).unwrap().version;
+        run_fixture("git", &root, &["reset", "--hard", &initial]);
+        let reset_contents = fs::read(root.join("example.txt")).unwrap();
+        let entries = wb.git_head_log(id).unwrap();
+        assert_eq!(entries[0].revision, initial);
+        assert_eq!(entries[1].revision, lost);
+        assert!(entries[1].selector.starts_with("HEAD@{"));
+        assert!(entries[1].action.contains("recover this"));
+        assert!(
+            wb.history(id, 0, None)
+                .unwrap()
+                .iter()
+                .all(|item| item.id != lost)
+        );
+
+        stage_or_commit(
+            &wb,
+            id,
+            WriteAction::CreateReference {
+                kind: RefKind::Branch,
+                name: "recovered".into(),
+                revision: entries[1].revision.clone(),
+            },
+        );
+        assert!(
+            wb.git_references(id)
+                .unwrap()
+                .iter()
+                .any(|item| item.name == "refs/heads/recovered" && item.revision == lost)
+        );
+        assert_eq!(wb.status(id).unwrap().version, initial);
+        assert_eq!(fs::read(root.join("example.txt")).unwrap(), reset_contents);
+
+        let reflog = root.join(".git/logs/HEAD");
+        fs::hard_link(&reflog, fixture.path().join("shared-log")).unwrap();
+        assert!(wb.git_head_log(id).is_err());
     }
 
     #[test]
