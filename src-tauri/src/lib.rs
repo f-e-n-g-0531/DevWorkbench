@@ -1,10 +1,12 @@
 mod ai;
+mod credentials;
 mod export;
 mod git_patch;
 mod migration;
 mod preview;
 mod repository;
 mod svn_browser;
+mod svn_tunnel;
 mod tasks;
 mod tools;
 mod updates;
@@ -107,9 +109,10 @@ async fn import_legacy(
     state: State<'_, Arc<Workbench>>,
     page_id: String,
     mode: migration::ImportMode,
+    repository_id: Option<String>,
 ) -> Result<migration::ImportSummary> {
     run_local(state, move |workbench| {
-        workbench.import_legacy(&page_id, mode)
+        workbench.import_legacy(&page_id, mode, repository_id.as_deref())
     })
     .await
 }
@@ -236,6 +239,27 @@ async fn svn_remote_status(
     id: String,
 ) -> Result<repository::SvnRemoteStatus> {
     run_local(state, move |workbench| workbench.svn_remote_status(&id)).await
+}
+
+#[tauri::command]
+async fn svn_account(
+    state: State<'_, Arc<Workbench>>,
+    repository_id: Option<String>,
+) -> Result<credentials::SvnAccountStatus> {
+    run_local(state, move |wb| wb.svn_account(repository_id.as_deref())).await
+}
+
+#[tauri::command]
+async fn save_svn_account(
+    state: State<'_, Arc<Workbench>>,
+    repository_id: Option<String>,
+    endpoint: Option<String>,
+    login: Option<credentials::SvnLogin>,
+) -> Result<()> {
+    run_local(state, move |wb| {
+        wb.save_svn_account(repository_id.as_deref(), endpoint.as_deref(), login)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -418,6 +442,23 @@ fn restore_window(window: &tauri::WebviewWindow, workbench: &Workbench) -> tauri
     window.show()
 }
 
+#[cfg(not(target_os = "macos"))]
+fn webview_data_directory(root: &std::path::Path) -> std::io::Result<PathBuf> {
+    let directory = root.join("webview");
+    match std::fs::create_dir(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = std::fs::symlink_metadata(&directory)?;
+    if !metadata.is_dir() || workspace::is_link(&metadata) {
+        return Err(std::io::Error::other(
+            "The WebView data directory must be a regular directory",
+        ));
+    }
+    workspace::canonical_unlinked(&directory).map_err(std::io::Error::other)
+}
+
 fn save_window(window: &tauri::Window, workbench: &Workbench) -> tauri::Result<()> {
     if window.is_minimized()? {
         return Ok(());
@@ -545,9 +586,22 @@ pub fn run() {
             };
             let workbench = Arc::new(Workbench::open(&root).map_err(std::io::Error::other)?);
             application.manage(Arc::clone(&workbench));
-            if let Some(window) = application.get_webview_window("main") {
-                restore_window(&window, &workbench)?;
-            }
+            let config = application
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|config| config.label == "main")
+                .ok_or_else(|| std::io::Error::other("Missing main window configuration"))?;
+            let builder = tauri::WebviewWindowBuilder::from_config(application, config)?;
+            #[cfg(target_os = "macos")]
+            let builder = builder.incognito(true);
+            #[cfg(not(target_os = "macos"))]
+            let builder = builder.data_directory(
+                workspace::display_path(&webview_data_directory(&workbench.root)?).into(),
+            );
+            let window = builder.build()?;
+            restore_window(&window, &workbench)?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -581,6 +635,8 @@ pub fn run() {
             git_file_blame,
             svn_path_info,
             svn_remote_status,
+            svn_account,
+            save_svn_account,
             svn_list,
             svn_file_preview,
             repository_history,

@@ -1,10 +1,48 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, type ConflictSide, type GitReference, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
-  type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type ExportSource } from './protocol'
+  type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource } from './protocol'
 import { FilePreviewSide } from './FilePreviewView'
 
 type Translate = (zh: string, en: string) => string
 type Common = { id: string; t: Translate; onError: (reason: unknown) => void; onPrepare: (action: WriteAction) => void }
+
+export function SvnAccount({ id, t, onSaved }: { id?: string; t: Translate; onSaved: () => void }) {
+  const [status, setStatus] = useState<SvnAccountStatus | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let current = true
+    void api.svnAccount(id).then(
+      value => { if (current) setStatus(value) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id])
+  async function save(form?: HTMLFormElement) {
+    if (busy) return
+    setBusy(true); setError('')
+    const fields = form && new FormData(form)
+    const endpoint = fields?.get('origin')?.toString()
+    const login = fields ? { username: String(fields.get('username')), password: String(fields.get('password')) } : null
+    form?.reset()
+    try { await api.saveSvnAccount(id, endpoint, login); onSaved() }
+    catch (reason) { setError(String(reason)); setBusy(false) }
+  }
+  return <>
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {status && <form onSubmit={event => { event.preventDefault(); void save(event.currentTarget) }}>
+      {id ? <p>{t('工作副本服务器', 'Working copy server')} <code>{status.origin ?? t('没有 HTTPS 地址', 'No HTTPS origin')}</code></p>
+        : <label className="field">{t('服务器 HTTPS 源', 'HTTPS server origin')}
+          <input name="origin" type="url" required defaultValue={status.origin ?? ''} placeholder="https://svn.example.org"/></label>}
+      <label className="field">{t('用户名', 'Username')}<input name="username" required autoComplete="off" maxLength={1024}/></label>
+      <label className="field">{t('密码', 'Password')}<input name="password" type="password" autoComplete="new-password" maxLength={1024}/></label>
+      <div className="dialog-actions">
+        {status.configured && <button type="button" disabled={busy} onClick={() => void save()}>{t('清除已保存账号', 'Clear saved account')}</button>}
+        <button type="submit" className="primary" disabled={busy || (!!id && !status.origin)}>{t('保存', 'Save')}</button>
+      </div>
+    </form>}
+  </>
+}
 
 export function SvnUpdates({ id, t }: { id: string; t: Translate }) {
   const [status, setStatus] = useState<SvnRemoteStatus | null>(null)

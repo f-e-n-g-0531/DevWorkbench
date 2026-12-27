@@ -21,6 +21,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
+    credentials::vault_entry,
     repository::{DiffSource, decode},
     workspace::{Result, Workbench, database_error},
 };
@@ -160,13 +161,6 @@ pub(crate) fn initialize(database: &rusqlite::Connection) -> Result<()> {
          );",
         )
         .map_err(database_error)
-}
-
-fn vault_entry(root: &std::path::Path, slot: &str) -> Result<keyring::Entry> {
-    let namespace = format!("{:x}", Sha256::digest(crate::workspace::display_path(root)));
-    let user = format!("{namespace}:{slot}");
-    keyring::Entry::new("DevWorkbench", &user)
-        .map_err(|_| "The system credential store is unavailable".into())
 }
 
 impl Workbench {

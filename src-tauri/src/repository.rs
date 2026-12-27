@@ -11,6 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::workspace::{
     Kind, Result, ScopedRepository, Workbench, canonical_unlinked, display_path, is_link,
@@ -419,6 +420,7 @@ pub struct WriteApproval {
 
 pub(crate) struct ApprovedWrite {
     repository_id: String,
+    svn_account_revision: Option<String>,
     fingerprint: [u8; 32],
     patch: Option<Vec<u8>>,
     action: WriteAction,
@@ -1709,6 +1711,11 @@ impl Workbench {
         let repo = self.repository(id)?;
         let status = self.read_status(&repo)?;
         let fingerprint = self.fingerprint(&repo, &status, &action)?;
+        let svn_account_revision = if repo.item.kind == Kind::Svn {
+            self.svn_account_revision(&repo)?
+        } else {
+            None
+        };
         let patch = self.selection_patch(&repo, &action)?;
         let affected_paths = self.branch_switch_paths(&repo, &status, &action)?;
         let approval_id = Uuid::new_v4().to_string();
@@ -1729,6 +1736,7 @@ impl Workbench {
             approval_id,
             ApprovedWrite {
                 repository_id: id.into(),
+                svn_account_revision,
                 fingerprint,
                 patch,
                 action,
@@ -1753,6 +1761,11 @@ impl Workbench {
             return Err("Confirmation has expired".into());
         }
         let repo = self.repository(&approved.repository_id)?;
+        if repo.item.kind == Kind::Svn
+            && self.svn_account_revision(&repo)? != approved.svn_account_revision
+        {
+            return Err("The SVN account changed. Review the operation again".into());
+        }
         let status = self.read_status(&repo)?;
         if self.fingerprint(&repo, &status, &approved.action)? != approved.fingerprint {
             return Err("The repository changed. Review the selection again".into());
@@ -2428,10 +2441,32 @@ impl Workbench {
         if fs::symlink_metadata(repo.directory.join(".svn/wc.db")).is_ok() {
             canonical_unlinked(&repo.directory.join(".svn/wc.db"))?;
         }
-        command
-            .args(["--non-interactive", "--no-auth-cache", "--config-dir"])
-            .arg(self.root.join("svn-config"))
-            .args(arguments);
+        command.args(["--non-interactive", "--no-auth-cache", "--config-dir"]);
+        if let Some((login, origin)) = self.svn_login(repo, arguments)? {
+            let config = tempfile::tempdir_in(&self.root)
+                .map_err(|_| "Cannot allocate SVN configuration")?;
+            let tunnel = crate::svn_tunnel::SvnTunnel::start(&origin)?;
+            command
+                .arg(config.path())
+                .args([
+                    "--username",
+                    &login.username,
+                    "--password-from-stdin",
+                    "--config-option",
+                    "servers:global:http-proxy-host=127.0.0.1",
+                    "--config-option",
+                    &format!("servers:global:http-proxy-port={}", tunnel.port()),
+                    "--config-option",
+                    "servers:global:http-max-connections=2",
+                ])
+                .args(arguments);
+            return output_with_input(
+                command,
+                maximum,
+                Some(Zeroizing::new(format!("{}\n", login.password))),
+            );
+        }
+        command.arg(self.root.join("svn-config")).args(arguments);
         output(command, maximum)
     }
 }
@@ -2591,7 +2626,18 @@ fn local_command(program: &str, directory: &Path) -> Result<Command> {
     Ok(command)
 }
 
-fn output(mut command: Command, limit: usize) -> Result<Vec<u8>> {
+fn output(command: Command, limit: usize) -> Result<Vec<u8>> {
+    output_with_input(command, limit, None)
+}
+
+fn output_with_input(
+    mut command: Command,
+    limit: usize,
+    input: Option<Zeroizing<String>>,
+) -> Result<Vec<u8>> {
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     let mut child = command
         .spawn()
         .map_err(|_| "Cannot start the version control tool")?;
@@ -2599,6 +2645,10 @@ fn output(mut command: Command, limit: usize) -> Result<Vec<u8>> {
         .stdout
         .take()
         .ok_or("Version control output is unavailable")?;
+    let writer = input.map(|input| {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        thread::spawn(move || stdin.write_all(input.as_bytes()))
+    });
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();
         stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
@@ -2634,6 +2684,12 @@ fn output(mut command: Command, limit: usize) -> Result<Vec<u8>> {
             "Version control command failed (exit {})",
             status.code().unwrap_or(-1)
         ));
+    }
+    if let Some(writer) = writer {
+        writer
+            .join()
+            .map_err(|_| "Cannot supply SVN authentication")?
+            .map_err(|_| "Cannot supply SVN authentication")?;
     }
     Ok(bytes)
 }

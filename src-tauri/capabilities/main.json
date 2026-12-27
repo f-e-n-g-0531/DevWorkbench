@@ -27,6 +27,8 @@
     "allow-git-file-blame",
     "allow-svn-path-info",
     "allow-svn-remote-status",
+    "allow-svn-account",
+    "allow-save-svn-account",
     "allow-svn-list",
     "allow-svn-file-preview",
     "allow-repository-history",

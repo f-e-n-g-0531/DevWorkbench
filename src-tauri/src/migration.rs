@@ -22,6 +22,7 @@ const MAX_DB: usize = 32 * 1024 * 1024;
 pub enum ImportMode {
     Profile,
     AiCredentials,
+    SvnCredentials,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +48,7 @@ pub struct ImportSummary {
     preferences: bool,
     channel: bool,
     ai: bool,
+    svn: bool,
 }
 
 impl Workbench {
@@ -102,7 +104,12 @@ impl Workbench {
         Ok(rules)
     }
 
-    pub fn import_legacy(&self, page_id: &str, mode: ImportMode) -> Result<ImportSummary> {
+    pub fn import_legacy(
+        &self,
+        page_id: &str,
+        mode: ImportMode,
+        repository_id: Option<&str>,
+    ) -> Result<ImportSummary> {
         let directory = self.take_directory(page_id)?;
         let source = directory.verified()?;
         match mode {
@@ -120,6 +127,31 @@ impl Workbench {
                 }
                 #[cfg(not(windows))]
                 Err("Old AI credentials require the original Windows user".into())
+            }
+            ImportMode::SvnCredentials => {
+                #[cfg(windows)]
+                {
+                    let _guard = self
+                        .mutations
+                        .lock()
+                        .map_err(|_| "Workbench state is unavailable")?;
+                    let id = repository_id.ok_or("Choose the target SVN working copy")?;
+                    let repo = self.repository(id)?;
+                    self.svn_remote_origin(&repo)?;
+                    let login = old_svn(source, &repo.item.path)?;
+                    directory.verified()?;
+                    self.repository(id)?;
+                    self.store_svn_account(Some(&repo), None, Some(login))?;
+                    Ok(ImportSummary {
+                        svn: true,
+                        ..Default::default()
+                    })
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = repository_id;
+                    Err("Old SVN credentials require the original Windows user".into())
+                }
             }
         }
     }
@@ -296,18 +328,51 @@ fn ensure_settled(root: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
+fn legacy_secret(root: &Path, name: &str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let Some(encrypted) = optional_text(root, name)? else {
+        return Ok(None);
+    };
+    let mut encrypted = STANDARD
+        .decode(encrypted.split_ascii_whitespace().collect::<String>())
+        .map_err(|_| "Invalid old protected settings")?;
+    unprotect(&mut encrypted).map(Some)
+}
+
+#[cfg(windows)]
+fn old_svn(root: &Path, repository_path: &str) -> Result<crate::credentials::SvnLogin> {
+    use sha2::{Digest, Sha256};
+    let key = format!(
+        "{:X}",
+        Sha256::digest(format!("Svn\n{}", repository_path.to_uppercase()))
+    );
+    let filename = format!("desktop-repository-auth-{key}.dat");
+    let source = match legacy_secret(root, &filename)? {
+        Some(value) => value,
+        None => legacy_secret(root, "desktop-default-auth-Svn.dat")?
+            .ok_or("No old SVN account in this profile")?,
+    };
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Login {
+        username: String,
+        password: String,
+    }
+    let login: Login = serde_json::from_slice(&source).map_err(|_| "Invalid old SVN account")?;
+    Ok(crate::credentials::SvnLogin {
+        username: login.username,
+        password: login.password,
+    })
+}
+
+#[cfg(windows)]
 fn old_ai(root: &Path) -> Result<(crate::ai::AiSettings, zeroize::Zeroizing<String>)> {
     use crate::ai::{AiSettings, Protocol};
-    use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::Value;
     use zeroize::Zeroizing;
 
-    let encrypted = optional_text(root, "desktop-ai-review.dat")?
+    let clear = legacy_secret(root, "desktop-ai-review.dat")?
         .ok_or("No old AI configuration in this profile")?;
-    let mut encrypted = STANDARD
-        .decode(encrypted.split_ascii_whitespace().collect::<String>())
-        .map_err(|_| "Invalid old AI configuration")?;
-    let clear = unprotect(&mut encrypted)?;
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct LegacyAi<'a> {
@@ -513,10 +578,8 @@ mod tests {
         assert!(wb.import_profile(&source).is_err());
     }
 
-    #[test]
-    fn same_user_dpapi_fixture_recovers_active_ai_profile() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut clear = br#"{"Profiles":[{"Id":"other","Protocol":1,"Endpoint":"https://example.invalid/v1","DefaultModelId":"unused","ApiKey":"unused-fixture","Models":[]},{"Id":"active","Protocol":0,"Endpoint":"https://example.invalid/v1/chat/completions","DefaultModelId":"demo","ApiKey":"synthetic-key","Models":[{"Id":"demo","ContextTokens":8192,"MaxOutputTokens":1024}]}],"ActiveProfileId":"active"}"#.to_vec();
+    fn protect_fixture(clear: &[u8]) -> String {
+        let mut clear = zeroize::Zeroizing::new(clear.to_vec());
         let input = CRYPT_INTEGER_BLOB {
             cbData: clear.len() as u32,
             pbData: clear.as_mut_ptr(),
@@ -537,6 +600,13 @@ mod tests {
         let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
         let encoded = STANDARD.encode(bytes);
         unsafe { LocalFree(output.pbData.cast()) };
+        encoded
+    }
+
+    #[test]
+    fn same_user_dpapi_fixture_recovers_active_ai_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let encoded = protect_fixture(br#"{"Profiles":[{"Id":"other","Protocol":1,"Endpoint":"https://example.invalid/v1","DefaultModelId":"unused","ApiKey":"unused-fixture","Models":[]},{"Id":"active","Protocol":0,"Endpoint":"https://example.invalid/v1/chat/completions","DefaultModelId":"demo","ApiKey":"synthetic-key","Models":[{"Id":"demo","ContextTokens":8192,"MaxOutputTokens":1024}]}],"ActiveProfileId":"active"}"#);
         let file = temp.path().join("desktop-ai-review.dat");
         fs::write(&file, &encoded).unwrap();
         let (settings, token) = old_ai(temp.path()).unwrap();
@@ -547,5 +617,30 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), encoded);
         fs::write(file, "invalid").unwrap();
         assert!(old_ai(temp.path()).is_err());
+    }
+
+    #[test]
+    fn same_user_dpapi_fixture_prefers_repository_svn_account() {
+        use sha2::{Digest, Sha256};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = r"D:\Fixtures\Mixed Case";
+        let key = format!("{:X}", Sha256::digest(b"Svn\nD:\\FIXTURES\\MIXED CASE"));
+        let specific = temp
+            .path()
+            .join(format!("desktop-repository-auth-{key}.dat"));
+        let default = temp.path().join("desktop-default-auth-Svn.dat");
+        let specific_data = protect_fixture(br#"{"Username":"repository","Password":"specific"}"#);
+        let default_data = protect_fixture(br#"{"Username":"fallback","Password":"default"}"#);
+        fs::write(&default, &default_data).unwrap();
+        assert_eq!(old_svn(temp.path(), path).unwrap().username, "fallback");
+        fs::write(&specific, &specific_data).unwrap();
+        let selected = old_svn(temp.path(), path).unwrap();
+        assert_eq!(selected.username, "repository");
+        assert_eq!(selected.password, "specific");
+        assert_eq!(fs::read_to_string(&specific).unwrap(), specific_data);
+        assert_eq!(fs::read_to_string(&default).unwrap(), default_data);
+        fs::write(specific, "invalid").unwrap();
+        assert!(old_svn(temp.path(), path).is_err());
     }
 }

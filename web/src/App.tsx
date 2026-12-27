@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, GitReferences, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, GitReferences, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -354,7 +354,7 @@ export function App() {
     if (!picker || !importMode || busy) return
     setBusy(true)
     try {
-      const summary = await api.importLegacy(picker.id, importMode)
+      const summary = await api.importLegacy(picker.id, importMode, importMode === 'svnCredentials' ? repo?.id : undefined)
       setImported(summary)
       setPicker(null)
       const [state, preferences] = await Promise.all([api.state(), api.preferences()])
@@ -735,8 +735,11 @@ export function App() {
       {savedFile && <p role="status">{t('已保存', 'Saved')} {savedFile}</p>}
       {importMode && <p>{importMode === 'profile'
         ? t('选择旧版数据目录的副本，导入最近工作区、外观、语言和更新渠道。', 'Choose a copy of the legacy data directory to import recent workspaces, appearance, language and update channel.')
-        : t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
+        : importMode === 'svnCredentials'
+          ? t('选择旧版数据目录的副本，将同一 Windows 用户的 SVN 账号导入当前工作副本。', 'Choose a copy of the legacy data directory to import the same Windows user’s SVN account for this working copy.')
+          : t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
       {imported && <p role="status">{imported.ai ? t('AI 配置已导入。', 'Imported the AI profile.')
+        : imported.svn ? t('已将 SVN 账号导入当前项目。', 'Imported the SVN account for this repository.')
         : t(`导入 ${imported.workspaces} 个工作区，跳过 ${imported.skippedWorkspaces} 个。外观与语言${imported.preferences ? '已导入' : '保留当前值'}，更新渠道${imported.channel ? '已导入' : '保留当前值'}。`,
           `Imported ${imported.workspaces} workspaces, skipped ${imported.skippedWorkspaces}. Appearance and language ${imported.preferences ? 'imported' : 'kept'}. Update channel ${imported.channel ? 'imported' : 'kept'}.`)}</p>}
       <div className="picker-location"><button disabled={!picker?.hasParent || busy} onClick={() => void navigate()}>↑</button>
@@ -770,14 +773,24 @@ export function App() {
               if (id) void updateWorkspace(() => api.setDepth(id, depth))
             }}>{depth}</button>)}
         </fieldset>}
+        <fieldset><legend>{t('SVN 认证', 'SVN authentication')}</legend>
+          <button type="button" onClick={() => setModal('svnDefaultAccount')}>{t('默认 SVN 账号…', 'Default SVN account…')}</button>
+          {repo?.kind === 'svn' && <button type="button" onClick={() => setModal('svnRepositoryAccount')}>{t('当前项目 SVN 账号…', 'Current repository SVN account…')}</button>}
+        </fieldset>
         <fieldset><legend>{t('旧版 v0.2.11', 'Legacy v0.2.11')}</legend>
           <button type="button" onClick={() => void openPicker('profile')}>{t('导入工作区与偏好…', 'Import workspaces and preferences…')}</button>
           <button type="button" onClick={() => void openPicker('aiCredentials')}>{t('导入 Windows AI 凭据…', 'Import Windows AI credentials…')}</button>
+          {repo?.kind === 'svn' && <button type="button" onClick={() => void openPicker('svnCredentials')}>{t('将旧 Windows SVN 账号导入当前项目…', 'Import old Windows SVN account for this repository…')}</button>}
         </fieldset>
         <div className="dialog-actions"><button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
           <button className="primary" type="submit">{t('保存', 'Save')}</button></div>
       </form>
     </Dialog>}
+    {(modal === 'svnDefaultAccount' || (modal === 'svnRepositoryAccount' && repo?.kind === 'svn')) &&
+      <Dialog title={modal === 'svnDefaultAccount' ? t('默认 SVN 账号', 'Default SVN account') : t('当前项目 SVN 账号', 'Current repository SVN account')}
+        onClose={close} closeLabel={cancelLabel}>
+        <SvnAccount id={modal === 'svnRepositoryAccount' ? repo?.id : undefined} t={t} onSaved={close}/>
+      </Dialog>}
     {modal === 'log' && <Dialog title={t('版本控制日志', 'Version control log')} onClose={close} closeLabel={cancelLabel}>
       <div className="log">{log.map((item, index) => <p key={index}>
         {new Date(item.time * 1000).toLocaleString(preferences.language)} · {item.kind.toUpperCase()} · {item.action} ·
