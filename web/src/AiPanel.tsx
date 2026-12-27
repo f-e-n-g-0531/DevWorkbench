@@ -4,8 +4,9 @@ import { api, type AiApproval, type AiResult, type AiSettings, type AiScope, typ
 
 type Translate = (zh: string, en: string) => string
 
-export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, t, onError, onExport }: {
+export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, comparison, t, onError, onExport }: {
   workspaceId: string; repositoryId?: string; repositories: Repository[]; reviewPaths: ReviewPath[];
+  comparison?: Extract<AiScope, { type: 'historicalReview' }>;
   t: Translate; onError: (error: unknown) => void; onExport: (workspaceId: string, id: string) => void
 }) {
   const [tab, setTab] = useState<'review' | 'report' | 'settings' | 'history'>('review')
@@ -84,7 +85,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     setOutputId('')
     void run(async () => {
       const rules = scope.type === 'evidenceReport' ? [] :
-        exclusions[scope.type].split('\n').map(line => line.trim()).filter(Boolean)
+        exclusions[scope.type === 'report' ? 'report' : 'review'].split('\n').map(line => line.trim()).filter(Boolean)
       setApproval(await api.prepareAi(workspaceId, scope, rules))
     })
   }
@@ -173,6 +174,10 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
       <button disabled={!repositoryId || !reviewPaths.length || busy} onClick={() => {
         if (repositoryId) prepare({ type: 'review', repositoryId, paths: reviewPaths })
       }}>{t('预览审查范围', 'Preview review scope')}</button>
+      {comparison && <>
+        <p><code>{comparison.base} → {comparison.target}</code>{comparison.path && <> · <code>{comparison.path}</code></>}</p>
+        <button disabled={busy} onClick={() => prepare(comparison)}>{t('预览历史比较审查范围', 'Preview historical review scope')}</button>
+      </>}
     </>}
     {tab === 'report' && <>
       <form onSubmit={event => { event.preventDefault(); prepare({ type: 'report', projects }) }}>

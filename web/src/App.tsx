@@ -105,10 +105,10 @@ function Dialog({ title, children, onClose, closeLabel }: {
   </dialog>
 }
 
-function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFolderHistory, t }: {
+function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFolderHistory, onFolderReview, t }: {
   changes: Change[]; selection: string[]; onSelect: (path: string) => void;
   onPreview: (path: string) => void; onActivate?: (path: string) => void;
-  onFolderHistory: (path: string) => void; t: Translate
+  onFolderHistory: (path: string) => void; onFolderReview: (path: string) => void; t: Translate
 }) {
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(300)
@@ -136,6 +136,8 @@ function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFol
           </button>
           <button aria-label={t(`目录历史 ${folder}`, `Folder history for ${folder}`)}
             onClick={() => onFolderHistory(folder)}>{t('历史', 'History')}</button>
+          <button aria-label={t(`审查目录 ${folder}`, `Review folder ${folder}`)}
+            onClick={() => onFolderReview(folder)}>{t('审查', 'Review')}</button>
         </div>}
         {!hidden && <div className="change-row">
           <input type="checkbox" checked={selection.includes(change.path)} aria-label={change.path}
@@ -196,6 +198,7 @@ export function App() {
   const [exportSource, setExportSource] = useState<ExportSource | null>(null)
   const [exportName, setExportName] = useState('')
   const [savedFile, setSavedFile] = useState('')
+  const [reviewFolder, setReviewFolder] = useState<{ path: string; staged: boolean } | null>(null)
   const [svnPropertyPath, setSvnPropertyPath] = useState('.')
   const [log, setLog] = useState<Operation[]>([])
   const [status, setStatus] = useState(none)
@@ -590,7 +593,7 @@ export function App() {
             <button onClick={() => { setMenu(''); setModal('updates') }}>{t('检查更新…', 'Check for updates…')}</button>
             {workspace.current && <button onClick={() => { setMenu(''); setModal('tasks') }}>
               {t('本地任务与证据…', 'Local tasks and evidence…')}</button>}
-            {workspace.current && <button onClick={() => { setMenu(''); setModal('ai') }}>
+            {workspace.current && <button onClick={() => { setMenu(''); setReviewFolder(null); setModal('ai') }}>
               {t('AI 审查与报告…', 'AI review and reports…')}</button>}
           </div>}
         </div>
@@ -625,7 +628,7 @@ export function App() {
             <div className="section-title"><strong>{t('工作区', 'Working tree')}</strong><span>{working.length}</span></div>
             <ChangeList key={repoId + ':working'} changes={working} selection={selection}
               onSelect={path => setSelection(toggle(selection, path))} onPreview={path => setSource({ type: 'worktree', path })}
-              onFolderHistory={showHistory}
+              onFolderHistory={showHistory} onFolderReview={path => { setReviewFolder({ path, staged: false }); setModal('ai') }}
               onActivate={repo.kind === 'git' ? path => void prepare({ type: 'stage', paths: [path] }) : undefined} t={t} />
             <div className="actions">
               <button disabled={!selection.length || busy} onClick={() => void prepare({
@@ -650,7 +653,7 @@ export function App() {
               <ChangeList key={repoId + ':staged'} changes={staged} selection={indexSelection}
                 onSelect={path => setIndexSelection(toggle(indexSelection, path))}
                 onPreview={path => setSource({ type: 'index', path })}
-                onFolderHistory={showHistory}
+                onFolderHistory={showHistory} onFolderReview={path => { setReviewFolder({ path, staged: true }); setModal('ai') }}
                 onActivate={path => void prepare({ type: 'unstage', paths: [path] })} t={t}/>
               <div className="actions"><button disabled={!indexSelection.length || busy} onClick={() =>
                 void prepare({ type: 'unstage', paths: indexSelection })}>{actions.unstage}</button></div>
@@ -972,7 +975,10 @@ export function App() {
       <Dialog title={t('AI 审查与报告', 'AI review and reports')} onClose={close} closeLabel={cancelLabel}>
         <AiPanel key={workspace.current.id} t={t} onError={report} onExport={(workspaceId, id) => void openPicker(null, { type: 'aiResult', workspaceId, id })} workspaceId={workspace.current.id} repositoryId={repo?.id}
           repositories={workspace.repositories}
-          reviewPaths={[
+          comparison={!reviewFolder && repo && source?.type === 'compare' ? { ...source, type: 'historicalReview', repositoryId: repo.id } : undefined}
+          reviewPaths={reviewFolder ? (reviewFolder.staged ? staged : working)
+            .filter(change => change.path.startsWith(reviewFolder.path + '/'))
+            .map(change => ({ path: change.path, staged: reviewFolder.staged })) : [
             ...selection.map(path => ({ path, staged: false })),
             ...indexSelection.map(path => ({ path, staged: true })),
           ]}/>

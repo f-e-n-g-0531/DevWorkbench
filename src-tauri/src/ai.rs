@@ -65,6 +65,12 @@ pub enum AiScope {
         repository_id: String,
         paths: Vec<ReviewPath>,
     },
+    HistoricalReview {
+        repository_id: String,
+        base: String,
+        target: String,
+        path: Option<String>,
+    },
     Report {
         projects: Vec<Comparison>,
     },
@@ -328,6 +334,38 @@ impl Workbench {
                         file.path,
                         if file.staged { "index" } else { "working copy" }
                     );
+                    append_evidence(&mut evidence, &mut selection, &label, &bytes)?;
+                }
+            }
+            AiScope::HistoricalReview {
+                repository_id,
+                base,
+                target,
+                path,
+            } => {
+                let repository = self.repository(repository_id)?;
+                let changed = self.comparison_paths(repository_id, base, target)?;
+                if path.as_ref().is_some_and(|path| !changed.contains(path)) {
+                    return Err("The selected path is not in this comparison".into());
+                }
+                let files = changed
+                    .into_iter()
+                    .filter(|file| path.as_ref().is_none_or(|path| path == file))
+                    .filter(|file| !excluded(file, &excludes))
+                    .collect::<Vec<_>>();
+                if files.len() > 64 {
+                    return Err("Choose a comparison of at most 64 files".into());
+                }
+                for file in files {
+                    let label = format!("{} {base} → {target} · {file}", repository.item.name);
+                    let bytes = self.diff_in_repository(
+                        &repository,
+                        &DiffSource::Compare {
+                            base: base.clone(),
+                            target: target.clone(),
+                            path: Some(file),
+                        },
+                    )?;
                     append_evidence(&mut evidence, &mut selection, &label, &bytes)?;
                 }
             }
@@ -1272,6 +1310,24 @@ mod tests {
             .unwrap();
         assert!(approved.payloads[0].contains("approved scope"));
         assert!(!approved.payloads[0].contains("outside report scope"));
+        std::fs::write(repo.join("include.txt"), "uncommitted draft\n").unwrap();
+        let review = |path| AiScope::HistoricalReview {
+            repository_id: repository.clone(),
+            base: base.clone(),
+            target: target.clone(),
+            path: Some(path),
+        };
+        let approved = wb
+            .prepare_ai(workspace.clone(), review("include.txt".into()), vec![])
+            .unwrap();
+        let payload = approved.payloads.join("\n");
+        assert!(payload.contains("approved scope"));
+        assert!(!payload.contains("outside report scope"));
+        assert!(!payload.contains("uncommitted draft"));
+        assert!(
+            wb.prepare_ai(workspace.clone(), review("../include.txt".into()), vec![])
+                .is_err()
+        );
         let id = Uuid::new_v4().to_string();
         wb.submit_capture(Capture {
             id: id.clone(),

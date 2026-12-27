@@ -119,6 +119,7 @@ export interface AiSettings {
 }
 export interface ReviewPath { path: string; staged: boolean }
 export type AiScope = { type: 'review'; repositoryId: string; paths: ReviewPath[] }
+  | { type: 'historicalReview'; repositoryId: string; base: string; target: string; path?: string }
   | { type: 'report'; projects: { repositoryId: string; base: string; target: string }[] }
   | { type: 'evidenceReport'; ids: string[] }
 export interface AiApproval {
