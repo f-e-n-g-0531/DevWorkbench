@@ -15,6 +15,7 @@
     "allow-save-export",
     "allow-import-legacy",
     "allow-repository-status",
+    "allow-launch-repository-tool",
     "allow-git-references",
     "allow-git-file-blame",
     "allow-svn-path-info",

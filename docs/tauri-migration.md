@@ -24,7 +24,7 @@ AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、C
 | DW-01.2 | 快速切换 / 仓库标签、重名、变更点 | workspace_state + 状态摘要 | 部分。仓库标签、多目录层次消歧。快速选择对话和远端变更提示待迁移。 |
 | DW-01.3 | 设置 / 按工作区扫描深度 0/1/2 | set_scan_depth | 已实现。临时 Git 回归验证深度写入与重启恢复。深度 2 与重名待补回归。 |
 | DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。桌面可读性未验。 |
-| DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | operation_log + 固定外部工具命令 | 部分。执行结果在 Rust 记录，Git 端到端验证。外部工具待迁移。 |
+| DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | `operation_log`、`launch_repository_tool` | 部分。仓库根可交给系统文件管理器或终端，Rust 复验当前仓库身份、固定工具并记录结果。Windows 测试确认含空格和符号的路径只作为工作目录传入。桌面启动、外部 Diff 和自定义工具待验或迁移。 |
 | DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | credential_status, save_credential + CLI 取用 | 待迁移 |
 | DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy` | 部分。导入 Windows 旧 SQLite 最近记录、扫描深度、外观、语言、更新渠道和活动 AI 档案。导入要求关闭旧宿主并选择数据目录副本，源保持原样。剩余 .devworkbench 正文、窗口布局、任务、快照及仓库认证待迁移。 |
 

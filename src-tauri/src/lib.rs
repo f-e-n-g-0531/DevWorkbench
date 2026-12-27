@@ -6,6 +6,7 @@ mod preview;
 mod repository;
 mod svn_browser;
 mod tasks;
+mod tools;
 mod updates;
 mod workspace;
 
@@ -116,6 +117,18 @@ async fn import_legacy(
 #[tauri::command]
 async fn repository_status(state: State<'_, Arc<Workbench>>, id: String) -> Result<ChangeSet> {
     run_local(state, move |workbench| workbench.status(&id)).await
+}
+
+#[tauri::command]
+async fn launch_repository_tool(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    tool: tools::DesktopTool,
+) -> Result<()> {
+    run_local(state, move |workbench| {
+        workbench.launch_repository_tool(&id, tool)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -455,6 +468,7 @@ pub fn run() {
             save_export,
             import_legacy,
             repository_status,
+            launch_repository_tool,
             git_references,
             git_file_blame,
             svn_path_info,

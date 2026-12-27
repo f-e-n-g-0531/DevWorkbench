@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 
 export type Kind = 'git' | 'svn'
+export type DesktopTool = 'fileManager' | 'terminal'
 export type Availability = 'available' | 'missing' | 'replaced' | 'inaccessible'
 export interface Workspace { id: string; path: string; availability: Availability; depth: number }
 export interface Repository { id: string; kind: Kind; name: string; path: string }
@@ -138,6 +139,7 @@ export const api = {
   savePreferences: (value: Preferences) => invoke<void>('save_preferences', { value }),
   log: () => invoke<Operation[]>('operation_log'),
   status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
+  launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
   gitFileBlame: (id: string, revision: string, path: string) =>
     invoke<Diff>('git_file_blame', { id, revision, path }),

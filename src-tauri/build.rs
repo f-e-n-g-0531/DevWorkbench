@@ -13,6 +13,7 @@ fn main() {
         "save_export",
         "import_legacy",
         "repository_status",
+        "launch_repository_tool",
         "git_references",
         "git_file_blame",
         "svn_path_info",

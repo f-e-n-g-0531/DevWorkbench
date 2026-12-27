@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { api, type Change, type ChangeSet, type Diff, type DiffSource, type HistoryItem, type Operation,
+import { api, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
   type WriteApproval, type Task, type ExportSource } from './protocol'
 import { DiffView } from './DiffView'
@@ -288,6 +288,15 @@ export function App() {
     finally { setBusy(false) }
   }
 
+  async function launchTool(tool: DesktopTool) {
+    if (!repo || busy) return
+    setMenu('')
+    setBusy(true)
+    try { await api.launchTool(repo.id, tool) }
+    catch (reason) { report(reason) }
+    finally { setBusy(false) }
+  }
+
   async function execute() {
     if (!approval || busy) return
     setBusy(true)
@@ -459,6 +468,12 @@ export function App() {
             aria-expanded={menu === 'workbench'}>{t('工程台', 'Workbench')}</button>
           {menu === 'workbench' && <div className="dropdown">
             <button onClick={showLog}>{t('版本控制日志…', 'Version control log…')}</button>
+            {repo && <>
+              <button disabled={busy} onClick={() => void launchTool('fileManager')}>
+                {t('在文件管理器中打开仓库', 'Open repository in file manager')}</button>
+              <button disabled={busy} onClick={() => void launchTool('terminal')}>
+                {t('在终端中打开仓库', 'Open repository in terminal')}</button>
+            </>}
             <button onClick={() => { setMenu(''); setModal('updates') }}>{t('检查更新…', 'Check for updates…')}</button>
             {workspace.current && <button onClick={() => { setMenu(''); setModal('tasks') }}>
               {t('本地任务与证据…', 'Local tasks and evidence…')}</button>}
