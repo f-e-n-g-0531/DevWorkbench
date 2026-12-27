@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -29,6 +29,10 @@ pub struct Change {
     pub worktree: String,
     pub untracked: bool,
     pub conflicted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -45,6 +49,61 @@ pub struct HistoryItem {
     pub author: String,
     pub date: String,
     pub message: String,
+}
+
+#[derive(Serialize)]
+pub struct RevisionDetails {
+    parents: Vec<String>,
+    files: Vec<RevisionFile>,
+}
+
+#[derive(Serialize)]
+struct RevisionFile {
+    action: String,
+    path: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum RefKind {
+    Branch,
+    Tag,
+}
+
+impl RefKind {
+    fn namespace(self) -> &'static str {
+        match self {
+            Self::Branch => "refs/heads/",
+            Self::Tag => "refs/tags/",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct GitReference {
+    pub name: String,
+    pub revision: String,
+    pub upstream: String,
+    pub symbolic: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SvnProperty {
+    #[serde(rename(deserialize = "@name"))]
+    pub name: String,
+    #[serde(rename(deserialize = "@encoding"), default)]
+    pub encoding: Option<String>,
+    #[serde(rename(deserialize = "$text"), default)]
+    pub value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnPathInfo {
+    revision: String,
+    relative_url: String,
+    kind: String,
+    properties: Vec<SvnProperty>,
 }
 
 #[derive(Deserialize)]
@@ -67,19 +126,68 @@ pub enum DiffSource {
 pub struct Diff {
     pub text: String,
     pub encoding: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum WriteAction {
-    Stage { paths: Vec<String> },
-    Unstage { paths: Vec<String> },
-    RestoreWorktree { paths: Vec<String> },
-    Add { paths: Vec<String> },
-    Revert { paths: Vec<String> },
-    Resolve { paths: Vec<String> },
-    Commit { paths: Vec<String>, message: String },
-    Amend { paths: Vec<String>, message: String },
+    Stage {
+        paths: Vec<String>,
+    },
+    Unstage {
+        paths: Vec<String>,
+    },
+    StageHunks {
+        paths: Vec<String>,
+        hunks: Vec<usize>,
+    },
+    UnstageHunks {
+        paths: Vec<String>,
+        hunks: Vec<usize>,
+    },
+    RestoreWorktree {
+        paths: Vec<String>,
+    },
+    Add {
+        paths: Vec<String>,
+    },
+    Revert {
+        paths: Vec<String>,
+    },
+    Resolve {
+        paths: Vec<String>,
+    },
+    Commit {
+        paths: Vec<String>,
+        message: String,
+    },
+    Amend {
+        paths: Vec<String>,
+        message: String,
+    },
+    CreateReference {
+        kind: RefKind,
+        name: String,
+        revision: String,
+    },
+    DeleteReference {
+        kind: RefKind,
+        name: String,
+        revision: String,
+    },
+    SwitchBranch {
+        name: String,
+        revision: String,
+    },
+    SvnIgnore {
+        value: Option<String>,
+    },
+    SvnChangelist {
+        paths: Vec<String>,
+        name: Option<String>,
+    },
 }
 
 impl WriteAction {
@@ -87,12 +195,19 @@ impl WriteAction {
         match self {
             Self::Stage { .. } => "stage",
             Self::Unstage { .. } => "unstage",
+            Self::StageHunks { .. } => "stageHunks",
+            Self::UnstageHunks { .. } => "unstageHunks",
             Self::RestoreWorktree { .. } => "restoreWorktree",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
             Self::Resolve { .. } => "resolve",
             Self::Commit { .. } => "commit",
             Self::Amend { .. } => "amend",
+            Self::CreateReference { .. } => "createReference",
+            Self::DeleteReference { .. } => "deleteReference",
+            Self::SwitchBranch { .. } => "switchBranch",
+            Self::SvnIgnore { .. } => "svnIgnore",
+            Self::SvnChangelist { .. } => "svnChangelist",
         }
     }
 
@@ -100,12 +215,19 @@ impl WriteAction {
         match self {
             Self::Stage { paths }
             | Self::Unstage { paths }
+            | Self::StageHunks { paths, .. }
+            | Self::UnstageHunks { paths, .. }
             | Self::RestoreWorktree { paths }
             | Self::Add { paths }
             | Self::Revert { paths }
             | Self::Resolve { paths }
             | Self::Commit { paths, .. }
+            | Self::SvnChangelist { paths, .. }
             | Self::Amend { paths, .. } => paths,
+            Self::CreateReference { .. }
+            | Self::DeleteReference { .. }
+            | Self::SwitchBranch { .. }
+            | Self::SvnIgnore { .. } => &[],
         }
     }
 
@@ -124,16 +246,281 @@ pub struct WriteApproval {
     pub repository: String,
     pub action: WriteAction,
     pub version: String,
+    pub patch: Option<String>,
+    pub affected_paths: Vec<String>,
 }
 
 pub(crate) struct ApprovedWrite {
     repository_id: String,
     fingerprint: [u8; 32],
+    patch: Option<Vec<u8>>,
     action: WriteAction,
     created: Instant,
 }
 
 impl Workbench {
+    pub fn svn_path_info(&self, id: &str, path: &str) -> Result<SvnPathInfo> {
+        let repo = self.repository(id)?;
+        self.read_svn_path_info(&repo, path)
+    }
+
+    fn read_svn_path_info(&self, repo: &ScopedRepository, path: &str) -> Result<SvnPathInfo> {
+        if repo.item.kind != Kind::Svn {
+            return Err("Choose an SVN working copy".into());
+        }
+        let target = if path == "." {
+            ".@".into()
+        } else {
+            selected_path(repo, path)?;
+            svn_path(path)
+        };
+        let info = self.svn(
+            repo,
+            &["info", "--xml", "--depth", "empty", "--", &target],
+            MAX_TEXT,
+        )?;
+        let info: SvnInfo = quick_xml::de::from_str(utf8(&info)?)
+            .map_err(|_| "Unexpected SVN information format")?;
+        let properties = self.svn(
+            repo,
+            &[
+                "proplist",
+                "--verbose",
+                "--xml",
+                "--depth",
+                "empty",
+                "--",
+                &target,
+            ],
+            MAX_TEXT,
+        )?;
+        let properties: SvnProperties = quick_xml::de::from_str(utf8(&properties)?)
+            .map_err(|_| "Unexpected SVN properties format")?;
+        let mut properties: Vec<_> = properties
+            .targets
+            .into_iter()
+            .flat_map(|item| item.properties)
+            .collect();
+        properties.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(SvnPathInfo {
+            revision: info.entry.revision,
+            relative_url: info.entry.relative_url,
+            kind: info.entry.kind,
+            properties,
+        })
+    }
+
+    pub fn git_references(&self, id: &str) -> Result<Vec<GitReference>> {
+        let repo = self.repository(id)?;
+        self.read_git_refs(&repo, &["refs/heads", "refs/remotes", "refs/tags"])
+    }
+
+    fn read_git_refs(
+        &self,
+        repo: &ScopedRepository,
+        prefixes: &[&str],
+    ) -> Result<Vec<GitReference>> {
+        if repo.item.kind != Kind::Git {
+            return Err("This repository does not have Git references".into());
+        }
+        let mut arguments = vec![
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
+        ];
+        arguments.extend_from_slice(prefixes);
+        let bytes = self.git(repo, &arguments, MAX_STATUS)?;
+        utf8(&bytes)?
+            .lines()
+            .map(|line| {
+                let fields: Vec<_> = line.split('\0').collect();
+                let [name, revision, upstream, symbolic] = fields.as_slice() else {
+                    return Err("Unexpected Git reference format".into());
+                };
+                Ok(GitReference {
+                    name: (*name).into(),
+                    revision: (*revision).into(),
+                    upstream: (*upstream).into(),
+                    symbolic: !symbolic.is_empty(),
+                })
+            })
+            .collect()
+    }
+
+    fn checked_git_ref(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        action: &WriteAction,
+    ) -> Result<Option<String>> {
+        let (kind, name, revision) = match action {
+            WriteAction::CreateReference {
+                kind,
+                name,
+                revision,
+            }
+            | WriteAction::DeleteReference {
+                kind,
+                name,
+                revision,
+            } => (*kind, name, revision),
+            WriteAction::SwitchBranch { name, revision } => (RefKind::Branch, name, revision),
+            _ => return Ok(None),
+        };
+        if repo.item.kind != Kind::Git
+            || name.is_empty()
+            || name.len() > 255
+            || name.starts_with('-')
+            || matches!(name.as_str(), "HEAD" | "@" | "FETCH_HEAD" | "ORIG_HEAD")
+            || validate_git_revision(revision).is_err()
+        {
+            return Err("Choose a valid Git reference name and full object ID".into());
+        }
+        let reference = format!("{}{name}", kind.namespace());
+        self.git(repo, &["check-ref-format", &reference], 256)
+            .map_err(|_| "Invalid Git reference name")?;
+        let mut path = repo.directory.join(".git");
+        for part in reference.split('/') {
+            path.push(part);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if is_link(&metadata) => {
+                    return Err("Linked Git references are unavailable".into());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => return Err("Cannot inspect the Git reference".into()),
+            }
+        }
+        let entries = self.read_git_refs(repo, &[&reference])?;
+        let existing = entries.iter().find(|entry| entry.name == reference);
+        if matches!(action, WriteAction::CreateReference { .. }) {
+            if existing.is_some() || !entries.is_empty() {
+                return Err(
+                    "This Git reference already exists or conflicts with an existing name".into(),
+                );
+            }
+            let target = format!("{revision}^{{commit}}");
+            let commit = self.git(
+                repo,
+                &["rev-parse", "--verify", "--end-of-options", &target],
+                256,
+            )?;
+            if !utf8(&commit)?.trim().eq_ignore_ascii_case(revision) {
+                return Err("Choose the full ID of a Git commit".into());
+            }
+        } else {
+            let entry = existing
+                .filter(|entry| entry.revision == *revision && !entry.symbolic)
+                .ok_or("The Git reference changed or is symbolic")?;
+            if matches!(kind, RefKind::Branch)
+                && matches!(action, WriteAction::DeleteReference { .. })
+            {
+                if name == &status.branch || repo.directory.join(".git/worktrees").exists() {
+                    return Err(
+                        "Cannot delete an active branch or a branch in a shared worktree".into(),
+                    );
+                }
+                self.git(
+                    repo,
+                    &["merge-base", "--is-ancestor", &entry.revision, "HEAD"],
+                    256,
+                )
+                .map_err(|_| "Merge the branch into the current Git commit before deleting it")?;
+            }
+        }
+        Ok(Some(reference))
+    }
+
+    fn branch_switch_paths(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        action: &WriteAction,
+    ) -> Result<Vec<String>> {
+        let WriteAction::SwitchBranch { name, revision } = action else {
+            return Ok(Vec::new());
+        };
+        if repo.item.kind != Kind::Git
+            || &status.branch == name
+            || validate_git_revision(revision).is_err()
+            || status.changes.iter().any(|change| !change.untracked)
+            || [
+                "MERGE_HEAD",
+                "CHERRY_PICK_HEAD",
+                "REVERT_HEAD",
+                "rebase-merge",
+                "rebase-apply",
+                "sequencer",
+            ]
+            .iter()
+            .any(|name| fs::symlink_metadata(repo.directory.join(".git").join(name)).is_ok())
+        {
+            return Err(
+                "Choose another branch from a clean Git working tree without an active operation"
+                    .into(),
+            );
+        }
+        validate_git_revision(&status.version)?;
+        let bytes = self.git(
+            repo,
+            &[
+                "diff",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+                &status.version,
+                revision,
+                "--",
+            ],
+            MAX_TEXT,
+        )?;
+        let terminated = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+        let records: Vec<_> = if terminated.is_empty() {
+            Vec::new()
+        } else {
+            utf8(terminated)?.split('\0').collect()
+        };
+        let (entries, remaining) = records.as_chunks::<2>();
+        if !remaining.is_empty() || entries.len() > MAX_SELECTION {
+            return Err("The branch changes exceed the confirmation limit".into());
+        }
+        let mut affected = Vec::with_capacity(entries.len());
+        for [header, path] in entries {
+            let modes: Vec<_> = header
+                .trim_start_matches(':')
+                .split_ascii_whitespace()
+                .take(2)
+                .collect();
+            let [old_mode, new_mode] = modes.as_slice() else {
+                return Err("Invalid Git branch differences".into());
+            };
+            if ![old_mode, new_mode]
+                .into_iter()
+                .all(|mode| matches!(*mode, "000000" | "100644" | "100755"))
+            {
+                return Err(
+                    "Branch switch includes a symbolic link, submodule, or special entry".into(),
+                );
+            }
+            let target = selected_path(repo, path)?;
+            match fs::symlink_metadata(&target) {
+                Ok(_) if *old_mode == "000000" => {
+                    return Err("The target branch would replace an untracked file".into());
+                }
+                Ok(_) => {
+                    read_file(&target, 16 * MAX_TEXT)?;
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound && *old_mode == "000000" => {}
+                Err(_) => return Err("The selected working files changed".into()),
+            }
+            affected.push((*path).into());
+        }
+        Ok(affected)
+    }
+
     pub fn status(&self, id: &str) -> Result<ChangeSet> {
         self.read_status(&self.repository(id)?)
     }
@@ -184,28 +571,32 @@ impl Workbench {
         }
     }
 
-    pub fn history(&self, id: &str, offset: usize) -> Result<Vec<HistoryItem>> {
+    pub fn history(&self, id: &str, offset: usize, path: Option<&str>) -> Result<Vec<HistoryItem>> {
         let repo = self.repository(id)?;
         if offset >= 1_000 || !offset.is_multiple_of(100) {
             return Err("History page is out of range".into());
         }
+        if let Some(path) = path {
+            selected_path(&repo, path)?;
+        }
         match repo.item.kind {
             Kind::Git => {
                 let skip = format!("--skip={offset}");
-                let raw = self.git(
-                    &repo,
-                    &[
-                        "log",
-                        "--all",
-                        "--no-show-signature",
-                        "-z",
-                        "-n",
-                        "100",
-                        &skip,
-                        "--format=%H%x00%an%x00%aI%x00%B",
-                    ],
-                    MAX_STATUS,
-                )?;
+                let mut args = vec![
+                    "log",
+                    "--all",
+                    "--topo-order",
+                    "--no-show-signature",
+                    "-z",
+                    "-n",
+                    "100",
+                    &skip,
+                    "--format=%H%x00%an%x00%aI%x00%B",
+                ];
+                if let Some(path) = path {
+                    args.extend(["--", path]);
+                }
+                let raw = self.git(&repo, &args, MAX_STATUS)?;
                 let mut fields: Vec<_> = utf8(&raw)?.split('\0').collect();
                 if fields.last() == Some(&"") {
                     fields.pop();
@@ -226,7 +617,14 @@ impl Workbench {
             }
             Kind::Svn => {
                 let limit = (offset + 100).to_string();
-                let raw = self.svn(&repo, &["log", "--xml", "-l", &limit, ".@HEAD"], MAX_STATUS)?;
+                let target = path
+                    .map(|path| format!("./{path}@HEAD"))
+                    .unwrap_or_else(|| ".@HEAD".into());
+                let raw = self.svn(
+                    &repo,
+                    &["log", "--xml", "-l", &limit, "--", &target],
+                    MAX_STATUS,
+                )?;
                 let log: SvnLog = quick_xml::de::from_str(utf8(&raw)?)
                     .map_err(|_| "Unexpected SVN history format")?;
                 Ok(log
@@ -245,21 +643,388 @@ impl Workbench {
         }
     }
 
+    pub fn revision_details(
+        &self,
+        id: &str,
+        revision: &str,
+        parent: Option<&str>,
+    ) -> Result<RevisionDetails> {
+        let repo = self.repository(id)?;
+        match repo.item.kind {
+            Kind::Git => {
+                validate_git_revision(revision)?;
+                let raw = self.git(
+                    &repo,
+                    &[
+                        "show",
+                        "--no-show-signature",
+                        "--no-patch",
+                        "--format=%H %P",
+                        revision,
+                        "--",
+                    ],
+                    MAX_TEXT,
+                )?;
+                let mut fields = utf8(&raw)?.split_ascii_whitespace();
+                if !fields
+                    .next()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(revision))
+                {
+                    return Err("The object is not the selected commit".into());
+                }
+                let parents: Vec<_> = fields.map(str::to_owned).collect();
+                if parents.len() > MAX_SELECTION {
+                    return Err("The commit has too many parents".into());
+                }
+                let mut args = vec![
+                    "diff-tree",
+                    "-r",
+                    "--no-commit-id",
+                    "--name-status",
+                    "-z",
+                    "--no-renames",
+                ];
+                if let Some(parent) = parent.or_else(|| parents.first().map(String::as_str)) {
+                    if !parents.iter().any(|value| value == parent) {
+                        return Err("Choose a parent of the selected commit".into());
+                    }
+                    args.push(parent);
+                } else {
+                    args.push("--root");
+                }
+                args.extend([revision, "--"]);
+                let raw = self.git(&repo, &args, MAX_STATUS)?;
+                let terminated = raw.strip_suffix(&[0]).unwrap_or(&raw);
+                let fields: Vec<_> = if terminated.is_empty() {
+                    Vec::new()
+                } else {
+                    utf8(terminated)?.split('\0').collect()
+                };
+                let (records, remaining) = fields.as_chunks::<2>();
+                if !remaining.is_empty() || records.len() > 10_000 {
+                    return Err("Commit details exceed the display limit".into());
+                }
+                let files = records
+                    .iter()
+                    .map(|[action, path]| RevisionFile {
+                        action: (*action).into(),
+                        path: (*path).into(),
+                    })
+                    .collect();
+                Ok(RevisionDetails { parents, files })
+            }
+            Kind::Svn => {
+                validate_svn_revision(revision)?;
+                if parent.is_some() {
+                    return Err("SVN revisions do not have selectable parents".into());
+                }
+                let raw = self.svn(
+                    &repo,
+                    &["log", "--xml", "--verbose", "-r", revision, "--", ".@HEAD"],
+                    MAX_STATUS,
+                )?;
+                let log: SvnLog = quick_xml::de::from_str(utf8(&raw)?)
+                    .map_err(|_| "Unexpected SVN revision format")?;
+                let entry = log
+                    .entries
+                    .into_iter()
+                    .find(|entry| entry.revision == revision)
+                    .ok_or("The revision does not affect this working copy")?;
+                let location =
+                    self.svn(&repo, &["info", "--show-item", "relative-url", "."], 8192)?;
+                let location = utf8(&location)?
+                    .trim()
+                    .strip_prefix('^')
+                    .ok_or("Unexpected SVN working copy location")?;
+                let location = percent_encoding::percent_decode_str(location)
+                    .decode_utf8()
+                    .map_err(|_| "Unexpected SVN working copy path encoding")?;
+                let location = location.trim_end_matches('/');
+                let files = entry
+                    .paths
+                    .items
+                    .into_iter()
+                    .filter_map(|item| {
+                        let path =
+                            if item.path == location || (location.is_empty() && item.path == "/") {
+                                "."
+                            } else {
+                                item.path.strip_prefix(location)?.strip_prefix('/')?
+                            };
+                        Some(RevisionFile {
+                            action: item.action,
+                            path: path.into(),
+                        })
+                    })
+                    .take(10_001)
+                    .collect::<Vec<_>>();
+                if files.len() > 10_000 {
+                    return Err("Revision details exceed the display limit".into());
+                }
+                Ok(RevisionDetails {
+                    parents: Vec::new(),
+                    files,
+                })
+            }
+        }
+    }
+
     pub fn diff(&self, id: &str, source: &DiffSource) -> Result<Diff> {
-        Ok(decode(&self.diff_bytes(id, source)?))
+        let bytes = self.diff_bytes(id, source)?;
+        let mut diff = decode(&bytes);
+        diff.sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+        Ok(diff)
+    }
+
+    pub(crate) fn comparison_paths(
+        &self,
+        id: &str,
+        base: &str,
+        target: &str,
+    ) -> Result<Vec<String>> {
+        let repo = self.repository(id)?;
+        let paths: Vec<String> = match repo.item.kind {
+            Kind::Git => {
+                validate_git_revision(base)?;
+                validate_git_revision(target)?;
+                let bytes = self.git(
+                    &repo,
+                    &[
+                        "diff",
+                        "--name-only",
+                        "--no-renames",
+                        "-z",
+                        base,
+                        target,
+                        "--",
+                    ],
+                    MAX_TEXT,
+                )?;
+                utf8(&bytes)?
+                    .split_terminator('\0')
+                    .map(str::to_owned)
+                    .collect()
+            }
+            Kind::Svn => {
+                validate_svn_revision(base)?;
+                validate_svn_revision(target)?;
+                let range = format!("{base}:{target}");
+                let bytes = self.svn(
+                    &repo,
+                    &["diff", "--summarize", "--xml", "-r", &range, "--", "."],
+                    MAX_TEXT,
+                )?;
+                let summary: SvnDiff = quick_xml::de::from_str(utf8(&bytes)?)
+                    .map_err(|_| "Invalid SVN comparison summary")?;
+                summary
+                    .paths
+                    .items
+                    .into_iter()
+                    .filter(|entry| entry.kind == "file")
+                    .map(|item| {
+                        let path = if cfg!(windows) {
+                            item.path.replace('\\', "/")
+                        } else {
+                            item.path
+                        };
+                        path.strip_prefix("./").unwrap_or(&path).to_owned()
+                    })
+                    .collect()
+            }
+        };
+        if paths.len() > MAX_SELECTION {
+            return Err("Filtered comparison contains too many changed files".into());
+        }
+        for path in &paths {
+            relative_path(path)?;
+        }
+        Ok(paths)
+    }
+
+    pub(crate) fn preview_contents(
+        &self,
+        id: &str,
+        source: &DiffSource,
+        maximum: usize,
+        mut side: impl FnMut(usize, &str, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let repo = self.repository(id)?;
+        match (repo.item.kind, source) {
+            (Kind::Git, DiffSource::Index { path }) => {
+                selected_path(&repo, path)?;
+                self.git_preview_side(&repo, path, Some("HEAD"), 0, maximum, &mut side)?;
+                self.git_preview_side(&repo, path, None, 1, maximum, &mut side)?;
+            }
+            (Kind::Git, DiffSource::Worktree { path }) => {
+                let file = selected_path(&repo, path)?;
+                self.git_preview_side(&repo, path, None, 0, maximum, &mut side)?;
+                if file
+                    .try_exists()
+                    .map_err(|_| "Cannot inspect the selected file")?
+                {
+                    side(1, path, &read_file(&file, maximum)?)?;
+                }
+            }
+            (
+                Kind::Git,
+                DiffSource::Compare {
+                    base,
+                    target,
+                    path: Some(path),
+                },
+            ) => {
+                relative_path(path)?;
+                validate_git_revision(base)?;
+                validate_git_revision(target)?;
+                self.git_preview_side(&repo, path, Some(base), 0, maximum, &mut side)?;
+                self.git_preview_side(&repo, path, Some(target), 1, maximum, &mut side)?;
+            }
+            (Kind::Svn, DiffSource::Worktree { path }) => {
+                let file = selected_path(&repo, path)?;
+                if self
+                    .read_status(&repo)?
+                    .changes
+                    .iter()
+                    .any(|item| item.path == *path && !item.untracked && item.worktree != "added")
+                {
+                    let bytes = self.svn(
+                        &repo,
+                        &["cat", "-r", "BASE", "--", &svn_path(path)],
+                        maximum,
+                    )?;
+                    side(0, path, &bytes)?;
+                }
+                if file
+                    .try_exists()
+                    .map_err(|_| "Cannot inspect the selected file")?
+                {
+                    side(1, path, &read_file(&file, maximum)?)?;
+                }
+            }
+            (
+                Kind::Svn,
+                DiffSource::Compare {
+                    base,
+                    target,
+                    path: Some(path),
+                },
+            ) => {
+                selected_path(&repo, path)?;
+                validate_svn_revision(base)?;
+                validate_svn_revision(target)?;
+                let location = format!("./{path}@{target}");
+                for (index, revision) in [base, target].into_iter().enumerate() {
+                    let bytes =
+                        self.svn(&repo, &["cat", "-r", revision, "--", &location], maximum)?;
+                    side(index, path, &bytes)?;
+                }
+            }
+            _ => return Err("Select an individual file for preview".into()),
+        }
+        Ok(())
+    }
+
+    fn git_preview_side(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        revision: Option<&str>,
+        index: usize,
+        maximum: usize,
+        side: &mut impl FnMut(usize, &str, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let raw = match revision {
+            Some(revision) => {
+                if revision == "HEAD"
+                    && self
+                        .git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"], 256)
+                        .is_err()
+                {
+                    return Ok(());
+                }
+                self.git(repo, &["ls-tree", "-z", revision, "--", path], 8192)?
+            }
+            None => self.git(repo, &["ls-files", "--stage", "-z", "--", path], 8192)?,
+        };
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let record = raw
+            .strip_suffix(&[0])
+            .filter(|record| !record.contains(&0))
+            .ok_or("Preview requires a regular, unconflicted file")?;
+        let (entry, actual_path) = utf8(record)?
+            .split_once('\t')
+            .ok_or("Invalid Git file metadata")?;
+        let fields: Vec<_> = entry.split_ascii_whitespace().collect();
+        let id = match fields.as_slice() {
+            ["100644" | "100755", "blob", id] if revision.is_some() => *id,
+            ["100644" | "100755", id, "0"] if revision.is_none() => *id,
+            _ => return Err("Preview requires a regular, unconflicted file".into()),
+        };
+        if actual_path != path {
+            return Err("Git returned a different file".into());
+        }
+        validate_git_revision(id)?;
+        let bytes = self.git(repo, &["cat-file", "blob", id], maximum)?;
+        side(index, path, &bytes)
     }
 
     pub(crate) fn diff_bytes(&self, id: &str, source: &DiffSource) -> Result<Vec<u8>> {
         let repo = self.repository(id)?;
+        self.diff_in_repository(&repo, source)
+    }
+
+    pub(crate) fn capture_location(&self, repo: &ScopedRepository) -> Result<Option<[u8; 32]>> {
+        if repo.item.kind != Kind::Svn {
+            return Ok(None);
+        }
+        let url = self.svn(repo, &["info", "--show-item", "url", "."], 8192)?;
+        let uuid = self.svn(repo, &["info", "--show-item", "repos-uuid", "."], 256)?;
+        let mut sha = Sha256::new();
+        sha.update(url);
+        sha.update(b"\0");
+        sha.update(uuid);
+        Ok(Some(sha.finalize().into()))
+    }
+
+    pub(crate) fn validate_comparison(
+        repo: &ScopedRepository,
+        base: &str,
+        target: &str,
+        path: Option<&str>,
+    ) -> Result<()> {
+        match repo.item.kind {
+            Kind::Git => {
+                validate_git_revision(base)?;
+                validate_git_revision(target)?;
+            }
+            Kind::Svn => {
+                validate_svn_revision(base)?;
+                validate_svn_revision(target)?;
+            }
+        }
+        if let Some(path) = path {
+            relative_path(path)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn diff_in_repository(
+        &self,
+        repo: &ScopedRepository,
+        source: &DiffSource,
+    ) -> Result<Vec<u8>> {
         let bytes = match (repo.item.kind, source) {
             (Kind::Git, DiffSource::Index { path }) => {
-                selected_path(&repo, path)?;
+                selected_path(repo, path)?;
                 self.git(
-                    &repo,
+                    repo,
                     &[
                         "diff",
                         "--no-ext-diff",
                         "--no-textconv",
+                        "--no-renames",
                         "--cached",
                         "--",
                         path,
@@ -268,8 +1033,8 @@ impl Workbench {
                 )?
             }
             (Kind::Git, DiffSource::Worktree { path }) => {
-                let selected = selected_path(&repo, path)?;
-                let changes = self.read_status(&repo)?;
+                let selected = selected_path(repo, path)?;
+                let changes = self.read_status(repo)?;
                 if changes
                     .changes
                     .iter()
@@ -278,8 +1043,15 @@ impl Workbench {
                     read_file(&selected, MAX_TEXT)?
                 } else {
                     self.git(
-                        &repo,
-                        &["diff", "--no-ext-diff", "--no-textconv", "--", path],
+                        repo,
+                        &[
+                            "diff",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--no-renames",
+                            "--",
+                            path,
+                        ],
                         MAX_TEXT,
                     )?
                 }
@@ -287,16 +1059,24 @@ impl Workbench {
             (Kind::Git, DiffSource::Compare { base, target, path }) => {
                 validate_git_revision(base)?;
                 validate_git_revision(target)?;
-                let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", base, target, "--"];
+                let mut args = vec![
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    base,
+                    target,
+                    "--",
+                ];
                 if let Some(path) = path {
                     relative_path(path)?;
                     args.push(path);
                 }
-                self.git(&repo, &args, MAX_TEXT)?
+                self.git(repo, &args, MAX_TEXT)?
             }
             (Kind::Svn, DiffSource::Worktree { path }) => {
-                let selected = selected_path(&repo, path)?;
-                let changes = self.read_status(&repo)?;
+                let selected = selected_path(repo, path)?;
+                let changes = self.read_status(repo)?;
                 if changes
                     .changes
                     .iter()
@@ -305,7 +1085,7 @@ impl Workbench {
                     read_file(&selected, MAX_TEXT)?
                 } else {
                     self.svn(
-                        &repo,
+                        repo,
                         &["diff", "--internal-diff", "--", &format!("./{path}")],
                         MAX_TEXT,
                     )?
@@ -317,13 +1097,13 @@ impl Workbench {
                 let revisions = format!("{base}:{target}");
                 let location = match path {
                     Some(path) => {
-                        selected_path(&repo, path)?;
+                        selected_path(repo, path)?;
                         svn_path(path)
                     }
                     None => ".".into(),
                 };
                 self.svn(
-                    &repo,
+                    repo,
                     &["diff", "--internal-diff", "-r", &revisions, "--", &location],
                     MAX_TEXT,
                 )?
@@ -341,12 +1121,16 @@ impl Workbench {
         let repo = self.repository(id)?;
         let status = self.read_status(&repo)?;
         let fingerprint = self.fingerprint(&repo, &status, &action)?;
+        let patch = self.selection_patch(&repo, &action)?;
+        let affected_paths = self.branch_switch_paths(&repo, &status, &action)?;
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
             id: approval_id.clone(),
             repository: repo.item.path,
             action: action.clone(),
             version: status.version,
+            patch: patch.as_deref().map(|bytes| decode(bytes).text),
+            affected_paths,
         };
         let mut pending = self
             .approvals
@@ -358,6 +1142,7 @@ impl Workbench {
             ApprovedWrite {
                 repository_id: id.into(),
                 fingerprint,
+                patch,
                 action,
                 created: Instant::now(),
             },
@@ -384,7 +1169,18 @@ impl Workbench {
         if self.fingerprint(&repo, &status, &approved.action)? != approved.fingerprint {
             return Err("The repository changed. Review the selection again".into());
         }
-        let result = self.apply_write(&repo, &status, &approved.action);
+        let result = if let Some(patch) = approved.patch {
+            if self.selection_patch(&repo, &approved.action)?.as_ref() != Some(&patch) {
+                return Err("The selected diff hunks changed".into());
+            }
+            if root_property_commit(&approved.action) {
+                self.apply_write(&repo, &status, &approved.action)
+            } else {
+                self.apply_selection_patch(&repo, &approved.action, &patch)
+            }
+        } else {
+            self.apply_write(&repo, &status, &approved.action)
+        };
         self.record(repo.item.kind, approved.action.label(), result.is_ok())?;
         result
     }
@@ -396,12 +1192,102 @@ impl Workbench {
         action: &WriteAction,
     ) -> Result<[u8; 32]> {
         let paths = action.paths();
+        if let Some(reference) = self.checked_git_ref(repo, status, action)? {
+            self.branch_switch_paths(repo, status, action)?;
+            let state = serde_json::to_vec(&(reference, action, &status.version, &status.branch))
+                .map_err(|_| "Invalid Git reference state")?;
+            return Ok(Sha256::digest(state).into());
+        }
+        if let WriteAction::SvnIgnore { value } = action {
+            if value.as_ref().is_some_and(|text| {
+                text.is_empty() || text.len() > 64 * 1024 || text.contains('\0')
+            }) {
+                return Err("Enter up to 64 KiB of SVN ignore patterns".into());
+            }
+            let info = self.read_svn_path_info(repo, ".")?;
+            if value.is_none()
+                && !info
+                    .properties
+                    .iter()
+                    .any(|property| property.name == "svn:ignore")
+            {
+                return Err("There is no repository-root svn:ignore property".into());
+            }
+            let state =
+                serde_json::to_vec(&(action, info)).map_err(|_| "Invalid SVN property state")?;
+            return Ok(Sha256::digest(state).into());
+        }
+        if root_property_commit(action) {
+            if repo.item.kind != Kind::Svn {
+                return Err("Choose an SVN working copy".into());
+            }
+            check_commit_message(action)?;
+            let patch = self.svn_root_property_patch(repo)?;
+            if patch.is_empty() {
+                return Err("No working copy root properties have changed".into());
+            }
+            let state = serde_json::to_vec(&(action, &status.version, &status.branch, patch))
+                .map_err(|_| "Invalid SVN root property state")?;
+            return Ok(Sha256::digest(state).into());
+        }
         let amend = matches!(action, WriteAction::Amend { .. });
         if amend && (repo.item.kind != Kind::Git || status.version.is_empty()) {
             return Err("Amending requires a current Git commit".into());
         }
         if (paths.is_empty() && !amend) || paths.len() > MAX_SELECTION {
             return Err("Select between 1 and 256 changed files".into());
+        }
+        if let WriteAction::SvnChangelist { name, .. } = action {
+            if repo.item.kind != Kind::Svn
+                || name.as_ref().is_some_and(|name| {
+                    name.is_empty()
+                        || name.len() > 128
+                        || name.starts_with('-')
+                        || name.trim() != name
+                        || name.chars().any(char::is_control)
+                })
+            {
+                return Err("Choose SVN files and a valid changelist name".into());
+            }
+            let mut current = Vec::with_capacity(paths.len());
+            let mut unique = std::collections::HashSet::new();
+            for path in paths {
+                let selected = selected_path(repo, path)?;
+                let metadata =
+                    fs::symlink_metadata(&selected).map_err(|_| "The selected file is missing")?;
+                if !metadata.is_file() || !unique.insert(path) {
+                    return Err("Choose distinct SVN working files".into());
+                }
+                let location = svn_path(path);
+                let xml = self.svn(
+                    repo,
+                    &[
+                        "status",
+                        "--xml",
+                        "--verbose",
+                        "--depth",
+                        "empty",
+                        "--ignore-externals",
+                        "--",
+                        &location,
+                    ],
+                    MAX_TEXT,
+                )?;
+                let old = svn_changes(utf8(&xml)?)?
+                    .into_iter()
+                    .find(|change| change.path == *path)
+                    .filter(|change| !change.untracked && change.revision.is_some())
+                    .ok_or("The selected file is not tracked by SVN")?;
+                if name.is_none() && old.changelist.is_none() {
+                    return Err(
+                        "Each selected file must belong to a changelist before removal".into(),
+                    );
+                }
+                current.push(old);
+            }
+            let state = serde_json::to_vec(&(action, &status.version, &status.branch, current))
+                .map_err(|_| "Invalid SVN changelist state")?;
+            return Ok(Sha256::digest(state).into());
         }
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(action).map_err(|_| "Invalid write request")?);
@@ -433,6 +1319,12 @@ impl Workbench {
                 }
                 (Kind::Git, WriteAction::Unstage { .. }) => {
                     !change.untracked && change.index != " " && !change.conflicted
+                }
+                (Kind::Git, WriteAction::StageHunks { .. }) => {
+                    !change.conflicted && !change.untracked && change.worktree == "M"
+                }
+                (Kind::Git, WriteAction::UnstageHunks { .. }) => {
+                    !change.conflicted && !change.untracked && change.index == "M"
                 }
                 (Kind::Git, WriteAction::RestoreWorktree { .. }) => {
                     if change.untracked
@@ -472,10 +1364,8 @@ impl Workbench {
                 hash.update(b"missing");
             }
         }
-        if let Some(message) = action.commit_message() {
-            if message.trim().is_empty() || message.len() > 16_384 || message.contains('\0') {
-                return Err("Enter a commit message of at most 16 KiB".into());
-            }
+        if action.commit_message().is_some() {
+            check_commit_message(action)?;
             if repo.item.kind == Kind::Git
                 && status.changes.iter().any(|item| {
                     !item.untracked && item.index != " " && !unique.contains(&item.path)
@@ -487,12 +1377,130 @@ impl Workbench {
         Ok(hash.finalize().into())
     }
 
+    fn svn_root_property_patch(&self, repo: &ScopedRepository) -> Result<Vec<u8>> {
+        self.svn(
+            repo,
+            &["diff", "--internal-diff", "--depth", "empty", "--", "."],
+            MAX_TEXT,
+        )
+    }
+
+    fn selection_patch(
+        &self,
+        repo: &ScopedRepository,
+        action: &WriteAction,
+    ) -> Result<Option<Vec<u8>>> {
+        if root_property_commit(action) {
+            return Ok(Some(self.svn_root_property_patch(repo)?));
+        }
+        let (paths, hunks, staged) = match action {
+            WriteAction::StageHunks { paths, hunks } => (paths, hunks, false),
+            WriteAction::UnstageHunks { paths, hunks } => (paths, hunks, true),
+            _ => return Ok(None),
+        };
+        let [path] = paths.as_slice() else {
+            return Err("Select hunks in one file".into());
+        };
+        let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
+        if staged {
+            args.push("--cached");
+        }
+        args.extend(["--", path]);
+        let raw = self.git(repo, &args, MAX_TEXT)?;
+        select_patch_hunks(&raw, hunks).map(Some)
+    }
+
+    fn apply_selection_patch(
+        &self,
+        repo: &ScopedRepository,
+        action: &WriteAction,
+        patch: &[u8],
+    ) -> Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(&self.root)
+            .map_err(|_| "Cannot allocate patch storage")?;
+        file.write_all(patch)
+            .map_err(|_| "Cannot save the approved patch")?;
+        let path = display_path(file.path());
+        let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+        if matches!(action, WriteAction::UnstageHunks { .. }) {
+            args.push("--reverse");
+        }
+        args.extend(["--", &path]);
+        self.git(repo, &args, MAX_TEXT)?;
+        Ok(())
+    }
+
     fn apply_write(
         &self,
         repo: &ScopedRepository,
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<()> {
+        if let Some(reference) = self.checked_git_ref(repo, status, action)? {
+            match action {
+                WriteAction::CreateReference { revision, .. } => {
+                    let absent = "0".repeat(revision.len());
+                    self.git(
+                        repo,
+                        &["update-ref", "--no-deref", &reference, revision, &absent],
+                        256,
+                    )?;
+                }
+                WriteAction::DeleteReference { revision, .. } => {
+                    self.git(
+                        repo,
+                        &["update-ref", "--no-deref", "-d", &reference, revision],
+                        256,
+                    )?;
+                }
+                WriteAction::SwitchBranch { name, .. } => {
+                    self.git(
+                        repo,
+                        &[
+                            "switch",
+                            "--no-guess",
+                            "--no-recurse-submodules",
+                            "--no-overwrite-ignore",
+                            "--",
+                            name,
+                        ],
+                        MAX_TEXT,
+                    )?;
+                }
+                _ => return Err("Unsupported Git reference operation".into()),
+            }
+            return Ok(());
+        }
+        if let WriteAction::SvnIgnore { value } = action {
+            if let Some(value) = value {
+                let mut file = tempfile::NamedTempFile::new_in(&self.root)
+                    .map_err(|_| "Cannot allocate SVN property storage")?;
+                file.write_all(value.as_bytes())
+                    .map_err(|_| "Cannot save the approved property")?;
+                let filename = display_path(file.path());
+                self.svn(
+                    repo,
+                    &[
+                        "propset",
+                        "--depth",
+                        "empty",
+                        "--file",
+                        &filename,
+                        "svn:ignore",
+                        "--",
+                        ".@",
+                    ],
+                    MAX_TEXT,
+                )?;
+            } else {
+                self.svn(
+                    repo,
+                    &["propdel", "--depth", "empty", "svn:ignore", "--", ".@"],
+                    MAX_TEXT,
+                )?;
+            }
+            return Ok(());
+        }
         if repo.item.kind == Kind::Git {
             let mut args = match action {
                 WriteAction::Stage { .. } => vec!["add", "--"],
@@ -523,9 +1531,27 @@ impl Workbench {
                 WriteAction::Commit { message, .. } => {
                     vec!["commit", "--depth", "empty", "-m", message.as_str(), "--"]
                 }
+                WriteAction::SvnChangelist {
+                    name: Some(name), ..
+                } => {
+                    vec!["changelist", "--depth", "empty", "--", name]
+                }
+                WriteAction::SvnChangelist { name: None, .. } => {
+                    vec!["changelist", "--depth", "empty", "--remove", "--"]
+                }
                 _ => return Err("Unsupported SVN operation".into()),
             };
-            let paths: Vec<_> = action.paths().iter().map(|path| svn_path(path)).collect();
+            let paths: Vec<_> = action
+                .paths()
+                .iter()
+                .map(|path| {
+                    if root_property_commit(action) {
+                        ".@".into()
+                    } else {
+                        svn_path(path)
+                    }
+                })
+                .collect();
             args.extend(paths.iter().map(String::as_str));
             self.svn(repo, &args, MAX_TEXT)?;
         }
@@ -577,6 +1603,7 @@ impl Workbench {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_DIR", display_path(&metadata))
             .env("GIT_WORK_TREE", display_path(&repo.directory))
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args([
                 "--no-pager",
                 "--literal-pathspecs",
@@ -612,6 +1639,63 @@ fn git_hook_override(root: &Path) -> OsString {
     let mut value = OsString::from("core.hooksPath=");
     value.push(display_path(&root.join("disabled-hooks")));
     value
+}
+
+fn root_property_commit(action: &WriteAction) -> bool {
+    matches!(action, WriteAction::Commit { paths, .. } if paths.as_slice() == ["."])
+}
+
+fn check_commit_message(action: &WriteAction) -> Result<()> {
+    if action.commit_message().is_some_and(|message| {
+        message.trim().is_empty() || message.len() > 16_384 || message.contains('\0')
+    }) {
+        return Err("Enter a commit message of at most 16 KiB".into());
+    }
+    Ok(())
+}
+
+fn select_patch_hunks(raw: &[u8], selected: &[usize]) -> Result<Vec<u8>> {
+    if selected.is_empty()
+        || selected.len() > MAX_SELECTION
+        || selected.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err("Choose an ordered set of diff hunks".into());
+    }
+    let mut result = Vec::new();
+    let mut hunk_count = 0;
+    let mut include = true;
+    let mut header_lines = 0;
+    for line in raw.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"@@ -") {
+            hunk_count += 1;
+            include = selected.binary_search(&hunk_count).is_ok();
+        } else if hunk_count == 0 {
+            let allowed_header: [&[u8]; 4] = [b"diff --git ", b"index ", b"--- a/", b"+++ b/"];
+            let Some(prefix) = allowed_header.get(header_lines) else {
+                return Err("The selected change is not a plain text patch".into());
+            };
+            // Git quotes the entire path if required by the repository filename.
+            let quoted = matches!(header_lines, 2 | 3)
+                && line.starts_with(if header_lines == 2 {
+                    b"--- \"a/"
+                } else {
+                    b"+++ \"b/"
+                });
+            if !line.starts_with(prefix) && !quoted {
+                return Err("The selected change is not a plain text patch".into());
+            }
+            header_lines += 1;
+        } else if !matches!(line.first(), Some(b' ' | b'+' | b'-' | b'\\')) {
+            return Err("Unexpected content in the selected diff".into());
+        }
+        if include {
+            result.extend_from_slice(line);
+        }
+    }
+    if header_lines != 4 || hunk_count < *selected.last().unwrap_or(&0) {
+        return Err("The selected diff hunks no longer exist".into());
+    }
+    Ok(result)
 }
 
 fn safe_config_label(key: &str) -> &str {
@@ -751,6 +1835,8 @@ fn git_changes(bytes: &[u8]) -> Result<Vec<Change>> {
                 worktree: flags[1..].into(),
                 untracked: flags == "??",
                 conflicted: matches!(flags, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"),
+                changelist: None,
+                revision: None,
             })
         })
         .collect()
@@ -765,7 +1851,36 @@ struct SvnStatus {
 }
 
 #[derive(Deserialize)]
+struct SvnInfo {
+    entry: SvnInfoEntry,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct SvnInfoEntry {
+    #[serde(rename = "@revision")]
+    revision: String,
+    #[serde(rename = "@kind")]
+    kind: String,
+    relative_url: String,
+}
+
+#[derive(Deserialize)]
+struct SvnProperties {
+    #[serde(rename = "target", default)]
+    targets: Vec<SvnPropertyTarget>,
+}
+
+#[derive(Deserialize)]
+struct SvnPropertyTarget {
+    #[serde(rename = "property", default)]
+    properties: Vec<SvnProperty>,
+}
+
+#[derive(Deserialize)]
 struct SvnTarget {
+    #[serde(rename = "@name")]
+    name: Option<String>,
     #[serde(rename = "entry", default)]
     entries: Vec<SvnEntry>,
 }
@@ -780,6 +1895,8 @@ struct SvnEntry {
 
 #[derive(Deserialize)]
 struct SvnWorkingStatus {
+    #[serde(rename = "@revision")]
+    revision: Option<String>,
     #[serde(rename = "@item")]
     item: String,
     #[serde(rename = "@props")]
@@ -792,17 +1909,23 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
     let status: SvnStatus =
         quick_xml::de::from_str(raw).map_err(|_| "Unexpected SVN status format")?;
     let mut changes = Vec::new();
-    for entry in status
+    for (changelist, entry) in status
         .targets
         .into_iter()
         .chain(status.changelists)
-        .flat_map(|entry| entry.entries)
+        .flat_map(|target| {
+            target
+                .entries
+                .into_iter()
+                .map(move |entry| (target.name.clone(), entry))
+        })
     {
         let path = if cfg!(windows) {
             entry.path.replace('\\', "/")
         } else {
             entry.path
         };
+        let path = path.strip_prefix("./").map(str::to_owned).unwrap_or(path);
         if path == "." || matches!(entry.status.item.as_str(), "external" | "ignored") {
             continue;
         }
@@ -819,8 +1942,11 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
             conflicted: entry.status.tree_conflicted
                 || entry.status.item == "conflicted"
                 || entry.status.properties == "conflicted",
+            changelist,
+            revision: entry.status.revision,
         });
     }
+    changes.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(changes)
 }
 
@@ -831,12 +1957,47 @@ struct SvnLog {
 }
 
 #[derive(Deserialize)]
+struct SvnDiff {
+    paths: SvnDiffPaths,
+}
+
+#[derive(Deserialize)]
+struct SvnDiffPaths {
+    #[serde(rename = "path", default)]
+    items: Vec<SvnDiffPath>,
+}
+
+#[derive(Deserialize)]
+struct SvnDiffPath {
+    #[serde(rename = "@kind")]
+    kind: String,
+    #[serde(rename = "$text")]
+    path: String,
+}
+
+#[derive(Deserialize)]
 struct SvnLogEntry {
     #[serde(rename = "@revision")]
     revision: String,
     author: Option<String>,
     date: Option<String>,
     msg: Option<String>,
+    #[serde(default)]
+    paths: SvnLogPaths,
+}
+
+#[derive(Default, Deserialize)]
+struct SvnLogPaths {
+    #[serde(rename = "path", default)]
+    items: Vec<SvnLogPath>,
+}
+
+#[derive(Deserialize)]
+struct SvnLogPath {
+    #[serde(rename = "@action")]
+    action: String,
+    #[serde(rename = "$text")]
+    path: String,
 }
 
 fn svn_path(path: &str) -> String {
@@ -1017,7 +2178,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Diff {
             format!("SHA-256 {:x}\n\n{preview}", Sha256::digest(bytes))
         }
     };
-    Diff { text, encoding }
+    Diff {
+        text,
+        encoding,
+        sha256: None,
+    }
 }
 
 #[cfg(test)]
@@ -1053,12 +2218,13 @@ pub(crate) mod tests {
     }
 
     fn stage_or_commit(workbench: &Workbench, repository: &str, action: WriteAction) {
+        let label = action.label();
         let approved = workbench
             .prepare_write(repository, action)
             .expect("approved write");
         workbench
             .execute_write(&approved.id)
-            .expect("write completed");
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert!(
             workbench.execute_write(&approved.id).is_err(),
             "approval may be consumed once"
@@ -1146,11 +2312,53 @@ pub(crate) mod tests {
                 message: "fixture commit".into(),
             },
         );
-        let history = workbench.history(repo, 0).unwrap();
+        let history = workbench.history(repo, 0, None).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].message, "fixture commit");
+        assert_eq!(
+            workbench.history(repo, 0, Some("alpha.txt")).unwrap().len(),
+            1
+        );
+        assert!(
+            workbench
+                .history(repo, 0, Some("other.txt"))
+                .unwrap()
+                .is_empty()
+        );
+        let details = workbench
+            .revision_details(repo, &history[0].id, None)
+            .unwrap();
+        assert!(details.parents.is_empty());
+        assert_eq!(details.files.len(), 1);
+        assert_eq!(
+            (&*details.files[0].action, &*details.files[0].path),
+            ("A", "alpha.txt")
+        );
+        assert!(
+            workbench
+                .revision_details(repo, &history[0].id, Some("--all"))
+                .is_err()
+        );
 
         fs::write(repository.join("alpha.txt"), "discard this\n").unwrap();
+        let mut sides = Vec::new();
+        workbench
+            .preview_contents(
+                repo,
+                &DiffSource::Worktree {
+                    path: "alpha.txt".into(),
+                },
+                MAX_TEXT,
+                |side, _, bytes| {
+                    sides.push((side, bytes.to_vec()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            sides,
+            [(0, b"second\n".to_vec()), (1, b"discard this\n".to_vec())]
+        );
         assert!(
             workbench
                 .prepare_write(
@@ -1180,10 +2388,82 @@ pub(crate) mod tests {
                 message: "revised fixture commit".into(),
             },
         );
-        let amended = workbench.history(repo, 0).unwrap();
+        let amended = workbench.history(repo, 0, None).unwrap();
         assert_eq!(amended.len(), 1);
         assert_ne!(amended[0].id, history[0].id);
         assert_eq!(amended[0].message, "revised fixture commit");
+
+        let created = WriteAction::CreateReference {
+            kind: RefKind::Branch,
+            name: "fixture/review".into(),
+            revision: amended[0].id.clone(),
+        };
+        let stale = workbench.prepare_write(repo, created.clone()).unwrap();
+        run_fixture("git", &repository, &["branch", "fixture/review"]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        run_fixture("git", &repository, &["branch", "-d", "fixture/review"]);
+        stage_or_commit(&workbench, repo, created);
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::CreateReference {
+                kind: RefKind::Tag,
+                name: "fixture-tag".into(),
+                revision: amended[0].id.clone(),
+            },
+        );
+        let references = workbench.git_references(repo).unwrap();
+        assert!(
+            references
+                .iter()
+                .any(|item| item.name == "refs/heads/fixture/review"
+                    && item.revision == amended[0].id)
+        );
+        assert!(
+            references
+                .iter()
+                .any(|item| item.name == "refs/tags/fixture-tag" && item.revision == amended[0].id)
+        );
+        assert!(
+            workbench
+                .prepare_write(
+                    repo,
+                    WriteAction::DeleteReference {
+                        kind: RefKind::Branch,
+                        name: workbench.status(repo).unwrap().branch,
+                        revision: amended[0].id.clone(),
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            workbench
+                .prepare_write(
+                    repo,
+                    WriteAction::CreateReference {
+                        kind: RefKind::Branch,
+                        name: "../outside".into(),
+                        revision: amended[0].id.clone(),
+                    }
+                )
+                .is_err()
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::DeleteReference {
+                kind: RefKind::Branch,
+                name: "fixture/review".into(),
+                revision: amended[0].id.clone(),
+            },
+        );
+        assert!(
+            !workbench
+                .git_references(repo)
+                .unwrap()
+                .iter()
+                .any(|item| item.name == "refs/heads/fixture/review")
+        );
 
         let initial = workbench.set_depth(&workspace.id, 0).unwrap();
         assert!(initial.repositories.is_empty());
@@ -1193,7 +2473,7 @@ pub(crate) mod tests {
         let restored = restarted.state(false).unwrap().current.unwrap();
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
-        assert_eq!(restarted.operations().unwrap().len(), 4);
+        assert_eq!(restarted.operations().unwrap().len(), 7);
     }
 
     #[test]
@@ -1232,10 +2512,146 @@ pub(crate) mod tests {
             },
         );
         assert_eq!(
-            workbench.history(repo, 0).unwrap()[0].message,
+            workbench.history(repo, 0, None).unwrap()[0].message,
             "SVN fixture"
         );
+        assert_eq!(
+            workbench.comparison_paths(repo, "0", "1").unwrap(),
+            ["alpha.txt"]
+        );
+        assert_eq!(
+            workbench.history(repo, 0, Some("alpha.txt")).unwrap()[0].id,
+            "1"
+        );
+        let details = workbench.revision_details(repo, "1", None).unwrap();
+        assert_eq!(details.files.len(), 1);
+        assert_eq!(
+            (&*details.files[0].action, &*details.files[0].path),
+            ("A", "alpha.txt")
+        );
+        let info = workbench.svn_path_info(repo, "alpha.txt").unwrap();
+        assert_eq!(info.relative_url, "^/alpha.txt");
+        assert_eq!(info.revision, "1");
+        assert_eq!(info.kind, "file");
+        assert!(workbench.svn_path_info(repo, "../alpha.txt").is_err());
+        let changelist = || WriteAction::SvnChangelist {
+            paths: vec!["alpha.txt".into()],
+            name: Some("fixture selections".into()),
+        };
+        let stale = workbench.prepare_write(repo, changelist()).unwrap();
+        run_fixture("svn", &workspace, &["changelist", "elsewhere", "alpha.txt"]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        stage_or_commit(&workbench, repo, changelist());
+        fs::write(workspace.join("alpha.txt"), "change on the list\n").unwrap();
+        let changes = workbench.status(repo).unwrap().changes;
+        assert!(changes.iter().any(|change| change.path == "alpha.txt"
+            && change.changelist.as_deref() == Some("fixture selections")));
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.path == "keep.txt" && change.changelist.is_none())
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::SvnChangelist {
+                paths: vec!["alpha.txt".into()],
+                name: None,
+            },
+        );
+        let changes = workbench.status(repo).unwrap().changes;
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.path == "alpha.txt" && change.changelist.is_none())
+        );
+        run_fixture(
+            "svn",
+            &workspace,
+            &["update", "--non-interactive", "--depth", "empty", "."],
+        );
+        let set_ignore = || WriteAction::SvnIgnore {
+            value: Some("*.tmp\nfixture.out\n".into()),
+        };
+        let stale = workbench.prepare_write(repo, set_ignore()).unwrap();
+        run_fixture(
+            "svn",
+            &workspace,
+            &["propset", "svn:ignore", "outside-change", "."],
+        );
+        assert!(workbench.execute_write(&stale.id).is_err());
+        stage_or_commit(&workbench, repo, set_ignore());
+        let info = workbench.svn_path_info(repo, ".").unwrap();
+        let ignore = info
+            .properties
+            .iter()
+            .find(|item| item.name == "svn:ignore")
+            .unwrap();
+        assert_eq!(
+            ignore.value.lines().collect::<Vec<_>>(),
+            ["*.tmp", "fixture.out"]
+        );
+        fs::write(workspace.join("ignore.tmp"), "ignored\n").unwrap();
+        assert!(
+            !workbench
+                .status(repo)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|item| item.path == "ignore.tmp")
+        );
         fs::write(workspace.join("alpha.txt"), "updated\n").unwrap();
+        let root_commit = workbench
+            .prepare_write(
+                repo,
+                WriteAction::Commit {
+                    paths: vec![".".into()],
+                    message: "Commit only the root ignore property".into(),
+                },
+            )
+            .unwrap();
+        let patch = root_commit.patch.unwrap();
+        assert!(patch.contains("svn:ignore"));
+        assert!(!patch.contains("alpha.txt"));
+        workbench.execute_write(&root_commit.id).unwrap();
+        assert_eq!(
+            workbench.history(repo, 0, None).unwrap()[0].message,
+            "Commit only the root ignore property"
+        );
+        assert!(
+            workbench
+                .status(repo)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|item| item.path == "alpha.txt")
+        );
+        stage_or_commit(&workbench, repo, WriteAction::SvnIgnore { value: None });
+        assert!(
+            workbench
+                .svn_path_info(repo, ".")
+                .unwrap()
+                .properties
+                .is_empty()
+        );
+        let mut sides = Vec::new();
+        workbench
+            .preview_contents(
+                repo,
+                &DiffSource::Worktree {
+                    path: "alpha.txt".into(),
+                },
+                MAX_TEXT,
+                |side, _, bytes| {
+                    sides.push((side, bytes.to_vec()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            sides,
+            [(0, b"first\n".to_vec()), (1, b"updated\n".to_vec())]
+        );
         assert!(
             workbench
                 .diff(
@@ -1327,5 +2743,128 @@ pub(crate) mod tests {
         assert_eq!(read_file(&source, 100).unwrap(), b"sample");
         fs::hard_link(&source, &linked).unwrap();
         assert!(read_file(&linked, 100).is_err());
+    }
+
+    #[test]
+    fn git_branch_switch_lists_and_revalidates_affected_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init", "-b", "initial"]);
+        run_fixture("git", &repo, &["config", "core.autocrlf", "false"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        fs::write(repo.join("file.txt"), "original\n").unwrap();
+        run_fixture("git", &repo, &["add", "file.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "first"]);
+        run_fixture("git", &repo, &["switch", "-c", "next"]);
+        fs::write(repo.join("file.txt"), "new\n").unwrap();
+        fs::write(repo.join("extra.txt"), "added\n").unwrap();
+        run_fixture("git", &repo, &["add", "file.txt", "extra.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "second"]);
+        run_fixture("git", &repo, &["switch", "initial"]);
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = workbench.open_workspace(&repo).unwrap();
+        let id = &opened.repositories[0].id;
+        let next = workbench
+            .git_references(id)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.name == "refs/heads/next")
+            .unwrap();
+        let action = WriteAction::SwitchBranch {
+            name: "next".into(),
+            revision: next.revision,
+        };
+        let approval = workbench.prepare_write(id, action.clone()).unwrap();
+        assert_eq!(approval.affected_paths, ["extra.txt", "file.txt"]);
+        fs::write(repo.join("extra.txt"), "untracked\n").unwrap();
+        assert!(workbench.execute_write(&approval.id).is_err());
+        assert_eq!(
+            fs::read_to_string(repo.join("extra.txt")).unwrap(),
+            "untracked\n"
+        );
+        fs::remove_file(repo.join("extra.txt")).unwrap();
+        stage_or_commit(&workbench, id, action);
+        assert_eq!(workbench.status(id).unwrap().branch, "next");
+        assert_eq!(fs::read_to_string(repo.join("file.txt")).unwrap(), "new\n");
+        let history = workbench.history(id, 0, Some("file.txt")).unwrap();
+        let details = workbench
+            .revision_details(id, &history[0].id, Some(&history[1].id))
+            .unwrap();
+        assert_eq!(details.parents, [history[1].id.clone()]);
+        assert_eq!(
+            details
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["extra.txt", "file.txt"]
+        );
+    }
+
+    #[test]
+    fn git_stages_and_unstages_only_the_approved_hunk() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let y = (0..40).map(|i| format!("line {i}\n")).collect::<String>();
+        let file = root.join("two hunks.txt");
+        fs::write(&file, &y).unwrap();
+        run_fixture("git", &root, &["add", "--", "two hunks.txt"]);
+        run_fixture("git", &root, &["commit", "-m", "fixture"]);
+        let changed = y
+            .replace("line 2\n", "first hunk\n")
+            .replace("line 37\n", "second hunk\n");
+        fs::write(&file, &changed).unwrap();
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = wb.open_workspace(&root).unwrap();
+        let id = &opened.repositories[0].id;
+        let path = "two hunks.txt".to_owned();
+        let action = || WriteAction::StageHunks {
+            paths: vec![path.clone()],
+            hunks: vec![2],
+        };
+        let stale = wb.prepare_write(id, action()).unwrap();
+        assert!(stale.patch.unwrap().contains("+second hunk"));
+        fs::write(
+            &file,
+            changed.replace("second hunk", "changed after review"),
+        )
+        .unwrap();
+        assert!(wb.execute_write(&stale.id).is_err());
+        fs::write(&file, &changed).unwrap();
+        stage_or_commit(&wb, id, action());
+        let staged = wb
+            .diff(id, &DiffSource::Index { path: path.clone() })
+            .unwrap();
+        assert!(staged.text.contains("+second hunk"));
+        assert!(!staged.text.contains("+first hunk"));
+        stage_or_commit(
+            &wb,
+            id,
+            WriteAction::UnstageHunks {
+                paths: vec![path.clone()],
+                hunks: vec![1],
+            },
+        );
+        assert!(
+            wb.diff(id, &DiffSource::Index { path })
+                .unwrap()
+                .text
+                .is_empty()
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), changed);
     }
 }

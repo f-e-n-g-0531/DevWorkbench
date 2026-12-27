@@ -169,8 +169,26 @@ fieldset label, fieldset button { margin-right: 10px; }
 .field { display: grid; gap: 4px; margin: 10px 11px; }
 .log, .confirmation { overflow: auto; max-height: 56dvh; padding: 0 11px; }
 .confirmation pre { white-space: pre-wrap; }
+.repository-panel { padding: 10px; overflow: auto; max-height: 73dvh; }
+.repository-panel .scroll-list { max-height: 31dvh; overflow: auto; padding: 6px; border: 1px solid var(--border); }
+.repository-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.repository-panel select { background: var(--canvas); color: var(--text); border: 1px solid var(--border); padding: 5px; }
+.reference-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 4px; }
+.reference-row code, .reference-row span { overflow-wrap: anywhere; }
+.reference-row button { margin-inline-start: auto; }
 .error-text { padding: 0 11px; overflow-wrap: anywhere; }
 .ai-panel { max-height: 74dvh; overflow: auto; padding: 10px; }
 .ai-panel pre { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-panel dd { overflow-wrap: anywhere; }
 .ai-panel select { background: var(--canvas); color: var(--text); border: 1px solid var(--border); padding: 5px; }
+.file-preview-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 0; flex: 1; }
+.file-preview-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-inline-end: 1px solid var(--border); }
+.file-preview-side header { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; padding: 0.5rem; }
+.file-preview-scroll { overflow: auto; min-height: 0; padding-inline: 0.6rem; }
+.file-preview-scroll th, .file-preview-scroll td { text-align: start; padding: 0.2rem 0.45rem; }
+.file-preview-scroll td { overflow-wrap: anywhere; }
+.document-preview { white-space: pre-wrap; }
+.file-preview-side img { max-width: 100%; height: auto; object-fit: contain; min-height: 0; }
+.image-comparison { display: grid; place-items: start center; overflow: auto; isolation: isolate; }
+.image-comparison img { grid-area: 1 / 1; max-width: 100%; height: auto; }
+.approved-patch { max-height: 40vh; overflow: auto; white-space: pre; }

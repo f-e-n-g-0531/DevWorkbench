@@ -26,6 +26,7 @@ pub struct Workbench {
     pub(crate) ai_gate: Mutex<()>,
     pub(crate) ai_pending: Mutex<Option<(String, crate::ai::PendingAi)>>,
     pub(crate) update_pending: Mutex<Option<crate::updates::PendingUpdate>>,
+    pub(crate) preview_gate: Mutex<()>,
     _lock: File,
 }
 
@@ -54,7 +55,7 @@ pub enum Kind {
     Svn,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Repository {
     pub id: String,
@@ -63,7 +64,7 @@ pub struct Repository {
     pub path: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ScopedRepository {
     pub item: Repository,
     pub directory: PathBuf,
@@ -147,6 +148,28 @@ impl SelectedDirectory {
             return Err("The selected directory was replaced".into());
         }
         Ok(&self.path)
+    }
+
+    pub(crate) fn open_for_export(&self) -> Result<cap_std::fs::Dir> {
+        let dir =
+            cap_std::fs::Dir::open_ambient_dir(self.verified()?, cap_std::ambient_authority())
+                .map_err(|_| "Cannot open the selected directory")?;
+        #[cfg(unix)]
+        let identity = unix_identity(
+            &dir.try_clone()
+                .and_then(|file| file.into_std_file().metadata())
+                .map_err(|_| "Cannot identify the selected directory")?,
+        );
+        #[cfg(windows)]
+        let identity = windows_identity(
+            &dir.try_clone()
+                .map_err(|_| "Cannot identify the selected directory")?
+                .into_std_file(),
+        )?;
+        if identity != self.identity {
+            return Err("The selected directory was replaced".into());
+        }
+        Ok(dir)
     }
 }
 
@@ -254,6 +277,7 @@ impl Workbench {
             ai_gate: Mutex::new(()),
             ai_pending: Mutex::new(None),
             update_pending: Mutex::new(None),
+            preview_gate: Mutex::new(()),
             _lock: data_lock,
         };
         if let Some(id) = workbench.setting::<String>("workspace")? {
@@ -529,22 +553,31 @@ impl Workbench {
             .into_iter()
             .find(|candidate| candidate.item.id == id)
             .ok_or("Repository selection expired")?;
-        let workspace_path = canonical_unlinked(&active.directory)?;
-        let repository_path = canonical_unlinked(&repository.directory)?;
-        let marker = repository_path.join(match repository.item.kind {
+        repository.verify_in(&active.directory, &active.identity)?;
+        Ok(repository)
+    }
+}
+
+impl ScopedRepository {
+    pub(crate) fn verify_in(&self, directory: &Path, identity: &str) -> Result<()> {
+        let workspace_path = canonical_unlinked(directory)?;
+        let repository_path = canonical_unlinked(&self.directory)?;
+        let marker = repository_path.join(match self.item.kind {
             Kind::Git => ".git",
             Kind::Svn => ".svn",
         });
         if !repository_path.starts_with(&workspace_path)
-            || directory_identity(&workspace_path)? != active.identity
-            || directory_identity(&repository_path)? != repository.identity
-            || directory_identity(&marker)? != repository.metadata_identity
+            || directory_identity(&workspace_path)? != identity
+            || directory_identity(&repository_path)? != self.identity
+            || directory_identity(&marker)? != self.metadata_identity
         {
             return Err("The selected repository has moved or changed identity".into());
         }
-        Ok(repository)
+        Ok(())
     }
+}
 
+impl Workbench {
     pub(crate) fn record(&self, kind: Kind, action: &str, succeeded: bool) -> Result<()> {
         let kind = match kind {
             Kind::Git => "git",
@@ -790,40 +823,49 @@ pub(crate) fn directory_identity(path: &Path) -> Result<String> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let created = metadata.created().ok();
-        Ok(format!(
-            "unix:{}:{}:{created:?}",
-            metadata.dev(),
-            metadata.ino()
-        ))
+        Ok(unix_identity(&metadata))
     }
     #[cfg(windows)]
     {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            GetFileInformationByHandle,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         };
         let handle = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .map_err(|_| "Directory is unavailable")?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        let success = unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) };
-        if success == 0 || info.dwFileAttributes & 0x400 != 0 {
-            return Err("Cannot identify the directory".into());
-        }
-        Ok(format!(
-            "windows:{}:{}:{}:{}:{}",
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-            info.ftCreationTime.dwHighDateTime,
-            info.ftCreationTime.dwLowDateTime
-        ))
+        windows_identity(&handle)
     }
+}
+
+#[cfg(unix)]
+fn unix_identity(metadata: &fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let created = metadata.created().ok();
+    format!("unix:{}:{}:{created:?}", metadata.dev(), metadata.ino())
+}
+
+#[cfg(windows)]
+fn windows_identity(handle: &File) -> Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let success = unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) };
+    if success == 0 || info.dwFileAttributes & 0x410 != 0x10 {
+        return Err("Cannot identify the directory".into());
+    }
+    Ok(format!(
+        "windows:{}:{}:{}:{}:{}",
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+        info.ftCreationTime.dwHighDateTime,
+        info.ftCreationTime.dwLowDateTime
+    ))
 }
 
 #[cfg(windows)]
