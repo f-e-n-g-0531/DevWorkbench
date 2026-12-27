@@ -13,7 +13,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'revision' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -61,6 +61,7 @@ function ChangeList({ changes, selection, onSelect, onPreview, onActivate, t }: 
           <button title={change.path} onClick={() => onPreview(change.path)}
             onDoubleClick={onActivate ? () => onActivate(change.path) : undefined}>
             <span className={'marker ' + (change.conflicted ? 'conflict' : '')}>{marker}</span>{name}
+            {change.changelist && <small className="muted"> · {change.changelist}</small>}
           </button>
         </div>}
       </div>
@@ -384,7 +385,9 @@ export function App() {
     deleteReference: t('删除 Git 引用', 'Delete Git reference'),
     switchBranch: t('切换 Git 分支', 'Switch Git branch'),
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
+    svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
   }
+  const svnSelected = working.filter(change => selection.includes(change.path) && !change.untracked)
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
   const hunkAction = source?.type === 'index' ? 'unstageHunks' : 'stageHunks'
   const canSelectHunks = repo?.kind === 'git' && source && source.type !== 'compare' && !filePreview
@@ -483,6 +486,8 @@ export function App() {
                 void prepare({ type: 'revert', paths: selection })}>{actions.revert}</button>}
               {repo.kind === 'svn' && <button disabled={!selection.length || busy || !selection.every(path => working.some(change => change.path === path && change.conflicted))}
                 onClick={() => void prepare({ type: 'resolve', paths: selection })}>{actions.resolve}</button>}
+              {repo.kind === 'svn' && <button disabled={!selection.length || svnSelected.length !== selection.length || busy}
+                onClick={() => setModal('svnChangelist')}>{t('变更列表…', 'Changelist…')}</button>}
               {repo.kind === 'git' && <button disabled={!selection.length || busy || !selection.every(path => trackedWorking.some(change => change.path === path && !change.conflicted))}
                 onClick={() => void prepare({ type: 'restoreWorktree', paths: selection })}>{actions.restoreWorktree}</button>}
             </div>
@@ -672,6 +677,25 @@ export function App() {
     {modal === 'svnProperties' && repo?.kind === 'svn' && <Dialog title={t('SVN 信息与属性', 'SVN information and properties')} onClose={close} closeLabel={cancelLabel}>
       <SvnProperties id={repo.id} path={svnPropertyPath} t={t} onError={report} onPrepare={action => void prepare(action)}/>
     </Dialog>}
+    {modal === 'svnChangelist' && repo?.kind === 'svn' && <Dialog title={actions.svnChangelist} onClose={close} closeLabel={cancelLabel}>
+      <ul className="confirmation">
+        {svnSelected.map(change => <li key={change.path}>{change.path}{change.changelist && ` · ${change.changelist}`}</li>)}
+      </ul>
+      <form onSubmit={event => {
+        event.preventDefault()
+        const name = String(new FormData(event.currentTarget).get('name'))
+        void prepare({ type: 'svnChangelist', paths: selection, name })
+      }}>
+        <label className="field">{t('变更列表名称', 'Changelist name')}<input name="name" required maxLength={128}/></label>
+        <div className="dialog-actions">
+          <button type="button" disabled={!svnSelected.every(change => change.changelist)} onClick={() =>
+            void prepare({ type: 'svnChangelist', paths: selection, name: null })}>
+            {t('从列表移出…', 'Remove from list…')}
+          </button>
+          <button type="submit">{t('分配到列表…', 'Assign to list…')}</button>
+        </div>
+      </form>
+    </Dialog>}
     {modal === 'revision' && revision && repo && <Dialog title={t('版本详情', 'Revision details')} onClose={close} closeLabel={cancelLabel}>
       <RevisionPanel id={repo.id} item={revision} kind={repo.kind} t={t} onError={report} onCompare={(base, target, path) => {
         setBase(base); setTarget(target); setSource({ type: 'compare', base, target, path }); setFilePreview(false); close()
@@ -690,6 +714,9 @@ export function App() {
           <p><code>./ · svn:ignore</code></p>
           {approval.action.value === null ? <p>{t('删除此属性', 'Remove this property')}</p> : <pre>{approval.action.value}</pre>}
         </>}
+        {approval.action.type === 'svnChangelist' && <p>{
+          approval.action.name ?? t('从当前变更列表移出', 'Remove from current changelist')
+        }</p>}
         {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
         {approval.patch && <pre className="approved-patch">{approval.patch}</pre>}
       </div>

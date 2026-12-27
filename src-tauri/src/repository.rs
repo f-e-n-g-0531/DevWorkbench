@@ -29,6 +29,10 @@ pub struct Change {
     pub worktree: String,
     pub untracked: bool,
     pub conflicted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -180,6 +184,10 @@ pub enum WriteAction {
     SvnIgnore {
         value: Option<String>,
     },
+    SvnChangelist {
+        paths: Vec<String>,
+        name: Option<String>,
+    },
 }
 
 impl WriteAction {
@@ -199,6 +207,7 @@ impl WriteAction {
             Self::DeleteReference { .. } => "deleteReference",
             Self::SwitchBranch { .. } => "switchBranch",
             Self::SvnIgnore { .. } => "svnIgnore",
+            Self::SvnChangelist { .. } => "svnChangelist",
         }
     }
 
@@ -213,6 +222,7 @@ impl WriteAction {
             | Self::Revert { paths }
             | Self::Resolve { paths }
             | Self::Commit { paths, .. }
+            | Self::SvnChangelist { paths, .. }
             | Self::Amend { paths, .. } => paths,
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
@@ -286,15 +296,17 @@ impl Workbench {
         )?;
         let properties: SvnProperties = quick_xml::de::from_str(utf8(&properties)?)
             .map_err(|_| "Unexpected SVN properties format")?;
+        let mut properties: Vec<_> = properties
+            .targets
+            .into_iter()
+            .flat_map(|item| item.properties)
+            .collect();
+        properties.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(SvnPathInfo {
             revision: info.entry.revision,
             relative_url: info.entry.relative_url,
             kind: info.entry.kind,
-            properties: properties
-                .targets
-                .into_iter()
-                .flat_map(|item| item.properties)
-                .collect(),
+            properties,
         })
     }
 
@@ -573,6 +585,7 @@ impl Workbench {
                 let mut args = vec![
                     "log",
                     "--all",
+                    "--topo-order",
                     "--no-show-signature",
                     "-z",
                     "-n",
@@ -959,11 +972,54 @@ impl Workbench {
 
     pub(crate) fn diff_bytes(&self, id: &str, source: &DiffSource) -> Result<Vec<u8>> {
         let repo = self.repository(id)?;
+        self.diff_in_repository(&repo, source)
+    }
+
+    pub(crate) fn capture_location(&self, repo: &ScopedRepository) -> Result<Option<[u8; 32]>> {
+        if repo.item.kind != Kind::Svn {
+            return Ok(None);
+        }
+        let url = self.svn(repo, &["info", "--show-item", "url", "."], 8192)?;
+        let uuid = self.svn(repo, &["info", "--show-item", "repos-uuid", "."], 256)?;
+        let mut sha = Sha256::new();
+        sha.update(url);
+        sha.update(b"\0");
+        sha.update(uuid);
+        Ok(Some(sha.finalize().into()))
+    }
+
+    pub(crate) fn validate_comparison(
+        repo: &ScopedRepository,
+        base: &str,
+        target: &str,
+        path: Option<&str>,
+    ) -> Result<()> {
+        match repo.item.kind {
+            Kind::Git => {
+                validate_git_revision(base)?;
+                validate_git_revision(target)?;
+            }
+            Kind::Svn => {
+                validate_svn_revision(base)?;
+                validate_svn_revision(target)?;
+            }
+        }
+        if let Some(path) = path {
+            relative_path(path)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn diff_in_repository(
+        &self,
+        repo: &ScopedRepository,
+        source: &DiffSource,
+    ) -> Result<Vec<u8>> {
         let bytes = match (repo.item.kind, source) {
             (Kind::Git, DiffSource::Index { path }) => {
-                selected_path(&repo, path)?;
+                selected_path(repo, path)?;
                 self.git(
-                    &repo,
+                    repo,
                     &[
                         "diff",
                         "--no-ext-diff",
@@ -977,8 +1033,8 @@ impl Workbench {
                 )?
             }
             (Kind::Git, DiffSource::Worktree { path }) => {
-                let selected = selected_path(&repo, path)?;
-                let changes = self.read_status(&repo)?;
+                let selected = selected_path(repo, path)?;
+                let changes = self.read_status(repo)?;
                 if changes
                     .changes
                     .iter()
@@ -987,7 +1043,7 @@ impl Workbench {
                     read_file(&selected, MAX_TEXT)?
                 } else {
                     self.git(
-                        &repo,
+                        repo,
                         &[
                             "diff",
                             "--no-ext-diff",
@@ -1016,11 +1072,11 @@ impl Workbench {
                     relative_path(path)?;
                     args.push(path);
                 }
-                self.git(&repo, &args, MAX_TEXT)?
+                self.git(repo, &args, MAX_TEXT)?
             }
             (Kind::Svn, DiffSource::Worktree { path }) => {
-                let selected = selected_path(&repo, path)?;
-                let changes = self.read_status(&repo)?;
+                let selected = selected_path(repo, path)?;
+                let changes = self.read_status(repo)?;
                 if changes
                     .changes
                     .iter()
@@ -1029,7 +1085,7 @@ impl Workbench {
                     read_file(&selected, MAX_TEXT)?
                 } else {
                     self.svn(
-                        &repo,
+                        repo,
                         &["diff", "--internal-diff", "--", &format!("./{path}")],
                         MAX_TEXT,
                     )?
@@ -1041,13 +1097,13 @@ impl Workbench {
                 let revisions = format!("{base}:{target}");
                 let location = match path {
                     Some(path) => {
-                        selected_path(&repo, path)?;
+                        selected_path(repo, path)?;
                         svn_path(path)
                     }
                     None => ".".into(),
                 };
                 self.svn(
-                    &repo,
+                    repo,
                     &["diff", "--internal-diff", "-r", &revisions, "--", &location],
                     MAX_TEXT,
                 )?
@@ -1180,6 +1236,58 @@ impl Workbench {
         }
         if (paths.is_empty() && !amend) || paths.len() > MAX_SELECTION {
             return Err("Select between 1 and 256 changed files".into());
+        }
+        if let WriteAction::SvnChangelist { name, .. } = action {
+            if repo.item.kind != Kind::Svn
+                || name.as_ref().is_some_and(|name| {
+                    name.is_empty()
+                        || name.len() > 128
+                        || name.starts_with('-')
+                        || name.trim() != name
+                        || name.chars().any(char::is_control)
+                })
+            {
+                return Err("Choose SVN files and a valid changelist name".into());
+            }
+            let mut current = Vec::with_capacity(paths.len());
+            let mut unique = std::collections::HashSet::new();
+            for path in paths {
+                let selected = selected_path(repo, path)?;
+                let metadata =
+                    fs::symlink_metadata(&selected).map_err(|_| "The selected file is missing")?;
+                if !metadata.is_file() || !unique.insert(path) {
+                    return Err("Choose distinct SVN working files".into());
+                }
+                let location = svn_path(path);
+                let xml = self.svn(
+                    repo,
+                    &[
+                        "status",
+                        "--xml",
+                        "--verbose",
+                        "--depth",
+                        "empty",
+                        "--ignore-externals",
+                        "--",
+                        &location,
+                    ],
+                    MAX_TEXT,
+                )?;
+                let old = svn_changes(utf8(&xml)?)?
+                    .into_iter()
+                    .find(|change| change.path == *path)
+                    .filter(|change| !change.untracked && change.revision.is_some())
+                    .ok_or("The selected file is not tracked by SVN")?;
+                if name.is_none() && old.changelist.is_none() {
+                    return Err(
+                        "Each selected file must belong to a changelist before removal".into(),
+                    );
+                }
+                current.push(old);
+            }
+            let state = serde_json::to_vec(&(action, &status.version, &status.branch, current))
+                .map_err(|_| "Invalid SVN changelist state")?;
+            return Ok(Sha256::digest(state).into());
         }
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(action).map_err(|_| "Invalid write request")?);
@@ -1422,6 +1530,14 @@ impl Workbench {
                 }
                 WriteAction::Commit { message, .. } => {
                     vec!["commit", "--depth", "empty", "-m", message.as_str(), "--"]
+                }
+                WriteAction::SvnChangelist {
+                    name: Some(name), ..
+                } => {
+                    vec!["changelist", "--depth", "empty", "--", name]
+                }
+                WriteAction::SvnChangelist { name: None, .. } => {
+                    vec!["changelist", "--depth", "empty", "--remove", "--"]
                 }
                 _ => return Err("Unsupported SVN operation".into()),
             };
@@ -1719,6 +1835,8 @@ fn git_changes(bytes: &[u8]) -> Result<Vec<Change>> {
                 worktree: flags[1..].into(),
                 untracked: flags == "??",
                 conflicted: matches!(flags, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"),
+                changelist: None,
+                revision: None,
             })
         })
         .collect()
@@ -1761,6 +1879,8 @@ struct SvnPropertyTarget {
 
 #[derive(Deserialize)]
 struct SvnTarget {
+    #[serde(rename = "@name")]
+    name: Option<String>,
     #[serde(rename = "entry", default)]
     entries: Vec<SvnEntry>,
 }
@@ -1775,6 +1895,8 @@ struct SvnEntry {
 
 #[derive(Deserialize)]
 struct SvnWorkingStatus {
+    #[serde(rename = "@revision")]
+    revision: Option<String>,
     #[serde(rename = "@item")]
     item: String,
     #[serde(rename = "@props")]
@@ -1787,17 +1909,23 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
     let status: SvnStatus =
         quick_xml::de::from_str(raw).map_err(|_| "Unexpected SVN status format")?;
     let mut changes = Vec::new();
-    for entry in status
+    for (changelist, entry) in status
         .targets
         .into_iter()
         .chain(status.changelists)
-        .flat_map(|entry| entry.entries)
+        .flat_map(|target| {
+            target
+                .entries
+                .into_iter()
+                .map(move |entry| (target.name.clone(), entry))
+        })
     {
         let path = if cfg!(windows) {
             entry.path.replace('\\', "/")
         } else {
             entry.path
         };
+        let path = path.strip_prefix("./").map(str::to_owned).unwrap_or(path);
         if path == "." || matches!(entry.status.item.as_str(), "external" | "ignored") {
             continue;
         }
@@ -1814,8 +1942,11 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
             conflicted: entry.status.tree_conflicted
                 || entry.status.item == "conflicted"
                 || entry.status.properties == "conflicted",
+            changelist,
+            revision: entry.status.revision,
         });
     }
+    changes.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(changes)
 }
 
@@ -2087,12 +2218,13 @@ pub(crate) mod tests {
     }
 
     fn stage_or_commit(workbench: &Workbench, repository: &str, action: WriteAction) {
+        let label = action.label();
         let approved = workbench
             .prepare_write(repository, action)
             .expect("approved write");
         workbench
             .execute_write(&approved.id)
-            .expect("write completed");
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert!(
             workbench.execute_write(&approved.id).is_err(),
             "approval may be consumed once"
@@ -2402,6 +2534,37 @@ pub(crate) mod tests {
         assert_eq!(info.revision, "1");
         assert_eq!(info.kind, "file");
         assert!(workbench.svn_path_info(repo, "../alpha.txt").is_err());
+        let changelist = || WriteAction::SvnChangelist {
+            paths: vec!["alpha.txt".into()],
+            name: Some("fixture selections".into()),
+        };
+        let stale = workbench.prepare_write(repo, changelist()).unwrap();
+        run_fixture("svn", &workspace, &["changelist", "elsewhere", "alpha.txt"]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        stage_or_commit(&workbench, repo, changelist());
+        fs::write(workspace.join("alpha.txt"), "change on the list\n").unwrap();
+        let changes = workbench.status(repo).unwrap().changes;
+        assert!(changes.iter().any(|change| change.path == "alpha.txt"
+            && change.changelist.as_deref() == Some("fixture selections")));
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.path == "keep.txt" && change.changelist.is_none())
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::SvnChangelist {
+                paths: vec!["alpha.txt".into()],
+                name: None,
+            },
+        );
+        let changes = workbench.status(repo).unwrap().changes;
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.path == "alpha.txt" && change.changelist.is_none())
+        );
         run_fixture(
             "svn",
             &workspace,

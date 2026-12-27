@@ -30,6 +30,7 @@ export interface Change {
   worktree: string
   untracked: boolean
   conflicted: boolean
+  changelist?: string
 }
 export interface ChangeSet { changes: Change[]; version: string; branch: string }
 export interface HistoryItem { id: string; author: string; date: string; message: string }
@@ -58,6 +59,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add
   | { type: 'createReference' | 'deleteReference'; kind: RefKind; name: string; revision: string }
   | { type: 'switchBranch'; name: string; revision: string }
   | { type: 'svnIgnore'; value: string | null }
+  | { type: 'svnChangelist'; paths: string[]; name: string | null }
 export interface WriteApproval {
   id: string; repository: string; action: WriteAction; version: string; patch: string | null; affectedPaths: string[]
 }

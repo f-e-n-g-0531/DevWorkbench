@@ -55,7 +55,7 @@ pub enum Kind {
     Svn,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Repository {
     pub id: String,
@@ -64,7 +64,7 @@ pub struct Repository {
     pub path: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ScopedRepository {
     pub item: Repository,
     pub directory: PathBuf,
@@ -553,22 +553,31 @@ impl Workbench {
             .into_iter()
             .find(|candidate| candidate.item.id == id)
             .ok_or("Repository selection expired")?;
-        let workspace_path = canonical_unlinked(&active.directory)?;
-        let repository_path = canonical_unlinked(&repository.directory)?;
-        let marker = repository_path.join(match repository.item.kind {
+        repository.verify_in(&active.directory, &active.identity)?;
+        Ok(repository)
+    }
+}
+
+impl ScopedRepository {
+    pub(crate) fn verify_in(&self, directory: &Path, identity: &str) -> Result<()> {
+        let workspace_path = canonical_unlinked(directory)?;
+        let repository_path = canonical_unlinked(&self.directory)?;
+        let marker = repository_path.join(match self.item.kind {
             Kind::Git => ".git",
             Kind::Svn => ".svn",
         });
         if !repository_path.starts_with(&workspace_path)
-            || directory_identity(&workspace_path)? != active.identity
-            || directory_identity(&repository_path)? != repository.identity
-            || directory_identity(&marker)? != repository.metadata_identity
+            || directory_identity(&workspace_path)? != identity
+            || directory_identity(&repository_path)? != self.identity
+            || directory_identity(&marker)? != self.metadata_identity
         {
             return Err("The selected repository has moved or changed identity".into());
         }
-        Ok(repository)
+        Ok(())
     }
+}
 
+impl Workbench {
     pub(crate) fn record(&self, kind: Kind, action: &str, succeeded: bool) -> Result<()> {
         let kind = match kind {
             Kind::Git => "git",
