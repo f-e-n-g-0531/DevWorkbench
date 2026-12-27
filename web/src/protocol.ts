@@ -71,6 +71,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'editLines'; operation: 'stage' | 'unstage' | 'restore'; paths: string[]; lines: number[]; sha256: string }
   | { type: 'createReference' | 'deleteReference'; kind: RefKind; name: string; revision: string }
   | { type: 'switchBranch'; name: string; revision: string }
+  | { type: 'renameBranch'; name: string; newName: string; revision: string }
   | { type: 'svnIgnore'; value: string | null }
   | { type: 'svnChangelist'; paths: string[]; name: string | null }
   | { type: 'svnUpdate'; paths: string[]; target: string }

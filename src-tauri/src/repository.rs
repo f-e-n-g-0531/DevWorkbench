@@ -207,6 +207,12 @@ pub enum WriteAction {
         name: String,
         revision: String,
     },
+    #[serde(rename_all = "camelCase")]
+    RenameBranch {
+        name: String,
+        new_name: String,
+        revision: String,
+    },
     SvnIgnore {
         value: Option<String>,
     },
@@ -258,6 +264,7 @@ impl WriteAction {
             Self::CreateReference { .. } => "createReference",
             Self::DeleteReference { .. } => "deleteReference",
             Self::SwitchBranch { .. } => "switchBranch",
+            Self::RenameBranch { .. } => "renameBranch",
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
             Self::SvnUpdate { .. } => "svnUpdate",
@@ -288,6 +295,7 @@ impl WriteAction {
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
             | Self::SwitchBranch { .. }
+            | Self::RenameBranch { .. }
             | Self::SvnIgnore { .. } => &[],
         }
     }
@@ -425,33 +433,14 @@ impl Workbench {
                 name,
                 revision,
             } => (*kind, name, revision),
-            WriteAction::SwitchBranch { name, revision } => (RefKind::Branch, name, revision),
+            WriteAction::SwitchBranch { name, revision }
+            | WriteAction::RenameBranch { name, revision, .. } => (RefKind::Branch, name, revision),
             _ => return Ok(None),
         };
-        if repo.item.kind != Kind::Git
-            || name.is_empty()
-            || name.len() > 255
-            || name.starts_with('-')
-            || matches!(name.as_str(), "HEAD" | "@" | "FETCH_HEAD" | "ORIG_HEAD")
-            || validate_git_revision(revision).is_err()
-        {
+        if repo.item.kind != Kind::Git || validate_git_revision(revision).is_err() {
             return Err("Choose a valid Git reference name and full object ID".into());
         }
-        let reference = format!("{}{name}", kind.namespace());
-        self.git(repo, &["check-ref-format", &reference], 256)
-            .map_err(|_| "Invalid Git reference name")?;
-        let mut path = repo.directory.join(".git");
-        for part in reference.split('/') {
-            path.push(part);
-            match fs::symlink_metadata(&path) {
-                Ok(metadata) if is_link(&metadata) => {
-                    return Err("Linked Git references are unavailable".into());
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(_) => return Err("Cannot inspect the Git reference".into()),
-            }
-        }
+        let reference = self.checked_git_ref_name(repo, kind, name)?;
         let entries = self.read_git_refs(repo, &[&reference])?;
         let existing = entries.iter().find(|entry| entry.name == reference);
         if matches!(action, WriteAction::CreateReference { .. }) {
@@ -473,6 +462,33 @@ impl Workbench {
             let entry = existing
                 .filter(|entry| entry.revision == *revision && !entry.symbolic)
                 .ok_or("The Git reference changed or is symbolic")?;
+            if let WriteAction::RenameBranch { new_name, .. } = action {
+                let target = self.checked_git_ref_name(repo, RefKind::Branch, new_name)?;
+                if fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok() {
+                    return Err("Branch rename is unavailable in a shared worktree".into());
+                }
+                let refs = self.read_git_refs(repo, &["refs/heads"])?;
+                let target_lower = target.to_lowercase();
+                if refs.iter().any(|entry| {
+                    let existing = entry.name.to_lowercase();
+                    existing == target_lower
+                        || existing
+                            .strip_prefix(&target_lower)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                        || target_lower
+                            .strip_prefix(&existing)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                }) {
+                    return Err("The new branch name conflicts with an existing branch".into());
+                }
+                for item in [
+                    &format!("logs/{reference}"),
+                    &format!("logs/{target}"),
+                    "logs/HEAD",
+                ] {
+                    normal_git_metadata(&repo.directory, item)?;
+                }
+            }
             if matches!(kind, RefKind::Branch)
                 && matches!(action, WriteAction::DeleteReference { .. })
             {
@@ -490,6 +506,26 @@ impl Workbench {
             }
         }
         Ok(Some(reference))
+    }
+
+    fn checked_git_ref_name(
+        &self,
+        repo: &ScopedRepository,
+        kind: RefKind,
+        name: &str,
+    ) -> Result<String> {
+        if name.is_empty()
+            || name.len() > 255
+            || name.starts_with('-')
+            || matches!(name, "HEAD" | "@" | "FETCH_HEAD" | "ORIG_HEAD")
+        {
+            return Err("Choose a valid Git reference name".into());
+        }
+        let reference = format!("{}{name}", kind.namespace());
+        self.git(repo, &["check-ref-format", &reference], 256)
+            .map_err(|_| "Invalid Git reference name")?;
+        normal_git_metadata(&repo.directory, &reference)?;
+        Ok(reference)
     }
 
     fn branch_switch_paths(
@@ -1420,6 +1456,12 @@ impl Workbench {
             self.branch_switch_paths(repo, status, action)?;
             let state = serde_json::to_vec(&(reference, action, &status.version, &status.branch))
                 .map_err(|_| "Invalid Git reference state")?;
+            if matches!(action, WriteAction::RenameBranch { .. }) {
+                let mut hash = Sha256::new();
+                hash.update(state);
+                hash.update(read_file(&repo.directory.join(".git/config"), 128 * 1024)?);
+                return Ok(hash.finalize().into());
+            }
             return Ok(Sha256::digest(state).into());
         }
         if let WriteAction::SvnIgnore { value } = action {
@@ -1777,6 +1819,9 @@ impl Workbench {
                         MAX_TEXT,
                     )?;
                 }
+                WriteAction::RenameBranch { name, new_name, .. } => {
+                    self.git(repo, &["branch", "--move", "--", name, new_name], MAX_TEXT)?;
+                }
                 _ => return Err("Unsupported Git reference operation".into()),
             }
             return Ok(());
@@ -1966,6 +2011,26 @@ impl Workbench {
             .args(arguments);
         output(command, maximum)
     }
+}
+
+fn normal_git_metadata(directory: &Path, location: &str) -> Result<()> {
+    let mut path = directory.join(".git");
+    for part in location.split('/') {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if is_link(&metadata)
+                    || (metadata.is_file() && crate::workspace::is_shared_file(&metadata))
+                    || (!metadata.is_dir() && !metadata.is_file()) =>
+            {
+                return Err("Linked or special Git metadata is unavailable".into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return Err("Cannot inspect the Git metadata".into()),
+        }
+    }
+    Ok(())
 }
 
 fn git_hook_override(root: &Path) -> OsString {
@@ -3391,6 +3456,72 @@ pub(crate) mod tests {
         assert_eq!(read_file(&source, 100).unwrap(), b"sample");
         fs::hard_link(&source, &linked).unwrap();
         assert!(read_file(&linked, 100).is_err());
+    }
+
+    #[test]
+    fn git_renames_the_confirmed_branch_and_preserves_its_upstream() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init", "-b", "initial"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        fs::write(repo.join("file.txt"), "original\n").unwrap();
+        run_fixture("git", &repo, &["add", "file.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "first"]);
+        run_fixture("git", &repo, &["branch", "existing"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["remote", "add", "origin", "../unused-local-remote"],
+        );
+        run_fixture(
+            "git",
+            &repo,
+            &["update-ref", "refs/remotes/origin/initial", "HEAD"],
+        );
+        run_fixture(
+            "git",
+            &repo,
+            &["branch", "--set-upstream-to=origin/initial", "initial"],
+        );
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = workbench.open_workspace(&repo).unwrap();
+        let id = &opened.repositories[0].id;
+        let revision = workbench.status(id).unwrap().version;
+        let rename = |target: &str| WriteAction::RenameBranch {
+            name: "initial".into(),
+            new_name: target.into(),
+            revision: revision.clone(),
+        };
+        assert!(workbench.prepare_write(id, rename("existing/sub")).is_err());
+        assert!(workbench.prepare_write(id, rename("-unsafe")).is_err());
+        let stale = workbench
+            .prepare_write(id, rename("renamed/topic"))
+            .unwrap();
+        run_fixture("git", &repo, &["config", "user.name", "Changed fixture"]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        stage_or_commit(&workbench, id, rename("renamed/topic"));
+        let status = workbench.status(id).unwrap();
+        assert_eq!(status.branch, "renamed/topic");
+        assert_eq!(status.version, revision);
+        assert!(status.changes.is_empty());
+        let refs = workbench.git_references(id).unwrap();
+        assert!(refs.iter().all(|entry| entry.name != "refs/heads/initial"));
+        assert!(
+            refs.iter()
+                .any(|entry| entry.name == "refs/heads/renamed/topic"
+                    && entry.upstream == "refs/remotes/origin/initial")
+        );
+        assert!(refs.iter().any(|entry| entry.name == "refs/heads/existing"));
+        assert_eq!(
+            fs::read_to_string(repo.join("file.txt")).unwrap(),
+            "original\n"
+        );
     }
 
     #[test]

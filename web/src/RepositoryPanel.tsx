@@ -82,6 +82,7 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
   branch: string; version: string
 }) {
   const [items, setItems] = useState<GitReference[] | null>(null)
+  const [rename, setRename] = useState<{ name: string; revision: string } | null>(null)
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(150)
   useEffect(() => {
@@ -122,6 +123,8 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
           {!active && !item.symbolic && local && <button onClick={() => onPrepare({
             type: 'switchBranch', name, revision: item.revision,
           })}>{t('切换…', 'Switch…')}</button>}
+          {!item.symbolic && local && <button onClick={() => setRename({ name, revision: item.revision })}>
+            {t('重命名…', 'Rename…')}</button>}
           {!active && !item.symbolic && (local || tag) && <button onClick={() => onPrepare({
             type: 'deleteReference', kind: local ? 'branch' : 'tag', name, revision: item.revision,
           })}>{t('删除…', 'Delete…')}</button>}
@@ -129,6 +132,20 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
       })}
       {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
     </div>
+    {rename && <form key={rename.name} onSubmit={event => {
+      event.preventDefault()
+      const newName = String(new FormData(event.currentTarget).get('newName'))
+      onPrepare({ type: 'renameBranch', ...rename, newName })
+    }}>
+      <p>{t('重命名本地分支', 'Rename local branch')} <code>{rename.name}</code></p>
+      <label className="field">{t('新分支名', 'New branch name')}
+        <input name="newName" required maxLength={255}/>
+      </label>
+      <div className="dialog-actions">
+        <button type="button" onClick={() => setRename(null)}>{t('取消', 'Cancel')}</button>
+        <button type="submit">{t('核对重命名…', 'Review rename…')}</button>
+      </div>
+    </form>}
     <form onSubmit={create}>
       <label className="field">{t('引用类型', 'Reference type')}<select name="kind">
         <option value="branch">{t('本地分支', 'Local branch')}</option>

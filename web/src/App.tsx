@@ -433,6 +433,7 @@ export function App() {
     createReference: t('新建 Git 引用', 'Create Git reference'),
     deleteReference: t('删除 Git 引用', 'Delete Git reference'),
     switchBranch: t('切换 Git 分支', 'Switch Git branch'),
+    renameBranch: t('重命名 Git 分支', 'Rename Git branch'),
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
     svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
     svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
@@ -840,8 +841,11 @@ export function App() {
         {approval.action.type === 'stopTracking' && <p>{t('保留磁盘上的文件，并在 Git 暂存区记录删除。',
           'Keep the files on disk and stage their removal from Git.')}</p>}
         {'revision' in approval.action && <p><code>{
-          approval.action.type === 'switchBranch' || approval.action.kind === 'branch' ? 'refs/heads/' : 'refs/tags/'
+          approval.action.type === 'switchBranch' || approval.action.type === 'renameBranch'
+            || approval.action.kind === 'branch' ? 'refs/heads/' : 'refs/tags/'
         }{approval.action.name} · {approval.action.revision}</code></p>}
+        {approval.action.type === 'renameBranch' &&
+          <p>{t('新引用', 'New reference')} <code>refs/heads/{approval.action.newName}</code></p>}
         {approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'svnIgnore' && <>
           <p><code>./ · svn:ignore</code></p>
