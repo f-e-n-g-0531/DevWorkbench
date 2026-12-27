@@ -976,17 +976,55 @@ impl Workbench {
         maximum: usize,
     ) -> Result<Vec<u8>> {
         let repo = self.repository(id)?;
+        self.git_committed_file(&repo, revision, path, maximum)
+    }
+
+    fn git_committed_file(
+        &self,
+        repo: &ScopedRepository,
+        revision: &str,
+        path: &str,
+        maximum: usize,
+    ) -> Result<Vec<u8>> {
         if repo.item.kind != Kind::Git {
             return Err("Choose a Git repository".into());
         }
         relative_path(path)?;
         validate_git_revision(revision)?;
-        let kind = self.git(&repo, &["cat-file", "-t", revision], 64)?;
+        let kind = self.git(repo, &["cat-file", "-t", revision], 64)?;
         if kind != b"commit\n" && kind != b"commit\r\n" {
             return Err("Choose a Git commit for the file".into());
         }
-        self.git_file_at(&repo, path, Some(revision), maximum)?
+        self.git_file_at(repo, path, Some(revision), maximum)?
             .ok_or_else(|| "No file exists at the selected Git revision".into())
+    }
+
+    pub fn git_file_blame(&self, id: &str, revision: &str, path: &str) -> Result<Diff> {
+        let repo = self.repository(id)?;
+        let file = self.git_committed_file(&repo, revision, path, MAX_TEXT)?;
+        if file.contains(&0) || std::str::from_utf8(&file).is_err() {
+            return Err("Line history requires a UTF-8 text file".into());
+        }
+        let output = self.git(
+            &repo,
+            &[
+                "blame",
+                "--no-progress",
+                "--date=short",
+                "--encoding=UTF-8",
+                "--root",
+                "-l",
+                revision,
+                "--",
+                path,
+            ],
+            MAX_STATUS,
+        )?;
+        Ok(Diff {
+            text: utf8(&output)?.into(),
+            encoding: "UTF-8",
+            sha256: None,
+        })
     }
 
     fn git_preview_side(
@@ -2960,6 +2998,17 @@ pub(crate) mod tests {
         assert_eq!(workbench.status(id).unwrap().branch, "next");
         assert_eq!(fs::read_to_string(repo.join("file.txt")).unwrap(), "new\n");
         let history = workbench.history(id, 0, Some("file.txt")).unwrap();
+        let original = workbench
+            .git_file_blame(id, &history[1].id, "file.txt")
+            .unwrap();
+        let changed = workbench
+            .git_file_blame(id, &history[0].id, "file.txt")
+            .unwrap();
+        assert!(original.text.starts_with(&history[1].id));
+        assert!(original.text.contains("original"));
+        assert!(changed.text.starts_with(&history[0].id));
+        assert!(changed.text.contains("new"));
+        assert!(workbench.git_file_blame(id, "HEAD", "file.txt").is_err());
         let details = workbench
             .revision_details(id, &history[0].id, Some(&history[1].id))
             .unwrap();

@@ -14,6 +14,7 @@ fn main() {
         "import_legacy",
         "repository_status",
         "git_references",
+        "git_file_blame",
         "svn_path_info",
         "svn_list",
         "svn_file_preview",

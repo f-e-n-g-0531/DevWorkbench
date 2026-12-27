@@ -124,6 +124,19 @@ async fn git_references(state: State<'_, Arc<Workbench>>, id: String) -> Result<
 }
 
 #[tauri::command]
+async fn git_file_blame(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    revision: String,
+    path: String,
+) -> Result<Diff> {
+    run_local(state, move |workbench| {
+        workbench.git_file_blame(&id, &revision, &path)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn svn_path_info(
     state: State<'_, Arc<Workbench>>,
     id: String,
@@ -443,6 +456,7 @@ pub fn run() {
             import_legacy,
             repository_status,
             git_references,
+            git_file_blame,
             svn_path_info,
             svn_list,
             svn_file_preview,

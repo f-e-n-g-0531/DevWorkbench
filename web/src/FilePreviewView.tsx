@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, type DiffSource, type ExportSource, type FilePreview, type FileSide, type TextEncoding } from './protocol'
+import { api, type Diff, type DiffSource, type ExportSource, type FilePreview, type FileSide, type TextEncoding } from './protocol'
 import { DiffView } from './DiffView'
 
 type Translate = (zh: string, en: string) => string
@@ -51,6 +51,9 @@ export function FilePreviewView({ id, source, t, onExport }: {
   const [error, setError] = useState('')
   const [imageMode, setImageMode] = useState<ImageMode>('sideBySide')
   const [amount, setAmount] = useState(50)
+  const [traceRevision, setTraceRevision] = useState<string | null>(null)
+  const [trace, setTrace] = useState<Diff | null>(null)
+  const [traceError, setTraceError] = useState('')
   useEffect(() => {
     let current = true
     void api.preview(id, source, encoding).then(
@@ -59,6 +62,21 @@ export function FilePreviewView({ id, source, t, onExport }: {
     )
     return () => { current = false }
   }, [id, source, encoding])
+  useEffect(() => {
+    if (!traceRevision || !source.path) return
+    let current = true
+    void api.gitFileBlame(id, traceRevision, source.path).then(
+      result => { if (current) setTrace(result) },
+      cause => { if (current) setTraceError(String(cause)) },
+    )
+    return () => { current = false }
+  }, [id, source, traceRevision])
+
+  function toggleTrace(revision: string) {
+    setTrace(null)
+    setTraceError('')
+    setTraceRevision(current => current === revision ? null : revision)
+  }
 
   const [left, right] = preview?.sides ?? [null, null]
   const leftTitle = source.type === 'worktree' ? t('暂存区或 SVN 基线', 'Index or SVN base')
@@ -72,28 +90,35 @@ export function FilePreviewView({ id, source, t, onExport }: {
     ['wipe', t('擦拭', 'Wipe')], ['difference', t('差异高亮', 'Highlight differences')],
   ]
   const historicalFiles = onExport && source.type === 'compare' && source.path && preview
-    ? [{ side: left, revision: source.base, title: t('另存基线 A…', 'Save base A as…') },
-      { side: right, revision: source.target, title: t('另存目标 B…', 'Save target B as…') }]
-      .flatMap(({ side, revision, title }) => side && source.path ? [{
-        title, source: { type: 'gitFile', repositoryId: id, revision, path: source.path, sha256: side.sha256 } as const,
+    ? [{ side: left, revision: source.base, key: 'A' }, { side: right, revision: source.target, key: 'B' }]
+      .flatMap(({ side, revision, key }) => side && source.path ? [{
+        key, side, source: { type: 'gitFile', repositoryId: id, revision, path: source.path, sha256: side.sha256 } as const,
       }] : [])
     : []
 
   return <>
     <div className="preview-toolbar">
-      <label>{t('文本编码', 'Text encoding')} <select value={encoding} onChange={event => {
+      <label>{t('文本编码', 'Text encoding')} <select value={encoding} disabled={Boolean(traceRevision)} onChange={event => {
         setPreview(null)
         setError('')
         setEncoding(event.target.value as TextEncoding)
       }}>{encodings.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      {historicalFiles.map(file => <button key={file.title} onClick={() => onExport?.(file.source)}>{file.title}</button>)}
-      {images && modes.map(([mode, label]) =>
+      {historicalFiles.map(file => <button key={file.key} onClick={() => onExport?.(file.source)}>
+        {t('另存', 'Save')} {file.key}…
+      </button>)}
+      {historicalFiles.filter(file => file.side.content.kind === 'text').map(file =>
+        <button key={'trace' + file.key} aria-pressed={traceRevision === file.source.revision}
+          onClick={() => toggleTrace(file.source.revision)}>{t('逐行追踪', 'Line history')} {file.key}</button>)}
+      {!traceRevision && images && modes.map(([mode, label]) =>
         <button key={mode} aria-pressed={imageMode === mode} onClick={() => setImageMode(mode)}>{label}</button>)}
-      {images && (imageMode === 'overlay' || imageMode === 'wipe') &&
+      {!traceRevision && images && (imageMode === 'overlay' || imageMode === 'wipe') &&
         <input type="range" min={0} max={100} value={amount} aria-label={t('叠加量', 'Overlay amount')}
           onChange={event => setAmount(Number(event.target.value))}/>}
     </div>
-    {error ? <p className="error" role="alert">{error}</p> : !preview ? <p className="muted">
+    {traceRevision ? (traceError ? <p className="error" role="alert">{traceError}</p>
+      : trace ? <DiffView diff={trace} layout="unified"/>
+        : <p role="status">{t('正在读取逐行追踪…', 'Loading line history…')}</p>)
+      : error ? <p className="error" role="alert">{error}</p> : !preview ? <p className="muted">
       {t('正在读取文件预览…', 'Loading the file preview…')}
     </p> : images && imageMode !== 'sideBySide' ?
       <div className="image-comparison">

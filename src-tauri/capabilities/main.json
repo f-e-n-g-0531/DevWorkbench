@@ -16,6 +16,7 @@
     "allow-import-legacy",
     "allow-repository-status",
     "allow-git-references",
+    "allow-git-file-blame",
     "allow-svn-path-info",
     "allow-svn-list",
     "allow-svn-file-preview",
