@@ -18,6 +18,8 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   const [output, setOutput] = useState<string[]>([])
   const [outputId, setOutputId] = useState('')
   const [busy, setBusy] = useState(false)
+  const [running, setRunning] = useState<string | null>(null)
+  const [pausing, setPausing] = useState(false)
   const [message, setMessage] = useState('')
   const [exclusions, setExclusions] = useState({ review: '', report: '' })
   const [projects, setProjects] = useState([{ repositoryId: repositoryId ?? '', base: '', target: '' }])
@@ -98,17 +100,29 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   }
 
   function confirm() {
-    if (!approval) return
+    if (!approval || busy) return
     const id = approval.id
     setApproval(null)
+    setRunning(id)
+    setPausing(false)
     void run(async () => {
-      const result = await api.executeAi(id)
-      setOutput(result.parts)
-      setOutputId(result.id)
-      setMessage(result.incomplete
-        ? t('请求中断。以相同配置和范围再次准备，可从未成功的批次继续。', 'Request interrupted. Prepare the same scope and settings to resume.')
-        : t('已完成', 'Completed'))
+      try {
+        const result = await api.executeAi(id)
+        setOutput(result.parts)
+        setOutputId(result.id)
+        setMessage(result.paused
+          ? t('已暂停。再次核对相同范围可继续。', 'Paused. Review the same scope to resume.')
+          : result.incomplete
+            ? t('请求中断。以相同配置和范围再次准备，可从未成功的批次继续。', 'Request interrupted. Prepare the same scope and settings to resume.')
+            : t('已完成', 'Completed'))
+      } finally { setRunning(null) }
     })
+  }
+
+  async function pause(id: string) {
+    setPausing(true)
+    try { await api.pauseAi(id) }
+    catch (error) { setPausing(false); onError(error) }
   }
 
   function setProject(index: number, key: 'repositoryId' | 'base' | 'target', value: string) {
@@ -128,7 +142,10 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     {approval.payloads.map((payload, index) => <details key={index}>
       <summary>{t('查看发送原文', 'View outgoing text')} {index + 1}</summary><pre>{payload}</pre>
     </details>)}
-    <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
+    <div className="dialog-actions"><button onClick={() => {
+      setApproval(null)
+      void api.pauseAi(approval.id).catch(onError)
+    }}>{t('取消', 'Cancel')}</button>
       <button className="primary" onClick={confirm}>{t('确认向该服务发送', 'Send to this service')}</button></div>
   </div>
 
@@ -222,7 +239,10 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
         })
       }}>{item.report ? t('报告', 'Report') : t('审查', 'Review')} · {item.model} · {item.completedBatches}/{item.batches}</button>)}
     </div>}
-    {busy && <p role="status">{t('正在处理', 'Working')}</p>}
+    {busy && <p role="status">{pausing && running
+      ? t('等待当前批次结束', 'Waiting for the current batch') : t('正在处理', 'Working')}</p>}
+    {running && <button disabled={pausing} onClick={() => void pause(running)}>
+      {t('当前批次结束后暂停', 'Pause after current batch')}</button>}
     {message && <p role="status">{message}</p>}
     {output.length > 0 && <div className="ai-output">
       {outputId && <button disabled={busy} onClick={() => onExport(workspaceId, outputId)}>{t('另存 Markdown…', 'Save Markdown as…')}</button>}

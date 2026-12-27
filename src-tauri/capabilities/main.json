@@ -37,6 +37,7 @@
     "allow-list-ai-models",
     "allow-prepare-ai",
     "allow-execute-ai",
+    "allow-pause-ai",
     "allow-ai-history",
     "allow-read-ai-result",
     "allow-update-settings",

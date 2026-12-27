@@ -113,7 +113,7 @@ export interface AiApproval {
 }
 export interface AiResult {
   id: string; report: boolean; model: string; completedBatches: number; batches: number
-  parts: string[]; incomplete: boolean
+  parts: string[]; incomplete: boolean; paused: boolean
 }
 export type UpdateChannel = 'release' | 'preview'
 export interface UpdateSettings {
@@ -169,6 +169,7 @@ export const api = {
   prepareAi: (workspaceId: string, scope: AiScope, excludes: string[]) =>
     invoke<AiApproval>('prepare_ai', { workspaceId, scope, excludes }),
   executeAi: (id: string) => invoke<AiResult>('execute_ai', { id }),
+  pauseAi: (id: string) => invoke<boolean>('pause_ai', { id }),
   aiHistory: (workspaceId: string) => invoke<AiResult[]>('ai_history', { workspaceId }),
   readAiResult: (workspaceId: string, id: string) => invoke<string[]>('read_ai_result', { workspaceId, id }),
   updateSettings: () => invoke<UpdateSettings>('update_settings'),

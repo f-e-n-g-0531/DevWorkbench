@@ -400,6 +400,11 @@ async fn execute_ai(state: State<'_, Arc<Workbench>>, id: String) -> Result<ai::
 }
 
 #[tauri::command]
+async fn pause_ai(state: State<'_, Arc<Workbench>>, id: String) -> Result<bool> {
+    run_local(state, move |wb| wb.pause_ai(&id)).await
+}
+
+#[tauri::command]
 async fn ai_history(
     state: State<'_, Arc<Workbench>>,
     workspace_id: String,
@@ -502,6 +507,7 @@ pub fn run() {
             list_ai_models,
             prepare_ai,
             execute_ai,
+            pause_ai,
             ai_history,
             read_ai_result,
             update_settings,

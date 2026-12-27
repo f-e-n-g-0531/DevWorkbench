@@ -1,6 +1,10 @@
 use std::{
     io::Read,
     net::IpAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -105,6 +109,22 @@ pub(crate) struct PendingAi {
     workspace_id: String,
     payloads: Vec<String>,
     report: bool,
+    cancelled: bool,
+}
+
+pub(crate) enum AiRequest {
+    Pending(PendingAi),
+    Running(Arc<AtomicBool>),
+}
+
+struct RunningAi<'a>(&'a Mutex<Option<(String, AiRequest)>>);
+
+impl Drop for RunningAi<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut request) = self.0.lock() {
+            request.take();
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -117,6 +137,7 @@ pub struct AiResult {
     pub batches: usize,
     pub parts: Vec<String>,
     pub incomplete: bool,
+    pub paused: bool,
 }
 
 pub(crate) fn initialize(database: &rusqlite::Connection) -> Result<()> {
@@ -180,7 +201,7 @@ impl Workbench {
         if import && self.ai_settings()?.settings.is_some() {
             return Err("AI is already configured in this data directory".into());
         }
-        self.ai_pending
+        self.ai_request
             .lock()
             .map_err(|_| "AI approval is unavailable")?
             .take();
@@ -411,20 +432,36 @@ impl Workbench {
             payloads: payloads.clone(),
         };
         *self
-            .ai_pending
+            .ai_request
             .lock()
             .map_err(|_| "AI approval is unavailable")? = Some((
             id,
-            PendingAi {
+            AiRequest::Pending(PendingAi {
                 created: Instant::now(),
                 settings,
                 fingerprint,
                 workspace_id,
                 payloads,
                 report,
-            },
+                cancelled: false,
+            }),
         ));
         Ok(approval)
+    }
+
+    pub fn pause_ai(&self, approval_id: &str) -> Result<bool> {
+        let mut request = self
+            .ai_request
+            .lock()
+            .map_err(|_| "AI approval is unavailable")?;
+        let Some((_, state)) = request.as_mut().filter(|(id, _)| id == approval_id) else {
+            return Ok(false);
+        };
+        match state {
+            AiRequest::Pending(pending) => pending.cancelled = true,
+            AiRequest::Running(stop) => stop.store(true, Ordering::Release),
+        }
+        Ok(true)
     }
 
     pub fn execute_ai(&self, approval_id: &str) -> Result<AiResult> {
@@ -432,15 +469,25 @@ impl Workbench {
             .ai_gate
             .lock()
             .map_err(|_| "AI settings are unavailable")?;
-        let (id, pending) = self
-            .ai_pending
-            .lock()
-            .map_err(|_| "AI approval is unavailable")?
-            .take()
-            .ok_or("AI approval has expired")?;
-        if id != approval_id || pending.created.elapsed() > APPROVAL_TTL {
-            return Err("AI approval has expired".into());
-        }
+        let (pending, stop) = {
+            let mut request = self
+                .ai_request
+                .lock()
+                .map_err(|_| "AI approval is unavailable")?;
+            if !request.as_ref().is_some_and(|(id, _)| id == approval_id) {
+                return Err("AI approval has expired".into());
+            }
+            let Some((id, AiRequest::Pending(pending))) = request.take() else {
+                return Err("AI approval has expired".into());
+            };
+            if pending.created.elapsed() > APPROVAL_TTL {
+                return Err("AI approval has expired".into());
+            }
+            let stop = Arc::new(AtomicBool::new(pending.cancelled));
+            *request = Some((id, AiRequest::Running(stop.clone())));
+            (pending, stop)
+        };
+        let _running = RunningAi(&self.ai_request);
         self.require_current(&pending.workspace_id)?;
         let client = client()?;
         let token = self.ai_token()?;
@@ -449,19 +496,17 @@ impl Workbench {
             "INSERT OR IGNORE INTO ai_result(id,workspace,report,model,batches) VALUES(?1,?2,?3,?4,?5)",
             params![pending.fingerprint, pending.workspace_id, pending.report, pending.settings.model, pending.payloads.len() as i64],
         ).map_err(database_error)?;
+        let mut paused = false;
         for (index, payload) in pending.payloads.iter().enumerate().skip(parts.len()) {
             self.require_current(&pending.workspace_id)?;
+            if stop.load(Ordering::Acquire) {
+                paused = true;
+                break;
+            }
             let result = send_batch(&client, &pending.settings, token.as_deref(), payload);
             let Ok(text) = result else {
-                return Ok(AiResult {
-                    id: pending.fingerprint,
-                    report: pending.report,
-                    model: pending.settings.model,
-                    completed_batches: parts.len(),
-                    batches: pending.payloads.len(),
-                    parts,
-                    incomplete: true,
-                });
+                paused = stop.load(Ordering::Acquire);
+                break;
             };
             let mut database = self.db()?;
             let transaction = database.transaction().map_err(database_error)?;
@@ -486,8 +531,9 @@ impl Workbench {
             model: pending.settings.model,
             completed_batches: parts.len(),
             batches: pending.payloads.len(),
+            incomplete: parts.len() != pending.payloads.len(),
             parts,
-            incomplete: false,
+            paused,
         })
     }
 
@@ -530,6 +576,7 @@ impl Workbench {
                     batches: batches as usize,
                     parts: Vec::new(),
                     incomplete: completed != batches,
+                    paused: false,
                 })
             })
             .collect()
@@ -1015,6 +1062,57 @@ mod tests {
             workbench.read_ai_result(&workspace_id, &result.id).unwrap(),
             result.parts
         );
+    }
+
+    #[test]
+    fn report_pause_keeps_the_current_batch_and_blocks_later_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let wb = Arc::new(Workbench::open(&temp.path().join("data")).unwrap());
+        let workspace_id = wb.open_workspace(&workspace).unwrap().current.unwrap().id;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let pending = PendingAi {
+            created: Instant::now(),
+            settings: AiSettings {
+                endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
+                model: "fixture".into(),
+                protocol: Protocol::ChatCompletions,
+                context_tokens: 4096,
+                output_tokens: 256,
+            },
+            fingerprint: "pause-fixture".into(),
+            workspace_id,
+            payloads: vec!["first approved batch".into(), "later approved batch".into()],
+            report: true,
+            cancelled: false,
+        };
+        *wb.ai_request.lock().unwrap() = Some((id.clone(), AiRequest::Pending(pending)));
+        assert!(!wb.pause_ai("unknown").unwrap());
+        assert!(wb.execute_ai("unknown").is_err());
+        let client = wb.clone();
+        let approval = id.clone();
+        let worker = thread::spawn(move || client.execute_ai(&approval).unwrap());
+        let mut stream = accept_request(&listener);
+        let (_, body) = request(&mut stream);
+        assert!(body.to_string().contains("first approved batch"));
+        assert!(wb.pause_ai(&id).unwrap());
+        let response = r#"{"choices":[{"message":{"content":"saved first batch"}}]}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+            response.len(),
+        )
+        .unwrap();
+        let paused = worker.join().unwrap();
+        assert!(paused.paused && paused.incomplete);
+        assert_eq!(paused.parts, ["saved first batch"]);
+        assert_eq!(wb.ai_parts(&paused.id).unwrap(), paused.parts);
+        assert!(listener.accept().is_err());
+        assert!(!wb.pause_ai(&id).unwrap());
+        assert!(wb.execute_ai(&id).is_err());
     }
 
     #[test]

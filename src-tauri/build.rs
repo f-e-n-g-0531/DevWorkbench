@@ -35,6 +35,7 @@ fn main() {
         "list_ai_models",
         "prepare_ai",
         "execute_ai",
+        "pause_ai",
         "ai_history",
         "read_ai_result",
         "update_settings",
