@@ -21,6 +21,14 @@ use crate::workspace::{
 mod git_sync;
 pub use git_sync::{GitRemoteStatus, GitSyncOperation};
 
+#[path = "git_remote_config.rs"]
+mod git_remote_config;
+pub use git_remote_config::{GitRemoteConfiguration, RemoteConfigEdit};
+
+#[cfg(test)]
+#[path = "git_reference_tests.rs"]
+mod git_reference_tests;
+
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const MAX_STATUS: usize = 6 * 1024 * 1024;
 const MAX_SELECTION: usize = 256;
@@ -112,6 +120,8 @@ pub struct GitReference {
     pub revision: String,
     pub upstream: String,
     pub symbolic: bool,
+    pub pinned: bool,
+    pub annotated: bool,
 }
 
 #[derive(Serialize)]
@@ -259,6 +269,30 @@ pub enum WriteAction {
         name: String,
         revision: String,
     },
+    CreateAnnotatedTag {
+        name: String,
+        revision: String,
+        message: String,
+    },
+    PinBranch {
+        reference: Upstream,
+        pinned: bool,
+    },
+    CreateBranchAndSwitch {
+        name: String,
+        revision: String,
+    },
+    TrackBranch {
+        name: String,
+        upstream: Upstream,
+    },
+    FastForwardBranch {
+        upstream: Upstream,
+    },
+    ConfigureRemote {
+        edit: RemoteConfigEdit,
+        configuration: String,
+    },
     SwitchBranch {
         name: String,
         revision: String,
@@ -367,6 +401,12 @@ impl WriteAction {
             Self::Amend { .. } => "amend",
             Self::CreateReference { .. } => "createReference",
             Self::DeleteReference { .. } => "deleteReference",
+            Self::CreateAnnotatedTag { .. } => "createAnnotatedTag",
+            Self::PinBranch { .. } => "pinBranch",
+            Self::CreateBranchAndSwitch { .. } => "createBranchAndSwitch",
+            Self::TrackBranch { .. } => "trackBranch",
+            Self::FastForwardBranch { .. } => "fastForwardBranch",
+            Self::ConfigureRemote { .. } => "configureRemote",
             Self::SwitchBranch { .. } => "switchBranch",
             Self::RenameBranch { .. } => "renameBranch",
             Self::SetUpstream { .. } => "setUpstream",
@@ -405,6 +445,12 @@ impl WriteAction {
             | Self::SvnReverseFile { path, .. } => std::slice::from_ref(path),
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
+            | Self::CreateAnnotatedTag { .. }
+            | Self::PinBranch { .. }
+            | Self::CreateBranchAndSwitch { .. }
+            | Self::TrackBranch { .. }
+            | Self::FastForwardBranch { .. }
+            | Self::ConfigureRemote { .. }
             | Self::SwitchBranch { .. }
             | Self::RenameBranch { .. }
             | Self::SetUpstream { .. }
@@ -429,6 +475,7 @@ pub struct WriteApproval {
     pub repository: String,
     pub action: WriteAction,
     pub version: String,
+    pub branch: String,
     pub patch: Option<String>,
     pub affected_paths: Vec<String>,
 }
@@ -556,7 +603,18 @@ impl Workbench {
 
     pub fn git_references(&self, id: &str) -> Result<Vec<GitReference>> {
         let repo = self.repository(id)?;
-        self.read_git_refs(&repo, &["refs/heads", "refs/remotes", "refs/tags"])
+        let mut refs = self.read_git_refs(&repo, &["refs/heads", "refs/remotes", "refs/tags"])?;
+        let pins = self.branch_pins(&repo)?;
+        for reference in &mut refs {
+            reference.pinned = pins.contains(&reference.name);
+        }
+        Ok(refs)
+    }
+
+    fn branch_pins(&self, repo: &ScopedRepository) -> Result<std::collections::BTreeSet<String>> {
+        Ok(self
+            .setting(&format!("git-branch-pins/{}", repo.item.id))?
+            .unwrap_or_default())
     }
 
     pub fn git_stashes(&self, id: &str) -> Result<Vec<GitStash>> {
@@ -695,7 +753,7 @@ impl Workbench {
         }
         let mut arguments = vec![
             "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
+            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)%00%(objecttype)",
         ];
         arguments.extend_from_slice(prefixes);
         let bytes = self.git(repo, &arguments, MAX_STATUS)?;
@@ -703,7 +761,7 @@ impl Workbench {
             .lines()
             .map(|line| {
                 let fields: Vec<_> = line.split('\0').collect();
-                let [name, revision, upstream, symbolic] = fields.as_slice() else {
+                let [name, revision, upstream, symbolic, object_type] = fields.as_slice() else {
                     return Err("Unexpected Git reference format".into());
                 };
                 Ok(GitReference {
@@ -711,6 +769,8 @@ impl Workbench {
                     revision: (*revision).into(),
                     upstream: (*upstream).into(),
                     symbolic: !symbolic.is_empty(),
+                    pinned: false,
+                    annotated: *object_type == "tag",
                 })
             })
             .collect()
@@ -722,6 +782,44 @@ impl Workbench {
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<Option<String>> {
+        match action {
+            WriteAction::PinBranch { reference, pinned } => {
+                self.checked_branch_reference(repo, reference, false)?;
+                if self.branch_pins(repo)?.contains(&reference.name) == *pinned {
+                    return Err("This branch pin is already in the requested state".into());
+                }
+                return Ok(Some(reference.name.clone()));
+            }
+            WriteAction::FastForwardBranch { upstream } => {
+                self.checked_branch_reference(repo, upstream, true)?;
+                let branch = self.checked_git_ref_name(repo, RefKind::Branch, &status.branch)?;
+                self.checked_branch_reference(
+                    repo,
+                    &Upstream {
+                        name: branch,
+                        revision: status.version.clone(),
+                    },
+                    false,
+                )?;
+                if status.version == upstream.revision {
+                    return Err("The current branch is already at this commit".into());
+                }
+                self.git(
+                    repo,
+                    &[
+                        "merge-base",
+                        "--is-ancestor",
+                        &status.version,
+                        &upstream.revision,
+                    ],
+                    256,
+                )
+                .map_err(|_| "The current branch cannot fast-forward to the selected reference")?;
+                normal_git_metadata(&repo.directory, "ORIG_HEAD")?;
+                return Ok(Some(upstream.name.clone()));
+            }
+            _ => {}
+        }
         let (kind, name, revision) = match action {
             WriteAction::CreateReference {
                 kind,
@@ -736,6 +834,29 @@ impl Workbench {
             WriteAction::SwitchBranch { name, revision }
             | WriteAction::RenameBranch { name, revision, .. }
             | WriteAction::SetUpstream { name, revision, .. } => (RefKind::Branch, name, revision),
+            WriteAction::CreateAnnotatedTag {
+                name,
+                revision,
+                message,
+            } => {
+                if message.trim().is_empty() || message.len() > 8192 || message.contains('\0') {
+                    return Err("Enter an annotation of at most 8 KiB".into());
+                }
+                (RefKind::Tag, name, revision)
+            }
+            WriteAction::CreateBranchAndSwitch { name, revision } => {
+                (RefKind::Branch, name, revision)
+            }
+            WriteAction::TrackBranch { name, upstream } => {
+                self.checked_branch_reference(repo, upstream, true)?;
+                self.require_tracking_mapping(repo, &upstream.name)?;
+                if fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok() {
+                    return Err(
+                        "Creating a tracked branch is unavailable in a shared worktree".into(),
+                    );
+                }
+                (RefKind::Branch, name, &upstream.revision)
+            }
             _ => return Ok(None),
         };
         if repo.item.kind != Kind::Git || validate_git_revision(revision).is_err() {
@@ -744,44 +865,35 @@ impl Workbench {
         let reference = self.checked_git_ref_name(repo, kind, name)?;
         let entries = self.read_git_refs(repo, &[&reference])?;
         let existing = entries.iter().find(|entry| entry.name == reference);
-        if matches!(action, WriteAction::CreateReference { .. }) {
-            if existing.is_some() || !entries.is_empty() {
-                return Err(
-                    "This Git reference already exists or conflicts with an existing name".into(),
-                );
+        if matches!(
+            action,
+            WriteAction::CreateReference { .. }
+                | WriteAction::CreateAnnotatedTag { .. }
+                | WriteAction::CreateBranchAndSwitch { .. }
+                | WriteAction::TrackBranch { .. }
+        ) {
+            self.require_free_git_ref(repo, kind, &reference)?;
+            normal_git_metadata(&repo.directory, &format!("logs/{reference}"))?;
+            if matches!(
+                action,
+                WriteAction::CreateBranchAndSwitch { .. } | WriteAction::TrackBranch { .. }
+            ) {
+                self.require_free_branch_configuration(repo, name)?;
             }
-            let target = format!("{revision}^{{commit}}");
-            let commit = self.git(
-                repo,
-                &["rev-parse", "--verify", "--end-of-options", &target],
-                256,
-            )?;
-            if !utf8(&commit)?.trim().eq_ignore_ascii_case(revision) {
-                return Err("Choose the full ID of a Git commit".into());
-            }
+            self.require_git_commit(repo, revision)?;
         } else {
             let entry = existing
                 .filter(|entry| entry.revision == *revision && !entry.symbolic)
                 .ok_or("The Git reference changed or is symbolic")?;
+            if matches!(action, WriteAction::DeleteReference { .. }) {
+                normal_git_metadata(&repo.directory, &format!("logs/{reference}"))?;
+            }
             if let WriteAction::SetUpstream { upstream, .. } = action {
                 if fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok() {
                     return Err("Changing upstream is unavailable in a shared worktree".into());
                 }
                 if let Some(upstream) = upstream {
-                    if !upstream.name.starts_with("refs/remotes/") || upstream.name.len() > 270 {
-                        return Err("Choose a remote-tracking reference".into());
-                    }
-                    validate_git_revision(&upstream.revision)?;
-                    self.git(repo, &["check-ref-format", &upstream.name], 256)?;
-                    normal_git_metadata(&repo.directory, &upstream.name)?;
-                    let refs = self.read_git_refs(repo, &[&upstream.name])?;
-                    if !refs.iter().any(|item| {
-                        item.name == upstream.name
-                            && item.revision == upstream.revision
-                            && !item.symbolic
-                    }) {
-                        return Err("The remote-tracking reference changed or is symbolic".into());
-                    }
+                    self.checked_branch_reference(repo, upstream, true)?;
                 } else if entry.upstream.is_empty() {
                     return Err("The selected branch has no upstream".into());
                 }
@@ -791,20 +903,8 @@ impl Workbench {
                 if fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok() {
                     return Err("Branch rename is unavailable in a shared worktree".into());
                 }
-                let refs = self.read_git_refs(repo, &["refs/heads"])?;
-                let target_lower = target.to_lowercase();
-                if refs.iter().any(|entry| {
-                    let existing = entry.name.to_lowercase();
-                    existing == target_lower
-                        || existing
-                            .strip_prefix(&target_lower)
-                            .is_some_and(|suffix| suffix.starts_with('/'))
-                        || target_lower
-                            .strip_prefix(&existing)
-                            .is_some_and(|suffix| suffix.starts_with('/'))
-                }) {
-                    return Err("The new branch name conflicts with an existing branch".into());
-                }
+                self.require_free_git_ref(repo, RefKind::Branch, &target)?;
+                self.require_free_branch_configuration(repo, new_name)?;
                 for item in [
                     &format!("logs/{reference}"),
                     &format!("logs/{target}"),
@@ -816,10 +916,15 @@ impl Workbench {
             if matches!(kind, RefKind::Branch)
                 && matches!(action, WriteAction::DeleteReference { .. })
             {
-                if name == &status.branch || repo.directory.join(".git/worktrees").exists() {
+                if name == &status.branch
+                    || fs::symlink_metadata(repo.directory.join(".git/worktrees")).is_ok()
+                {
                     return Err(
                         "Cannot delete an active branch or a branch in a shared worktree".into(),
                     );
+                }
+                if !entry.upstream.is_empty() {
+                    return Err("Remove this branch's upstream before deleting it".into());
                 }
                 self.git(
                     repo,
@@ -832,19 +937,94 @@ impl Workbench {
         Ok(Some(reference))
     }
 
+    fn require_free_git_ref(
+        &self,
+        repo: &ScopedRepository,
+        kind: RefKind,
+        reference: &str,
+    ) -> Result<()> {
+        let target = reference.to_lowercase();
+        let refs = self.read_git_refs(repo, &[kind.namespace().trim_end_matches('/')])?;
+        if refs.iter().any(|entry| {
+            let name = entry.name.to_lowercase();
+            name == target
+                || name
+                    .strip_prefix(&target)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+                || target
+                    .strip_prefix(&name)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        }) || fs::symlink_metadata(repo.directory.join(".git").join(reference)).is_ok()
+        {
+            return Err("The new Git reference conflicts with an existing name".into());
+        }
+        Ok(())
+    }
+
+    fn require_free_branch_configuration(&self, repo: &ScopedRepository, name: &str) -> Result<()> {
+        let raw = self.git(
+            repo,
+            &["config", "--local", "--no-includes", "--null", "--list"],
+            128 * 1024,
+        )?;
+        let prefix = format!("branch.{}.", name.to_lowercase());
+        if utf8(&raw)?.split_terminator('\0').any(|entry| {
+            let key = entry.split_once('\n').map_or(entry, |(key, _)| key);
+            key.rsplit_once('.').is_some_and(|(section, _)| {
+                section.eq_ignore_ascii_case(prefix.trim_end_matches('.'))
+            })
+        }) {
+            return Err("The new branch already has a Git configuration section".into());
+        }
+        Ok(())
+    }
+
+    fn checked_branch_reference(
+        &self,
+        repo: &ScopedRepository,
+        target: &Upstream,
+        remote_only: bool,
+    ) -> Result<()> {
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        if let Some(name) = target
+            .name
+            .strip_prefix("refs/heads/")
+            .filter(|_| !remote_only)
+        {
+            self.checked_git_ref_name(repo, RefKind::Branch, name)?;
+        } else {
+            let tracking = target
+                .name
+                .strip_prefix("refs/remotes/")
+                .filter(|name| name.contains('/'))
+                .ok_or("Choose a remote-tracking branch reference")?;
+            portable_ref_name(tracking)?;
+            self.git(repo, &["check-ref-format", &target.name], 256)
+                .map_err(|_| "Invalid remote-tracking branch name")?;
+            normal_git_metadata(&repo.directory, &target.name)?;
+        }
+        validate_git_revision(&target.revision)?;
+        if !self
+            .read_git_refs(repo, &[&target.name])?
+            .iter()
+            .any(|entry| {
+                entry.name == target.name && entry.revision == target.revision && !entry.symbolic
+            })
+        {
+            return Err("The selected branch changed or is symbolic".into());
+        }
+        self.require_git_commit(repo, &target.revision)
+    }
+
     fn checked_git_ref_name(
         &self,
         repo: &ScopedRepository,
         kind: RefKind,
         name: &str,
     ) -> Result<String> {
-        if name.is_empty()
-            || name.len() > 255
-            || name.starts_with('-')
-            || matches!(name, "HEAD" | "@" | "FETCH_HEAD" | "ORIG_HEAD")
-        {
-            return Err("Choose a valid Git reference name".into());
-        }
+        portable_ref_name(name)?;
         let reference = format!("{}{name}", kind.namespace());
         self.git(repo, &["check-ref-format", &reference], 256)
             .map_err(|_| "Invalid Git reference name")?;
@@ -858,11 +1038,15 @@ impl Workbench {
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<Vec<String>> {
-        let WriteAction::SwitchBranch { name, revision } = action else {
-            return Ok(Vec::new());
+        let revision = match action {
+            WriteAction::SwitchBranch { name, revision } if name != &status.branch => revision,
+            WriteAction::SwitchBranch { .. } => return Err("Choose another Git branch".into()),
+            WriteAction::CreateBranchAndSwitch { revision, .. } => revision,
+            WriteAction::TrackBranch { upstream, .. }
+            | WriteAction::FastForwardBranch { upstream } => &upstream.revision,
+            _ => return Ok(Vec::new()),
         };
         if repo.item.kind != Kind::Git
-            || &status.branch == name
             || validate_git_revision(revision).is_err()
             || status.changes.iter().any(|change| !change.untracked)
             || [
@@ -882,6 +1066,7 @@ impl Workbench {
             );
         }
         validate_git_revision(&status.version)?;
+        normal_git_metadata(&repo.directory, "logs/HEAD")?;
         let bytes = self.git(
             repo,
             &[
@@ -909,6 +1094,7 @@ impl Workbench {
             return Err("The branch changes exceed the confirmation limit".into());
         }
         let mut affected = Vec::with_capacity(entries.len());
+        let mut tracked = Vec::new();
         for [header, path] in entries {
             let modes: Vec<_> = header
                 .trim_start_matches(':')
@@ -933,12 +1119,22 @@ impl Workbench {
                 }
                 Ok(_) => {
                     read_file(&target, 16 * MAX_TEXT)?;
+                    tracked.push(*path);
                 }
                 Err(error)
                     if error.kind() == std::io::ErrorKind::NotFound && *old_mode == "000000" => {}
                 Err(_) => return Err("The selected working files changed".into()),
             }
             affected.push((*path).into());
+        }
+        if !tracked.is_empty() {
+            let mut args = vec!["ls-files", "-v", "-z", "--"];
+            args.extend(tracked.iter().copied());
+            let flags = self.git(repo, &args, MAX_TEXT)?;
+            let flags = utf8(&flags)?.split_terminator('\0').collect::<Vec<_>>();
+            if flags.len() != tracked.len() || !flags.iter().all(|flag| flag.starts_with("H ")) {
+                return Err("The branch change includes a sparse or assume-unchanged path".into());
+            }
         }
         Ok(affected)
     }
@@ -1050,6 +1246,16 @@ impl Workbench {
     }
 
     pub fn history(&self, id: &str, offset: usize, path: Option<&str>) -> Result<Vec<HistoryItem>> {
+        self.reference_history(id, offset, path, None)
+    }
+
+    pub fn reference_history(
+        &self,
+        id: &str,
+        offset: usize,
+        path: Option<&str>,
+        branch: Option<&Upstream>,
+    ) -> Result<Vec<HistoryItem>> {
         let repo = self.repository(id)?;
         if offset >= 1_000 || !offset.is_multiple_of(100) {
             return Err("History page is out of range".into());
@@ -1062,7 +1268,6 @@ impl Workbench {
                 let skip = format!("--skip={offset}");
                 let mut args = vec![
                     "log",
-                    "--all",
                     "--topo-order",
                     "--no-show-signature",
                     "-z",
@@ -1071,8 +1276,16 @@ impl Workbench {
                     &skip,
                     "--format=%H%x00%an%x00%aI%x00%B",
                 ];
+                if let Some(branch) = branch {
+                    self.checked_branch_reference(&repo, branch, false)?;
+                    args.push(&branch.revision);
+                } else {
+                    args.push("--all");
+                }
                 if let Some(path) = path {
                     args.extend(["--", path]);
+                } else {
+                    args.push("--");
                 }
                 let raw = self.git(&repo, &args, MAX_STATUS)?;
                 let mut fields: Vec<_> = utf8(&raw)?.split('\0').collect();
@@ -1094,6 +1307,9 @@ impl Workbench {
                     .collect())
             }
             Kind::Svn => {
+                if branch.is_some() {
+                    return Err("Choose a Git repository for branch history".into());
+                }
                 let limit = (offset + 100).to_string();
                 let target = path
                     .map(|path| format!("./{path}@HEAD"))
@@ -1746,6 +1962,7 @@ impl Workbench {
             repository: repo.item.path,
             action: action.clone(),
             version: status.version,
+            branch: status.branch,
             patch: patch.as_deref().map(|bytes| decode(bytes).text),
             affected_paths,
         };
@@ -1821,6 +2038,13 @@ impl Workbench {
                 .git_sync_plan(repo, *operation, state)
                 .map(|(fingerprint, _)| fingerprint);
         }
+        if let WriteAction::ConfigureRemote {
+            edit,
+            configuration,
+        } = action
+        {
+            return self.remote_edit_fingerprint(repo, status, action, edit, configuration);
+        }
         let paths = action.paths();
         if let WriteAction::RestoreHistoricalFile {
             path,
@@ -1858,19 +2082,38 @@ impl Workbench {
             return Ok(hash.finalize().into());
         }
         if let Some(reference) = self.checked_git_ref(repo, status, action)? {
-            self.branch_switch_paths(repo, status, action)?;
-            let state = serde_json::to_vec(&(reference, action, &status.version, &status.branch))
-                .map_err(|_| "Invalid Git reference state")?;
-            if matches!(
+            let paths = self.branch_switch_paths(repo, status, action)?;
+            let state = serde_json::to_vec(&(
+                &repo.item.id,
+                reference,
                 action,
-                WriteAction::RenameBranch { .. } | WriteAction::SetUpstream { .. }
-            ) {
-                let mut hash = Sha256::new();
-                hash.update(state);
-                hash.update(read_file(&repo.directory.join(".git/config"), 128 * 1024)?);
-                return Ok(hash.finalize().into());
+                &status.version,
+                &status.branch,
+                &paths,
+            ))
+            .map_err(|_| "Invalid Git reference state")?;
+            let mut hash = Sha256::new();
+            hash.update(state);
+            hash.update(Sha256::digest(read_file(
+                &repo.directory.join(".git/config"),
+                128 * 1024,
+            )?));
+            hash.update(Sha256::digest(read_file(
+                &repo.directory.join(".git/HEAD"),
+                4096,
+            )?));
+            for path in paths {
+                let target = selected_path(repo, &path)?;
+                let digest = match fs::symlink_metadata(&target) {
+                    Ok(_) => Sha256::digest(read_file(&target, 16 * MAX_TEXT)?),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        Sha256::digest([])
+                    }
+                    Err(_) => return Err("The selected working files changed".into()),
+                };
+                hash.update(digest);
             }
-            return Ok(Sha256::digest(state).into());
+            return Ok(hash.finalize().into());
         }
         if let WriteAction::SvnIgnore { value } = action {
             if value.as_ref().is_some_and(|text| {
@@ -2256,6 +2499,13 @@ impl Workbench {
         if let WriteAction::GitSync { operation, state } = action {
             return self.apply_git_sync(repo, *operation, state);
         }
+        if let WriteAction::ConfigureRemote {
+            edit,
+            configuration,
+        } = action
+        {
+            return self.apply_remote_edit(repo, edit, configuration);
+        }
         if let WriteAction::SvnReverseFile { path, change } = action {
             return self
                 .svn_reverse_merge(repo, path, change, false)
@@ -2278,6 +2528,37 @@ impl Workbench {
                         256,
                     )?;
                 }
+                WriteAction::CreateAnnotatedTag {
+                    name,
+                    revision,
+                    message,
+                } => {
+                    self.git(
+                        repo,
+                        &[
+                            "-c",
+                            "tag.gpgSign=false",
+                            "tag",
+                            "--annotate",
+                            "--cleanup=verbatim",
+                            "--message",
+                            message,
+                            "--",
+                            name,
+                            revision,
+                        ],
+                        MAX_TEXT,
+                    )?;
+                }
+                WriteAction::PinBranch { pinned, .. } => {
+                    let mut pins = self.branch_pins(repo)?;
+                    if *pinned {
+                        pins.insert(reference);
+                    } else {
+                        pins.remove(&reference);
+                    }
+                    self.set_setting(&format!("git-branch-pins/{}", repo.item.id), &pins)?;
+                }
                 WriteAction::SwitchBranch { name, .. } => {
                     self.git(
                         repo,
@@ -2294,6 +2575,53 @@ impl Workbench {
                 }
                 WriteAction::RenameBranch { name, new_name, .. } => {
                     self.git(repo, &["branch", "--move", "--", name, new_name], MAX_TEXT)?;
+                }
+                WriteAction::CreateBranchAndSwitch { name, revision } => {
+                    self.git(
+                        repo,
+                        &[
+                            "switch",
+                            "--no-track",
+                            "--no-recurse-submodules",
+                            "--no-overwrite-ignore",
+                            "-c",
+                            name,
+                            "--",
+                            revision,
+                        ],
+                        MAX_TEXT,
+                    )?;
+                }
+                WriteAction::TrackBranch { name, upstream } => {
+                    self.git(
+                        repo,
+                        &[
+                            "switch",
+                            "--track=direct",
+                            "--no-recurse-submodules",
+                            "--no-overwrite-ignore",
+                            "-c",
+                            name,
+                            "--",
+                            &upstream.name,
+                        ],
+                        MAX_TEXT,
+                    )?;
+                }
+                WriteAction::FastForwardBranch { upstream } => {
+                    self.git(
+                        repo,
+                        &[
+                            "merge",
+                            "--ff-only",
+                            "--no-autostash",
+                            "--no-overwrite-ignore",
+                            "--no-edit",
+                            "--",
+                            &upstream.revision,
+                        ],
+                        MAX_TEXT,
+                    )?;
                 }
                 WriteAction::SetUpstream { name, upstream, .. } => {
                     let option = upstream.as_ref().map_or_else(
@@ -2541,6 +2869,49 @@ fn normal_git_metadata(directory: &Path, location: &str) -> Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
             Err(_) => return Err("Cannot inspect the Git metadata".into()),
         }
+    }
+    Ok(())
+}
+
+fn portable_ref_name(name: &str) -> Result<()> {
+    if name.len() > 255
+        || name.eq_ignore_ascii_case("HEAD")
+        || matches!(name, "@" | "FETCH_HEAD" | "ORIG_HEAD")
+        || name.split('/').any(|part| {
+            let stem = part
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            part.is_empty()
+                || part.starts_with('-')
+                || part.ends_with(['.', ' '])
+                || part.contains(['\\', ':', '"', '<', '>', '|'])
+                || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || stem
+                    .strip_prefix("COM")
+                    .or_else(|| stem.strip_prefix("LPT"))
+                    .is_some_and(|digit| {
+                        matches!(
+                            digit,
+                            "0" | "1"
+                                | "2"
+                                | "3"
+                                | "4"
+                                | "5"
+                                | "6"
+                                | "7"
+                                | "8"
+                                | "9"
+                                | "¹"
+                                | "²"
+                                | "³"
+                        )
+                    })
+        })
+        || name.chars().any(char::is_control)
+    {
+        return Err("Choose a valid Git reference name".into());
     }
     Ok(())
 }

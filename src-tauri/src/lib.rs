@@ -15,8 +15,9 @@ mod workspace;
 use std::{path::PathBuf, sync::Arc};
 
 use repository::{
-    ChangeSet, ConflictSide, Diff, DiffSource, GitHeadMovement, GitReference, GitRemoteStatus,
-    GitStash, HistoryItem, IgnoredPaths, RevisionDetails, SvnPathInfo, WriteAction, WriteApproval,
+    ChangeSet, ConflictSide, Diff, DiffSource, GitHeadMovement, GitReference,
+    GitRemoteConfiguration, GitRemoteStatus, GitStash, HistoryItem, IgnoredPaths, RevisionDetails,
+    SvnPathInfo, Upstream, WriteAction, WriteApproval,
 };
 use tauri::{Manager, State, WindowEvent};
 use workspace::{
@@ -168,6 +169,17 @@ async fn git_references(state: State<'_, Arc<Workbench>>, id: String) -> Result<
 }
 
 #[tauri::command]
+async fn git_remote_configuration(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+) -> Result<GitRemoteConfiguration> {
+    run_local(state, move |workbench| {
+        workbench.git_remote_configuration(&id)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn git_stashes(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitStash>> {
     run_local(state, move |workbench| workbench.git_stashes(&id)).await
 }
@@ -298,9 +310,11 @@ async fn repository_history(
     id: String,
     offset: usize,
     path: Option<String>,
+    branch: Option<Upstream>,
 ) -> Result<Vec<HistoryItem>> {
-    run_local(state, move |workbench| {
-        workbench.history(&id, offset, path.as_deref())
+    run_local(state, move |workbench| match branch.as_ref() {
+        Some(branch) => workbench.reference_history(&id, offset, path.as_deref(), Some(branch)),
+        None => workbench.history(&id, offset, path.as_deref()),
     })
     .await
 }
@@ -645,6 +659,7 @@ pub fn run() {
             launch_repository_tool,
             git_remote_status,
             git_references,
+            git_remote_configuration,
             git_stashes,
             git_head_log,
             git_conflict_preview,

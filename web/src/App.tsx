@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { api, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
+import { api, type BranchReference, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
   type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo } from './protocol'
 import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, GitReferences, GitRemote, GitRemoteDetails, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -210,6 +210,7 @@ export function App() {
   const [filePreview, setFilePreview] = useState(false)
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [historyPath, setHistoryPath] = useState<string>()
+  const [historyBranch, setHistoryBranch] = useState<BranchReference>()
   const [revision, setRevision] = useState<HistoryItem | null>(null)
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
@@ -273,6 +274,7 @@ export function App() {
     setIndexSelection([])
     setHistory([])
     setHistoryPath(undefined)
+    setHistoryBranch(undefined)
     setRevision(null)
     setOffset(0)
     setBase('')
@@ -294,14 +296,14 @@ export function App() {
   useEffect(() => {
     if (!repoId || pane !== 'history') return
     let live = true
-    void api.history(repoId, offset, historyPath).then(
+    void api.history(repoId, offset, historyPath, historyBranch).then(
       items => {
         if (live) setHistory(previous => offset === 0 ? items : [...previous.slice(0, offset), ...items])
       },
       reason => { if (live) report(reason) },
     )
     return () => { live = false }
-  }, [repoId, pane, offset, historyPath])
+  }, [repoId, pane, offset, historyPath, historyBranch])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMenu('')
@@ -436,11 +438,12 @@ export function App() {
     setModal(null)
   }
 
-  function showHistory(path?: string) {
-    if (path !== historyPath) {
+  function showHistory(path?: string, branch?: BranchReference) {
+    if (path !== historyPath || branch?.name !== historyBranch?.name || branch?.revision !== historyBranch?.revision) {
       setHistory([])
       setOffset(0)
       setHistoryPath(path)
+      setHistoryBranch(branch)
     }
     setMenu('')
     setPane('history')
@@ -502,6 +505,12 @@ export function App() {
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
     createReference: t('新建 Git 引用', 'Create Git reference'),
     deleteReference: t('删除 Git 引用', 'Delete Git reference'),
+    createAnnotatedTag: t('新建 Git 附注标签', 'Create annotated Git tag'),
+    pinBranch: t('修改分支固定状态', 'Change branch pin'),
+    createBranchAndSwitch: t('新建 Git 分支并切换', 'Create Git branch and switch'),
+    trackBranch: t('检出并跟踪 Git 分支', 'Check out and track Git branch'),
+    fastForwardBranch: t('快进当前 Git 分支', 'Fast-forward current Git branch'),
+    configureRemote: t('修改 Git 远端配置', 'Edit Git remote configuration'),
     switchBranch: t('切换 Git 分支', 'Switch Git branch'),
     renameBranch: t('重命名 Git 分支', 'Rename Git branch'),
     setUpstream: t('设置 Git 分支上游', 'Configure Git branch upstream'),
@@ -558,6 +567,8 @@ export function App() {
             <button onClick={() => { setMenu(''); setModal('compare') }}>{t('比较版本…', 'Compare revisions…')}</button>
             {repo.kind === 'git' && <button onClick={() => { setMenu(''); setModal('gitRefs') }}>
               {t('分支、远端引用与标签…', 'Branches, remote references and tags…')}</button>}
+            {repo.kind === 'git' && <button onClick={() => { setMenu(''); setModal('gitRemoteSettings') }}>
+              {t('管理本地远端配置…', 'Manage local remote configuration…')}</button>}
             {repo.kind === 'git' && <button disabled={busy} onClick={() => { setMenu(''); setModal('gitRemote') }}>
               {t('检查远端与同步…', 'Check remote and synchronize…')}</button>}
             {repo.kind === 'svn' && <>
@@ -668,8 +679,8 @@ export function App() {
             <div className="history">
               <input ref={searchInput} type="search" placeholder={t('搜索已加载提交', 'Search loaded history')}
                 aria-label={t('搜索已加载提交', 'Search loaded history')} value={search} onChange={event => setSearch(event.target.value)} />
-              {historyPath && <div className="actions compact">
-                <code>{historyPath}</code><button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
+              {(historyPath || historyBranch) && <div className="actions compact">
+                <code>{historyBranch?.name ?? historyPath}</code><button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
               </div>}
               {visibleHistory.map(item => <div className="history-row" key={item.id}>
                 <div><code>{item.id.slice(0, 12)}</code> <span>{item.author}</span></div>
@@ -852,8 +863,12 @@ export function App() {
       </form>
     </Dialog>}
     {modal === 'gitRefs' && repo?.kind === 'git' && <Dialog title={t('Git 引用', 'Git references')} onClose={close} closeLabel={cancelLabel}>
-      <GitReferences id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
+      <GitReferences key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
+        onHistory={branch => { close(); showHistory(undefined, branch) }}
         branch={status.branch} version={status.version}/>
+    </Dialog>}
+    {modal === 'gitRemoteSettings' && repo?.kind === 'git' && <Dialog title={t('本地远端配置', 'Local remote configuration')} onClose={close} closeLabel={cancelLabel}>
+      <GitRemoteSettings key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitRemote' && repo?.kind === 'git' && <Dialog title={t('Git 远端与同步', 'Git remote and synchronization')} onClose={close} closeLabel={cancelLabel}>
       <GitRemote key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
@@ -940,7 +955,7 @@ export function App() {
         : actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
       <div className="confirmation">
         <p>{approval.repository}</p>
-        <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
+        <code>{approval.branch && `${approval.branch} · `}{approval.version || t('尚无提交', 'No commits yet')}</code>
         {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'restoreHistoricalFile' && <>
           <p>{t('将历史版本恢复为未暂存的工作区更改。', 'Restore the historical version as an unstaged change.')}</p>
@@ -960,10 +975,31 @@ export function App() {
           <pre>{approval.action.message}</pre>
         </>}
         {'revision' in approval.action && <p><code>{
-          approval.action.type === 'switchBranch' || approval.action.type === 'renameBranch'
-            || approval.action.type === 'setUpstream'
-            || approval.action.kind === 'branch' ? 'refs/heads/' : 'refs/tags/'
+          approval.action.type === 'createAnnotatedTag' || ('kind' in approval.action && approval.action.kind === 'tag')
+            ? 'refs/tags/' : 'refs/heads/'
         }{approval.action.name} · {approval.action.revision}</code></p>}
+        {approval.action.type === 'createAnnotatedTag' && <pre>{approval.action.message}</pre>}
+        {approval.action.type === 'pinBranch' && <p>
+          {approval.action.pinned ? t('固定分支', 'Pin branch') : t('取消固定分支', 'Unpin branch')}{' '}
+          <code>{approval.action.reference.name} · {approval.action.reference.revision}</code>
+        </p>}
+        {approval.action.type === 'trackBranch' && <>
+          <p>{t('新本地分支', 'New local branch')} <code>refs/heads/{approval.action.name}</code></p>
+          <p>{t('跟踪来源', 'Tracking source')} <code>{approval.action.upstream.name} · {approval.action.upstream.revision}</code></p>
+        </>}
+        {approval.action.type === 'fastForwardBranch' && <p>
+          {t('将当前分支快进到', 'Fast-forward the current branch to')}{' '}
+          <code>{approval.action.upstream.name} · {approval.action.upstream.revision}</code>
+        </p>}
+        {approval.action.type === 'configureRemote' && <p>
+          {approval.action.edit.type === 'add' ? t('新增配置', 'Add configuration')
+            : approval.action.edit.type === 'rename' ? t('重命名配置', 'Rename configuration')
+              : t('删除配置', 'Remove configuration')}{' '}
+          <code>{approval.action.edit.name}
+            {approval.action.edit.type === 'rename' && ` → ${approval.action.edit.newName}`}
+            {approval.action.edit.type === 'add' && ` · ${approval.action.edit.endpoint}`}
+          </code>
+        </p>}
         {approval.action.type === 'renameBranch' &&
           <p>{t('新引用', 'New reference')} <code>refs/heads/{approval.action.newName}</code></p>}
         {approval.action.type === 'setUpstream' && (approval.action.upstream

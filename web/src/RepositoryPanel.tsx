@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type ConflictSide, type GitReference, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
+import { api, type BranchReference, type ConflictSide, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource } from './protocol'
 import { FilePreviewSide } from './FilePreviewView'
 
@@ -388,14 +388,17 @@ export function RevisionPanel({ id, item, kind, t, onError, onCompare, onBrowseT
   </div>
 }
 
-export function GitReferences({ id, t, onError, onPrepare, branch, version }: Common & {
-  branch: string; version: string
+export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, version }: Common & {
+  branch: string; version: string; onHistory: (branch: BranchReference) => void
 }) {
   const [items, setItems] = useState<GitReference[] | null>(null)
   const [rename, setRename] = useState<{ name: string; revision: string } | null>(null)
   const [tracking, setTracking] = useState<GitReference | null>(null)
+  const [checkout, setCheckout] = useState<GitReference | null>(null)
   const [filter, setFilter] = useState('')
+  const [pinnedOnly, setPinnedOnly] = useState(false)
   const [limit, setLimit] = useState(150)
+  const [createKind, setCreateKind] = useState('branch')
   useEffect(() => {
     let current = true
     void api.gitReferences(id).then(
@@ -408,37 +411,61 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
-    onPrepare({
-      type: 'createReference', kind: fields.get('kind') as RefKind,
-      name: String(fields.get('name')), revision: String(fields.get('revision')),
-    })
+    const name = String(fields.get('name'))
+    const revision = String(fields.get('revision'))
+    if (createKind === 'annotated') {
+      onPrepare({ type: 'createAnnotatedTag', name, revision, message: String(fields.get('message')) })
+    } else if (createKind === 'checkout') {
+      onPrepare({ type: 'createBranchAndSwitch', name, revision })
+    } else {
+      onPrepare({ type: 'createReference', kind: createKind === 'tag' ? 'tag' : 'branch', name, revision })
+    }
   }
 
-  const matches = items?.filter(item => item.name.toLowerCase().includes(filter.toLowerCase())) ?? []
+  const search = filter.toLowerCase()
+  const matches = (items ?? []).filter(item => (!pinnedOnly || item.pinned) && item.name.toLowerCase().includes(search))
+    .sort((left, right) => Number(right.pinned) - Number(left.pinned))
   const remotes = items?.filter(item => item.name.startsWith('refs/remotes/') && !item.symbolic) ?? []
   return <div className="repository-panel">
     <label className="field">{t('筛选引用', 'Filter references')}
       <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
     </label>
+    <label><input type="checkbox" checked={pinnedOnly}
+      onChange={event => { setPinnedOnly(event.target.checked); setLimit(150) }}/> {t('仅固定分支', 'Pinned branches only')}</label>
     <div className="scroll-list">
       {items === null && <p role="status">{t('正在读取…', 'Reading…')}</p>}
       {items !== null && !matches.length && <p>{t('没有匹配的引用', 'No matching references')}</p>}
       {matches.slice(0, limit).map(item => {
         const local = item.name.startsWith('refs/heads/')
         const tag = item.name.startsWith('refs/tags/')
-        const name = item.name.slice(local ? 'refs/heads/'.length : 'refs/tags/'.length)
+        const remote = !local && !tag
+        const name = item.name.slice(local ? 'refs/heads/'.length : tag ? 'refs/tags/'.length : 'refs/remotes/'.length)
         const active = local && name === branch
+        const reference = { name: item.name, revision: item.revision }
         return <div key={item.name} className="reference-row">
           <code title={item.revision}>{item.name}</code>
           {active && <span>{t('当前', 'Current')}</span>}
+          {item.annotated && <span>{t('附注标签', 'Annotated tag')}</span>}
           {item.upstream && <span title={item.upstream}>→ {item.upstream}</span>}
+          {!tag && !item.symbolic && <>
+            <button onClick={() => onHistory(reference)}>{t('分支历史', 'Branch history')}</button>
+            <button onClick={() => onPrepare({ type: 'pinBranch', reference, pinned: !item.pinned })}>
+              {item.pinned ? t('取消固定…', 'Unpin…') : t('固定…', 'Pin…')}</button>
+          </>}
           {!active && !item.symbolic && local && <button onClick={() => onPrepare({
             type: 'switchBranch', name, revision: item.revision,
           })}>{t('切换…', 'Switch…')}</button>}
-          {!item.symbolic && local && <button onClick={() => { setTracking(null); setRename({ name, revision: item.revision }) }}>
+          {!item.symbolic && local && <button onClick={() => { setTracking(null); setCheckout(null); setRename({ name, revision: item.revision }) }}>
             {t('重命名…', 'Rename…')}</button>}
           {!item.symbolic && local && (remotes.length > 0 || item.upstream) &&
-            <button onClick={() => { setRename(null); setTracking(item) }}>{t('上游…', 'Upstream…')}</button>}
+            <button onClick={() => { setRename(null); setCheckout(null); setTracking(item) }}>{t('上游…', 'Upstream…')}</button>}
+          {remote && !item.symbolic && <>
+            <button onClick={() => { setRename(null); setTracking(null); setCheckout(item) }}>
+              {t('检出并跟踪…', 'Check out and track…')}</button>
+            {branch && version && version !== item.revision && <button onClick={() => onPrepare({
+              type: 'fastForwardBranch', upstream: reference,
+            })}>{t('快进当前分支…', 'Fast-forward current branch…')}</button>}
+          </>}
           {!active && !item.symbolic && (local || tag) && <button onClick={() => onPrepare({
             type: 'deleteReference', kind: local ? 'branch' : 'tag', name, revision: item.revision,
           })}>{t('删除…', 'Delete…')}</button>}
@@ -446,6 +473,19 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
       })}
       {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
     </div>
+    {checkout && <form key={checkout.name} onSubmit={event => {
+      event.preventDefault()
+      const name = String(new FormData(event.currentTarget).get('name'))
+      onPrepare({ type: 'trackBranch', name, upstream: { name: checkout.name, revision: checkout.revision } })
+    }}>
+      <p>{t('检出并跟踪', 'Check out and track')} <code>{checkout.name}</code></p>
+      <label className="field">{t('新本地分支名', 'New local branch name')} <input name="name" required maxLength={255}
+        defaultValue={checkout.name.slice(checkout.name.indexOf('/', 'refs/remotes/'.length) + 1)}/></label>
+      <div className="dialog-actions">
+        <button type="button" onClick={() => setCheckout(null)}>{t('取消', 'Cancel')}</button>
+        <button type="submit">{t('核对检出范围…', 'Review checkout scope…')}</button>
+      </div>
+    </form>}
     {rename && <form key={rename.name} onSubmit={event => {
       event.preventDefault()
       const newName = String(new FormData(event.currentTarget).get('newName'))
@@ -486,14 +526,73 @@ export function GitReferences({ id, t, onError, onPrepare, branch, version }: Co
       </div>
     </form>}
     <form onSubmit={create}>
-      <label className="field">{t('引用类型', 'Reference type')}<select name="kind">
+      <label className="field">{t('引用类型', 'Reference type')}<select value={createKind} onChange={event => setCreateKind(event.target.value)}>
         <option value="branch">{t('本地分支', 'Local branch')}</option>
+        <option value="checkout">{t('本地分支并切换', 'Local branch and switch')}</option>
         <option value="tag">{t('轻量标签', 'Lightweight tag')}</option>
+        <option value="annotated">{t('附注标签', 'Annotated tag')}</option>
       </select></label>
       <label className="field">{t('新引用名称', 'New reference name')}<input name="name" required maxLength={255}/></label>
       <label className="field">{t('完整提交 ID', 'Full commit ID')}<input name="revision" required maxLength={64} defaultValue={version}/></label>
+      {createKind === 'annotated' && <label className="field">{t('标签附注', 'Tag annotation')}
+        <textarea name="message" required maxLength={8192} rows={4}/></label>}
       <div className="dialog-actions"><button type="submit">{t('核对新引用…', 'Review new reference…')}</button></div>
     </form>
+  </div>
+}
+
+export function GitRemoteSettings({ id, t, onError, onPrepare }: Common) {
+  const [settings, setSettings] = useState<GitRemoteConfiguration | null>(null)
+  const [rename, setRename] = useState('')
+  useEffect(() => {
+    let current = true
+    void api.gitRemoteConfiguration(id).then(
+      data => { if (current) setSettings(data) },
+      error => { if (current) onError(error) },
+    )
+    return () => { current = false }
+  }, [id])
+  return <div className="repository-panel">
+    <p>{t('此处只修改本地 Git 配置。已有跟踪引用或分支上游的远端需先解除相应关系。',
+      'These actions edit local Git configuration. Resolve existing tracking references or branch upstreams before editing a remote.')}</p>
+    {settings && <>
+      <div className="scroll-list">
+        {settings.remotes.length === 0 && <p>{t('尚无远端配置', 'No configured remotes')}</p>}
+        {settings.remotes.map(remote => <div key={remote.name} className="reference-row">
+          <strong>{remote.name}</strong>
+          <code>{remote.endpoint ?? t('地址未显示', 'Address hidden')}</code>
+          <button onClick={() => setRename(remote.name)}>{t('重命名…', 'Rename…')}</button>
+          <button onClick={() => onPrepare({
+            type: 'configureRemote', configuration: settings.configuration, edit: { type: 'remove', name: remote.name },
+          })}>{t('删除…', 'Remove…')}</button>
+        </div>)}
+      </div>
+      {rename && <form key={rename} onSubmit={event => {
+        event.preventDefault()
+        const newName = String(new FormData(event.currentTarget).get('newName'))
+        onPrepare({ type: 'configureRemote', configuration: settings.configuration, edit: { type: 'rename', name: rename, newName } })
+      }}>
+        <p>{t('重命名远端', 'Rename remote')} <code>{rename}</code></p>
+        <label className="field">{t('新远端名称', 'New remote name')}<input name="newName" required maxLength={128}/></label>
+        <div className="dialog-actions">
+          <button type="button" onClick={() => setRename('')}>{t('取消', 'Cancel')}</button>
+          <button type="submit">{t('核对重命名…', 'Review rename…')}</button>
+        </div>
+      </form>}
+      <form onSubmit={event => {
+        event.preventDefault()
+        const fields = new FormData(event.currentTarget)
+        onPrepare({
+          type: 'configureRemote', configuration: settings.configuration,
+          edit: { type: 'add', name: String(fields.get('name')), endpoint: String(fields.get('endpoint')) },
+        })
+      }}>
+        <label className="field">{t('远端名称', 'Remote name')}<input name="name" required maxLength={128}/></label>
+        <label className="field">{t('无凭据 HTTPS 地址或本地绝对路径', 'Credential-free HTTPS URL or absolute local path')}
+          <input name="endpoint" required maxLength={4096}/></label>
+        <div className="dialog-actions"><button type="submit">{t('核对新增远端…', 'Review new remote…')}</button></div>
+      </form>
+    </>}
   </div>
 }
 

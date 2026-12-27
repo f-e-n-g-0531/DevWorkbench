@@ -37,7 +37,15 @@ export interface ChangeSet { changes: Change[]; version: string; branch: string 
 export interface HistoryItem { id: string; author: string; date: string; message: string }
 export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
 export type RefKind = 'branch' | 'tag'
-export interface GitReference { name: string; revision: string; upstream: string; symbolic: boolean }
+export interface BranchReference { name: string; revision: string }
+export interface GitReference extends BranchReference { upstream: string; symbolic: boolean; pinned: boolean; annotated: boolean }
+export interface GitRemoteConfiguration {
+  configuration: string
+  remotes: { name: string; endpoint: string | null }[]
+}
+export type RemoteConfigEdit = { type: 'add'; name: string; endpoint: string }
+  | { type: 'rename'; name: string; newName: string }
+  | { type: 'remove'; name: string }
 export type GitSyncOperation = 'fetch' | 'pullFastForward' | 'pullRebase' | 'push'
 export interface GitRemoteStatus {
   branch: string; head: string; remote: string; endpoint: string; remoteRef: string
@@ -85,7 +93,12 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }
   | { type: 'editLines'; operation: 'stage' | 'unstage' | 'restore'; paths: string[]; lines: number[]; sha256: string }
   | { type: 'createReference' | 'deleteReference'; kind: RefKind; name: string; revision: string }
-  | { type: 'switchBranch'; name: string; revision: string }
+  | { type: 'createAnnotatedTag'; name: string; revision: string; message: string }
+  | { type: 'pinBranch'; reference: BranchReference; pinned: boolean }
+  | { type: 'switchBranch' | 'createBranchAndSwitch'; name: string; revision: string }
+  | { type: 'trackBranch'; name: string; upstream: BranchReference }
+  | { type: 'fastForwardBranch'; upstream: BranchReference }
+  | { type: 'configureRemote'; edit: RemoteConfigEdit; configuration: string }
   | { type: 'renameBranch'; name: string; newName: string; revision: string }
   | { type: 'setUpstream'; name: string; revision: string; upstream: { name: string; revision: string } | null }
   | { type: 'gitSync'; operation: GitSyncOperation; state: GitRemoteStatus }
@@ -96,7 +109,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnCleanup' }
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
-  id: string; repository: string; action: WriteAction; version: string; patch: string | null; affectedPaths: string[]
+  id: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
 }
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
@@ -168,6 +181,7 @@ export const api = {
   ignoredPaths: (id: string) => invoke<{ paths: string[]; truncated: boolean }>('repository_ignored_paths', { id }),
   launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
+  gitRemoteConfiguration: (id: string) => invoke<GitRemoteConfiguration>('git_remote_configuration', { id }),
   gitRemoteStatus: (id: string) => invoke<GitRemoteStatus>('git_remote_status', { id }),
   gitStashes: (id: string) => invoke<{ revision: string; base: string; subject: string }[]>('git_stashes', { id }),
   gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
@@ -185,7 +199,8 @@ export const api = {
   svnList: (id: string, location?: SvnRemotePath) => invoke<SvnListing>('svn_list', { id, location }),
   svnFilePreview: (id: string, location: SvnRemotePath, encoding: TextEncoding) =>
     invoke<FilePreview>('svn_file_preview', { id, location, encoding }),
-  history: (id: string, offset: number, path?: string) => invoke<HistoryItem[]>('repository_history', { id, offset, path }),
+  history: (id: string, offset: number, path?: string, branch?: BranchReference) =>
+    invoke<HistoryItem[]>('repository_history', { id, offset, path, branch }),
   revisionDetails: (id: string, revision: string, parent?: string) =>
     invoke<RevisionDetails>('revision_details', { id, revision, parent }),
   diff: (id: string, source: DiffSource) => invoke<Diff>('repository_diff', { id, source }),
