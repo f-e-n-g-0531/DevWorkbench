@@ -162,6 +162,11 @@ pub enum WriteAction {
     RestoreWorktree {
         paths: Vec<String>,
     },
+    RestoreHistoricalFile {
+        path: String,
+        source: String,
+        sha256: String,
+    },
     StopTracking {
         paths: Vec<String>,
     },
@@ -237,6 +242,7 @@ impl WriteAction {
                 LineOperation::Restore => "restoreLines",
             },
             Self::RestoreWorktree { .. } => "restoreWorktree",
+            Self::RestoreHistoricalFile { .. } => "restoreHistoricalFile",
             Self::StopTracking { .. } => "stopTracking",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
@@ -272,6 +278,7 @@ impl WriteAction {
             | Self::SvnUpdate { paths, .. }
             | Self::SvnLock { paths, .. }
             | Self::Amend { paths, .. } => paths,
+            Self::RestoreHistoricalFile { path, .. } => std::slice::from_ref(path),
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
             | Self::SwitchBranch { .. }
@@ -1312,6 +1319,41 @@ impl Workbench {
         action: &WriteAction,
     ) -> Result<[u8; 32]> {
         let paths = action.paths();
+        if let WriteAction::RestoreHistoricalFile {
+            path,
+            source,
+            sha256,
+        } = action
+        {
+            let maximum = 16 * MAX_TEXT;
+            if repo.item.kind != Kind::Git {
+                return Err("Choose a Git repository".into());
+            }
+            validate_git_revision(&status.version)?;
+            let target = selected_path(repo, path)?;
+            let flags = self.git(repo, &["ls-files", "-v", "-z", "--", path], 16_384)?;
+            if status.changes.iter().any(|change| change.path == *path)
+                || flags != format!("H {path}\0").as_bytes()
+                || self
+                    .git_file_at(repo, path, Some(&status.version), maximum)?
+                    .is_none()
+            {
+                return Err(
+                    "Choose an existing tracked file without staged or working changes".into(),
+                );
+            }
+            let current = Sha256::digest(read_file(&target, maximum)?);
+            let historical = self.git_committed_file(repo, source, path, maximum)?;
+            if *sha256 != format!("{:x}", Sha256::digest(historical)) {
+                return Err("The reviewed historical file changed".into());
+            }
+            let state = serde_json::to_vec(&(action, &status.version, &status.branch))
+                .map_err(|_| "Invalid Git restoration state")?;
+            let mut hash = Sha256::new();
+            hash.update(state);
+            hash.update(current);
+            return Ok(hash.finalize().into());
+        }
         if let Some(reference) = self.checked_git_ref(repo, status, action)? {
             self.branch_switch_paths(repo, status, action)?;
             let state = serde_json::to_vec(&(reference, action, &status.version, &status.branch))
@@ -1715,6 +1757,9 @@ impl Workbench {
                 }
                 WriteAction::Unstage { .. } => vec!["restore", "--staged", "--"],
                 WriteAction::RestoreWorktree { .. } => vec!["restore", "--worktree", "--"],
+                WriteAction::RestoreHistoricalFile { source, .. } => {
+                    vec!["restore", "--source", source, "--worktree", "--"]
+                }
                 WriteAction::StopTracking { .. } => vec!["rm", "--cached", "--"],
                 WriteAction::Commit { message, .. } => {
                     vec!["commit", "--no-gpg-sign", "-m", message.as_str()]
@@ -2735,6 +2780,89 @@ pub(crate) mod tests {
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
         assert_eq!(restarted.operations().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn git_restores_only_the_approved_historical_file_to_the_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        run_fixture("git", &checkout, &["init"]);
+        let path = "literal[1].bin";
+        let neighbor = "literal1.bin";
+        let commit = || {
+            run_fixture("git", &checkout, &["add", "--", "."]);
+            run_fixture(
+                "git",
+                &checkout,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@invalid.local",
+                    "commit",
+                    "-m",
+                    "record file versions",
+                ],
+            );
+        };
+        let original = [0, 123, 255];
+        fs::write(checkout.join(path), original).unwrap();
+        fs::write(checkout.join(neighbor), [0, 1, 2]).unwrap();
+        commit();
+        let workbench = Workbench::open(&temp.path().join("data")).unwrap();
+        let workspace = workbench.open_workspace(&checkout).unwrap();
+        let id = &workspace.repositories[0].id;
+        let source = workbench.status(id).unwrap().version;
+        let current = [0, 9, 8, 7];
+        fs::write(checkout.join(path), current).unwrap();
+        fs::write(checkout.join(neighbor), current).unwrap();
+        commit();
+        let restore = |path: &str, contents: &[u8]| WriteAction::RestoreHistoricalFile {
+            path: path.into(),
+            source: source.clone(),
+            sha256: format!("{:x}", Sha256::digest(contents)),
+        };
+        assert!(
+            workbench
+                .prepare_write(id, restore(path, &current))
+                .is_err()
+        );
+        assert!(
+            workbench
+                .prepare_write(id, restore("../outside", &original))
+                .is_err()
+        );
+        run_fixture(
+            "git",
+            &checkout,
+            &["update-index", "--assume-unchanged", "--", path],
+        );
+        assert!(
+            workbench
+                .prepare_write(id, restore(path, &original))
+                .is_err()
+        );
+        run_fixture(
+            "git",
+            &checkout,
+            &["update-index", "--no-assume-unchanged", "--", path],
+        );
+        let stale = workbench
+            .prepare_write(id, restore(path, &original))
+            .unwrap();
+        fs::write(checkout.join(path), [0, 4, 5]).unwrap();
+        assert!(workbench.execute_write(&stale.id).is_err());
+        assert_eq!(fs::read(checkout.join(path)).unwrap(), [0, 4, 5]);
+        fs::write(checkout.join(path), current).unwrap();
+        stage_or_commit(&workbench, id, restore(path, &original));
+        assert_eq!(fs::read(checkout.join(path)).unwrap(), original);
+        assert_eq!(fs::read(checkout.join(neighbor)).unwrap(), current);
+        let status = workbench.status(id).unwrap();
+        assert_eq!(status.changes.len(), 1);
+        assert_eq!(status.changes[0].path, path);
+        assert_eq!(status.changes[0].worktree, "M");
+        assert_eq!(status.changes[0].index, " ");
     }
 
     #[test]

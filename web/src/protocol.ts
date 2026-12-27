@@ -64,6 +64,7 @@ export type FileContent = { kind: 'text'; text: string; encoding: string }
 export interface FileSide { bytes: number; sha256: string; content: FileContent }
 export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
+  | { type: 'restoreHistoricalFile'; path: string; source: string; sha256: string }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
   | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }

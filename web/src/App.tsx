@@ -426,6 +426,7 @@ export function App() {
     editLines: t('应用所选差异行', 'Apply selected diff lines'),
     restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
     stopTracking: t('停止跟踪所选文件', 'Stop tracking selected files'),
+    restoreHistoricalFile: t('恢复历史文件', 'Restore historical file'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
@@ -632,7 +633,9 @@ export function App() {
             <button aria-pressed={focus} onClick={() => setFocus(!focus)}>{t('专注', 'Focus')}</button>
           </div>
           {filePreview && source?.path ? <FilePreviewView key={repoId + JSON.stringify(source)} id={repoId} source={source} t={t}
-            onExport={repo.kind === 'git' ? item => void openPicker(null, item) : undefined}/>
+            onExport={repo.kind === 'git' ? item => void openPicker(null, item) : undefined}
+            onRestore={repo.kind === 'git' && !busy ? (path, revision, sha256) =>
+              void prepare({ type: 'restoreHistoricalFile', path, source: revision, sha256 }) : undefined}/>
             : diff ? <DiffView diff={diff} layout={layout} /> : <p className="muted empty">
             {source ? t('等待读取差异', 'Waiting for diff') : t('选中文件或比较两个版本', 'Select a file or compare revisions')}
           </p>}
@@ -824,6 +827,12 @@ export function App() {
         <p>{approval.repository}</p>
         <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
         {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
+        {approval.action.type === 'restoreHistoricalFile' && <>
+          <p>{t('将历史版本恢复为未暂存的工作区更改。', 'Restore the historical version as an unstaged change.')}</p>
+          <p><code>{approval.action.path}</code></p>
+          <p>{t('来源提交', 'Source commit')} <code>{approval.action.source}</code></p>
+          <p>SHA-256 <code>{approval.action.sha256}</code></p>
+        </>}
         {approval.action.type === 'stopTracking' && <p>{t('保留磁盘上的文件，并在 Git 暂存区记录删除。',
           'Keep the files on disk and stage their removal from Git.')}</p>}
         {'revision' in approval.action && <p><code>{

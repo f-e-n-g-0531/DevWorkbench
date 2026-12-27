@@ -43,8 +43,9 @@ export function FilePreviewSide({ side, title, t }: { side: FileSide | null; tit
   </article>
 }
 
-export function FilePreviewView({ id, source, t, onExport }: {
+export function FilePreviewView({ id, source, t, onExport, onRestore }: {
   id: string; source: DiffSource; t: Translate; onExport?: (source: ExportSource) => void
+  onRestore?: (path: string, revision: string, sha256: string) => void
 }) {
   const [encoding, setEncoding] = useState<TextEncoding>('auto')
   const [preview, setPreview] = useState<FilePreview | null>(null)
@@ -106,6 +107,11 @@ export function FilePreviewView({ id, source, t, onExport }: {
       {historicalFiles.map(file => <button key={file.key} onClick={() => onExport?.(file.source)}>
         {t('另存', 'Save')} {file.key}…
       </button>)}
+      {onRestore && historicalFiles.map(file =>
+        <button key={'restore' + file.key}
+          onClick={() => onRestore(file.source.path, file.source.revision, file.source.sha256)}>
+          {t('恢复到工作区', 'Restore to worktree')} {file.key}…
+        </button>)}
       {historicalFiles.filter(file => file.side.content.kind === 'text').map(file =>
         <button key={'trace' + file.key} aria-pressed={traceRevision === file.source.revision}
           onClick={() => toggleTrace(file.source.revision)}>{t('逐行追踪', 'Line history')} {file.key}</button>)}
