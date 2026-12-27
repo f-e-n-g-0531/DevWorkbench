@@ -18,6 +18,7 @@
     "allow-git-references",
     "allow-svn-path-info",
     "allow-repository-history",
+    "allow-revision-details",
     "allow-repository-diff",
     "allow-repository-preview",
     "allow-prepare-write",

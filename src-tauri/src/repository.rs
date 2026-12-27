@@ -47,6 +47,18 @@ pub struct HistoryItem {
     pub message: String,
 }
 
+#[derive(Serialize)]
+pub struct RevisionDetails {
+    parents: Vec<String>,
+    files: Vec<RevisionFile>,
+}
+
+#[derive(Serialize)]
+struct RevisionFile {
+    action: String,
+    path: String,
+}
+
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum RefKind {
@@ -547,28 +559,31 @@ impl Workbench {
         }
     }
 
-    pub fn history(&self, id: &str, offset: usize) -> Result<Vec<HistoryItem>> {
+    pub fn history(&self, id: &str, offset: usize, path: Option<&str>) -> Result<Vec<HistoryItem>> {
         let repo = self.repository(id)?;
         if offset >= 1_000 || !offset.is_multiple_of(100) {
             return Err("History page is out of range".into());
         }
+        if let Some(path) = path {
+            selected_path(&repo, path)?;
+        }
         match repo.item.kind {
             Kind::Git => {
                 let skip = format!("--skip={offset}");
-                let raw = self.git(
-                    &repo,
-                    &[
-                        "log",
-                        "--all",
-                        "--no-show-signature",
-                        "-z",
-                        "-n",
-                        "100",
-                        &skip,
-                        "--format=%H%x00%an%x00%aI%x00%B",
-                    ],
-                    MAX_STATUS,
-                )?;
+                let mut args = vec![
+                    "log",
+                    "--all",
+                    "--no-show-signature",
+                    "-z",
+                    "-n",
+                    "100",
+                    &skip,
+                    "--format=%H%x00%an%x00%aI%x00%B",
+                ];
+                if let Some(path) = path {
+                    args.extend(["--", path]);
+                }
+                let raw = self.git(&repo, &args, MAX_STATUS)?;
                 let mut fields: Vec<_> = utf8(&raw)?.split('\0').collect();
                 if fields.last() == Some(&"") {
                     fields.pop();
@@ -589,7 +604,14 @@ impl Workbench {
             }
             Kind::Svn => {
                 let limit = (offset + 100).to_string();
-                let raw = self.svn(&repo, &["log", "--xml", "-l", &limit, ".@HEAD"], MAX_STATUS)?;
+                let target = path
+                    .map(|path| format!("./{path}@HEAD"))
+                    .unwrap_or_else(|| ".@HEAD".into());
+                let raw = self.svn(
+                    &repo,
+                    &["log", "--xml", "-l", &limit, "--", &target],
+                    MAX_STATUS,
+                )?;
                 let log: SvnLog = quick_xml::de::from_str(utf8(&raw)?)
                     .map_err(|_| "Unexpected SVN history format")?;
                 Ok(log
@@ -604,6 +626,132 @@ impl Workbench {
                         message: item.msg.unwrap_or_default(),
                     })
                     .collect())
+            }
+        }
+    }
+
+    pub fn revision_details(
+        &self,
+        id: &str,
+        revision: &str,
+        parent: Option<&str>,
+    ) -> Result<RevisionDetails> {
+        let repo = self.repository(id)?;
+        match repo.item.kind {
+            Kind::Git => {
+                validate_git_revision(revision)?;
+                let raw = self.git(
+                    &repo,
+                    &[
+                        "show",
+                        "--no-show-signature",
+                        "--no-patch",
+                        "--format=%H %P",
+                        revision,
+                        "--",
+                    ],
+                    MAX_TEXT,
+                )?;
+                let mut fields = utf8(&raw)?.split_ascii_whitespace();
+                if !fields
+                    .next()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(revision))
+                {
+                    return Err("The object is not the selected commit".into());
+                }
+                let parents: Vec<_> = fields.map(str::to_owned).collect();
+                if parents.len() > MAX_SELECTION {
+                    return Err("The commit has too many parents".into());
+                }
+                let mut args = vec![
+                    "diff-tree",
+                    "-r",
+                    "--no-commit-id",
+                    "--name-status",
+                    "-z",
+                    "--no-renames",
+                ];
+                if let Some(parent) = parent.or_else(|| parents.first().map(String::as_str)) {
+                    if !parents.iter().any(|value| value == parent) {
+                        return Err("Choose a parent of the selected commit".into());
+                    }
+                    args.push(parent);
+                } else {
+                    args.push("--root");
+                }
+                args.extend([revision, "--"]);
+                let raw = self.git(&repo, &args, MAX_STATUS)?;
+                let terminated = raw.strip_suffix(&[0]).unwrap_or(&raw);
+                let fields: Vec<_> = if terminated.is_empty() {
+                    Vec::new()
+                } else {
+                    utf8(terminated)?.split('\0').collect()
+                };
+                let (records, remaining) = fields.as_chunks::<2>();
+                if !remaining.is_empty() || records.len() > 10_000 {
+                    return Err("Commit details exceed the display limit".into());
+                }
+                let files = records
+                    .iter()
+                    .map(|[action, path]| RevisionFile {
+                        action: (*action).into(),
+                        path: (*path).into(),
+                    })
+                    .collect();
+                Ok(RevisionDetails { parents, files })
+            }
+            Kind::Svn => {
+                validate_svn_revision(revision)?;
+                if parent.is_some() {
+                    return Err("SVN revisions do not have selectable parents".into());
+                }
+                let raw = self.svn(
+                    &repo,
+                    &["log", "--xml", "--verbose", "-r", revision, "--", ".@HEAD"],
+                    MAX_STATUS,
+                )?;
+                let log: SvnLog = quick_xml::de::from_str(utf8(&raw)?)
+                    .map_err(|_| "Unexpected SVN revision format")?;
+                let entry = log
+                    .entries
+                    .into_iter()
+                    .find(|entry| entry.revision == revision)
+                    .ok_or("The revision does not affect this working copy")?;
+                let location =
+                    self.svn(&repo, &["info", "--show-item", "relative-url", "."], 8192)?;
+                let location = utf8(&location)?
+                    .trim()
+                    .strip_prefix('^')
+                    .ok_or("Unexpected SVN working copy location")?;
+                let location = percent_encoding::percent_decode_str(location)
+                    .decode_utf8()
+                    .map_err(|_| "Unexpected SVN working copy path encoding")?;
+                let location = location.trim_end_matches('/');
+                let files = entry
+                    .paths
+                    .items
+                    .into_iter()
+                    .filter_map(|item| {
+                        let path =
+                            if item.path == location || (location.is_empty() && item.path == "/") {
+                                "."
+                            } else {
+                                item.path.strip_prefix(location)?.strip_prefix('/')?
+                            };
+                        Some(RevisionFile {
+                            action: item.action,
+                            path: path.into(),
+                        })
+                    })
+                    .take(10_001)
+                    .collect::<Vec<_>>();
+                if files.len() > 10_000 {
+                    return Err("Revision details exceed the display limit".into());
+                }
+                Ok(RevisionDetails {
+                    parents: Vec::new(),
+                    files,
+                })
             }
         }
     }
@@ -1703,6 +1851,22 @@ struct SvnLogEntry {
     author: Option<String>,
     date: Option<String>,
     msg: Option<String>,
+    #[serde(default)]
+    paths: SvnLogPaths,
+}
+
+#[derive(Default, Deserialize)]
+struct SvnLogPaths {
+    #[serde(rename = "path", default)]
+    items: Vec<SvnLogPath>,
+}
+
+#[derive(Deserialize)]
+struct SvnLogPath {
+    #[serde(rename = "@action")]
+    action: String,
+    #[serde(rename = "$text")]
+    path: String,
 }
 
 fn svn_path(path: &str) -> String {
@@ -2016,9 +2180,33 @@ pub(crate) mod tests {
                 message: "fixture commit".into(),
             },
         );
-        let history = workbench.history(repo, 0).unwrap();
+        let history = workbench.history(repo, 0, None).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].message, "fixture commit");
+        assert_eq!(
+            workbench.history(repo, 0, Some("alpha.txt")).unwrap().len(),
+            1
+        );
+        assert!(
+            workbench
+                .history(repo, 0, Some("other.txt"))
+                .unwrap()
+                .is_empty()
+        );
+        let details = workbench
+            .revision_details(repo, &history[0].id, None)
+            .unwrap();
+        assert!(details.parents.is_empty());
+        assert_eq!(details.files.len(), 1);
+        assert_eq!(
+            (&*details.files[0].action, &*details.files[0].path),
+            ("A", "alpha.txt")
+        );
+        assert!(
+            workbench
+                .revision_details(repo, &history[0].id, Some("--all"))
+                .is_err()
+        );
 
         fs::write(repository.join("alpha.txt"), "discard this\n").unwrap();
         let mut sides = Vec::new();
@@ -2068,7 +2256,7 @@ pub(crate) mod tests {
                 message: "revised fixture commit".into(),
             },
         );
-        let amended = workbench.history(repo, 0).unwrap();
+        let amended = workbench.history(repo, 0, None).unwrap();
         assert_eq!(amended.len(), 1);
         assert_ne!(amended[0].id, history[0].id);
         assert_eq!(amended[0].message, "revised fixture commit");
@@ -2192,12 +2380,22 @@ pub(crate) mod tests {
             },
         );
         assert_eq!(
-            workbench.history(repo, 0).unwrap()[0].message,
+            workbench.history(repo, 0, None).unwrap()[0].message,
             "SVN fixture"
         );
         assert_eq!(
             workbench.comparison_paths(repo, "0", "1").unwrap(),
             ["alpha.txt"]
+        );
+        assert_eq!(
+            workbench.history(repo, 0, Some("alpha.txt")).unwrap()[0].id,
+            "1"
+        );
+        let details = workbench.revision_details(repo, "1", None).unwrap();
+        assert_eq!(details.files.len(), 1);
+        assert_eq!(
+            (&*details.files[0].action, &*details.files[0].path),
+            ("A", "alpha.txt")
         );
         let info = workbench.svn_path_info(repo, "alpha.txt").unwrap();
         assert_eq!(info.relative_url, "^/alpha.txt");
@@ -2254,7 +2452,7 @@ pub(crate) mod tests {
         assert!(!patch.contains("alpha.txt"));
         workbench.execute_write(&root_commit.id).unwrap();
         assert_eq!(
-            workbench.history(repo, 0).unwrap()[0].message,
+            workbench.history(repo, 0, None).unwrap()[0].message,
             "Commit only the root ignore property"
         );
         assert!(
@@ -2431,6 +2629,19 @@ pub(crate) mod tests {
         stage_or_commit(&workbench, id, action);
         assert_eq!(workbench.status(id).unwrap().branch, "next");
         assert_eq!(fs::read_to_string(repo.join("file.txt")).unwrap(), "new\n");
+        let history = workbench.history(id, 0, Some("file.txt")).unwrap();
+        let details = workbench
+            .revision_details(id, &history[0].id, Some(&history[1].id))
+            .unwrap();
+        assert_eq!(details.parents, [history[1].id.clone()]);
+        assert_eq!(
+            details
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["extra.txt", "file.txt"]
+        );
     }
 
     #[test]

@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitReferences, SvnProperties } from './RepositoryPanel'
+import { GitReferences, RevisionPanel, SvnProperties } from './RepositoryPanel'
 import type { DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -97,6 +97,8 @@ export function App() {
   const [layout, setLayout] = useState<DiffLayout>('unified')
   const [filePreview, setFilePreview] = useState(false)
   const [history, setHistory] = useState<HistoryItem[]>([])
+  const [historyPath, setHistoryPath] = useState<string>()
+  const [revision, setRevision] = useState<HistoryItem | null>(null)
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
   const [base, setBase] = useState('')
@@ -158,6 +160,8 @@ export function App() {
     setSelection([])
     setIndexSelection([])
     setHistory([])
+    setHistoryPath(undefined)
+    setRevision(null)
     setOffset(0)
     setBase('')
     setTarget('')
@@ -178,14 +182,14 @@ export function App() {
   useEffect(() => {
     if (!repoId || pane !== 'history') return
     let live = true
-    void api.history(repoId, offset).then(
+    void api.history(repoId, offset, historyPath).then(
       items => {
         if (live) setHistory(previous => offset === 0 ? items : [...previous.slice(0, offset), ...items])
       },
       reason => { if (live) report(reason) },
     )
     return () => { live = false }
-  }, [repoId, pane, offset])
+  }, [repoId, pane, offset, historyPath])
   useEffect(() => {
     const id = workspace.current?.id
     if (!id || modal !== 'tasks') return
@@ -320,6 +324,16 @@ export function App() {
     setModal(null)
   }
 
+  function showHistory(path?: string) {
+    if (path !== historyPath) {
+      setHistory([])
+      setOffset(0)
+      setHistoryPath(path)
+    }
+    setMenu('')
+    setPane('history')
+  }
+
   async function captureDiff() {
     if (!workspace.current || !repo || source?.type !== 'compare') return
     try {
@@ -399,7 +413,8 @@ export function App() {
             aria-expanded={menu === 'vcs'}>{repo.kind === 'git' ? 'Git' : 'SVN'}</button>
           {menu === 'vcs' && <div className="dropdown">
             <button onClick={() => { setMenu(''); setPane('changes') }}>{t('查看工作区变更', 'Show changes')}</button>
-            <button onClick={() => { setMenu(''); setPane('history') }}>{t('查看提交历史', 'Show history')}</button>
+            <button onClick={() => showHistory()}>{t('查看提交历史', 'Show history')}</button>
+            {source?.path && <button onClick={() => showHistory(source.path)}>{t('当前文件历史', 'Current file history')}</button>}
             <button onClick={() => { setMenu(''); setModal('compare') }}>{t('比较版本…', 'Compare revisions…')}</button>
             {repo.kind === 'git' && <button onClick={() => { setMenu(''); setModal('gitRefs') }}>
               {t('分支、远端引用与标签…', 'Branches, remote references and tags…')}</button>}
@@ -487,6 +502,9 @@ export function App() {
             <div className="history">
               <input ref={searchInput} type="search" placeholder={t('搜索已加载提交', 'Search loaded history')}
                 aria-label={t('搜索已加载提交', 'Search loaded history')} value={search} onChange={event => setSearch(event.target.value)} />
+              {historyPath && <div className="actions compact">
+                <code>{historyPath}</code><button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
+              </div>}
               {visibleHistory.map(item => <div className="history-row" key={item.id}>
                 <div><code>{item.id.slice(0, 12)}</code> <span>{item.author}</span></div>
                 <strong title={item.message}>{item.message.split('\n')[0]}</strong>
@@ -494,6 +512,7 @@ export function App() {
                 <div className="actions compact">
                   <button onClick={() => setBase(item.id)} aria-pressed={base === item.id}>{t('设为基线 A', 'Set base A')}</button>
                   <button onClick={() => setTarget(item.id)} aria-pressed={target === item.id}>{t('设为目标 B', 'Set target B')}</button>
+                  <button onClick={() => { setRevision(item); setModal('revision') }}>{t('详情…', 'Details…')}</button>
                 </div>
               </div>)}
               {history.length === offset + 100 && history.length < 1000 &&
@@ -652,6 +671,11 @@ export function App() {
     </Dialog>}
     {modal === 'svnProperties' && repo?.kind === 'svn' && <Dialog title={t('SVN 信息与属性', 'SVN information and properties')} onClose={close} closeLabel={cancelLabel}>
       <SvnProperties id={repo.id} path={svnPropertyPath} t={t} onError={report} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'revision' && revision && repo && <Dialog title={t('版本详情', 'Revision details')} onClose={close} closeLabel={cancelLabel}>
+      <RevisionPanel id={repo.id} item={revision} kind={repo.kind} t={t} onError={report} onCompare={(base, target, path) => {
+        setBase(base); setTarget(target); setSource({ type: 'compare', base, target, path }); setFilePreview(false); close()
+      }}/>
     </Dialog>}
     {approval && <Dialog title={actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
       <div className="confirmation">

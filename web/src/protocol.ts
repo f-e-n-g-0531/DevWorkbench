@@ -33,6 +33,7 @@ export interface Change {
 }
 export interface ChangeSet { changes: Change[]; version: string; branch: string }
 export interface HistoryItem { id: string; author: string; date: string; message: string }
+export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
 export type RefKind = 'branch' | 'tag'
 export interface GitReference { name: string; revision: string; upstream: string; symbolic: boolean }
 export interface SvnPathInfo {
@@ -124,7 +125,9 @@ export const api = {
   status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),
-  history: (id: string, offset: number) => invoke<HistoryItem[]>('repository_history', { id, offset }),
+  history: (id: string, offset: number, path?: string) => invoke<HistoryItem[]>('repository_history', { id, offset, path }),
+  revisionDetails: (id: string, revision: string, parent?: string) =>
+    invoke<RevisionDetails>('revision_details', { id, revision, parent }),
   diff: (id: string, source: DiffSource) => invoke<Diff>('repository_diff', { id, source }),
   preview: (id: string, source: DiffSource, encoding: TextEncoding) =>
     invoke<FilePreview>('repository_preview', { id, source, encoding }),
