@@ -82,11 +82,14 @@ export interface UpdateSettings {
   blocked: 'missingPublicKey' | 'unsupportedInstallation' | null
 }
 export interface UpdateOffer { id: string; version: string; platform: string; notes: string | null }
+export type ImportMode = 'profile' | 'aiCredentials'
+export interface ImportSummary { workspaces: number; skippedWorkspaces: number; preferences: boolean; channel: boolean; ai: boolean }
 
 export const api = {
   state: () => invoke<WorkspaceState>('workspace_state'),
   browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
   selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
+  importLegacy: (pageId: string, mode: ImportMode) => invoke<ImportSummary>('import_legacy', { pageId, mode }),
   reopen: (id: string) => invoke<WorkspaceState>('reopen_workspace', { id }),
   refresh: () => invoke<WorkspaceState>('refresh_workspace'),
   setDepth: (workspaceId: string, depth: number) =>

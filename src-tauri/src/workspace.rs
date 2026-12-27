@@ -122,9 +122,32 @@ pub struct WindowGeometry {
 
 #[derive(Default)]
 struct Picker {
-    current: Option<PathBuf>,
+    current: Option<SelectedDirectory>,
     page_id: String,
-    targets: HashMap<String, PathBuf>,
+    targets: HashMap<String, SelectedDirectory>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SelectedDirectory {
+    path: PathBuf,
+    identity: String,
+}
+
+impl SelectedDirectory {
+    fn new(path: &Path) -> Result<Self> {
+        let path = canonical_unlinked(path)?;
+        let identity = directory_identity(&path)?;
+        Ok(Self { path, identity })
+    }
+
+    pub(crate) fn verified(&self) -> Result<&Path> {
+        if canonical_unlinked(&self.path)? != self.path
+            || directory_identity(&self.path)? != self.identity
+        {
+            return Err("The selected directory was replaced".into());
+        }
+        Ok(&self.path)
+    }
 }
 
 #[derive(Serialize)]
@@ -280,12 +303,15 @@ impl Workbench {
             Navigate::Start => None,
             Navigate::Parent { page_id } => {
                 picker.validate(&page_id)?;
-                picker
-                    .current
-                    .as_deref()
-                    .and_then(Path::parent)
-                    .filter(|path| path.is_absolute())
-                    .map(Path::to_path_buf)
+                match picker.current.as_ref() {
+                    Some(directory) => directory
+                        .verified()?
+                        .parent()
+                        .filter(|path| path.is_absolute())
+                        .map(SelectedDirectory::new)
+                        .transpose()?,
+                    None => None,
+                }
             }
             Navigate::Enter { page_id, id } => {
                 picker.validate(&page_id)?;
@@ -293,12 +319,14 @@ impl Workbench {
                     .targets
                     .get(&id)
                     .ok_or("Directory selection expired")?;
-                Some(canonical_unlinked(path)?)
+                path.verified()?;
+                Some(path.clone())
             }
         };
         let mut directories = Vec::new();
         let mut truncated = false;
-        if let Some(path) = &current {
+        if let Some(directory) = &current {
+            let path = directory.verified()?;
             let entries = fs::read_dir(path).map_err(|_| "Cannot list the directory")?;
             for (index, entry) in entries.enumerate() {
                 if index == MAX_PICKER_ITEMS {
@@ -331,15 +359,21 @@ impl Workbench {
         let mut entries = Vec::with_capacity(directories.len());
         picker.targets.clear();
         for (label, path) in directories {
+            let Ok(directory) = SelectedDirectory::new(&path) else {
+                continue;
+            };
             let id = Uuid::new_v4().to_string();
-            picker.targets.insert(id.clone(), path);
+            picker.targets.insert(id.clone(), directory);
             entries.push(Directory { id, label });
         }
         picker.page_id = Uuid::new_v4().to_string();
         picker.current = current;
         Ok(PickerPage {
             id: picker.page_id.clone(),
-            location: picker.current.as_ref().map(|path| display_path(path)),
+            location: picker
+                .current
+                .as_ref()
+                .map(|directory| display_path(&directory.path)),
             has_parent: picker.current.is_some(),
             entries,
             truncated,
@@ -347,15 +381,21 @@ impl Workbench {
     }
 
     pub fn select_directory(&self, page_id: &str) -> Result<WorkspaceState> {
-        let path = {
-            let mut picker = lock(&self.picker)?;
-            picker.validate(page_id)?;
-            let path = picker.current.take().ok_or("Choose a directory first")?;
-            picker.page_id.clear();
-            picker.targets.clear();
-            path
-        };
-        self.open_workspace(&path)
+        let directory = self.take_directory(page_id)?;
+        self.open_workspace(directory.verified()?)
+    }
+
+    pub(crate) fn take_directory(&self, page_id: &str) -> Result<SelectedDirectory> {
+        let mut picker = lock(&self.picker)?;
+        picker.validate(page_id)?;
+        let directory = picker.current.take().ok_or("Choose a directory first")?;
+        picker.page_id.clear();
+        picker.targets.clear();
+        directory.verified()?;
+        if directory.path.starts_with(&self.root) {
+            return Err("This data directory is reserved".into());
+        }
+        Ok(directory)
     }
 
     pub(crate) fn open_workspace(&self, path: &Path) -> Result<WorkspaceState> {
@@ -743,7 +783,7 @@ fn is_link_entry(entry: &fs::DirEntry) -> bool {
     fs::symlink_metadata(entry.path()).map_or(true, |metadata| is_link(&metadata))
 }
 
-fn directory_identity(path: &Path) -> Result<String> {
+pub(crate) fn directory_identity(path: &Path) -> Result<String> {
     let metadata = fs::symlink_metadata(path).map_err(|_| "Directory is unavailable")?;
     if !metadata.is_dir() || is_link(&metadata) {
         return Err("Expected an unlinked directory".into());
@@ -784,4 +824,44 @@ fn directory_identity(path: &Path) -> Result<String> {
             info.ftCreationTime.dwLowDateTime
         ))
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn legacy_windows_identity(path: &Path) -> Result<String> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
+    let path = canonical_unlinked(path)?;
+    let handle = OpenOptions::new()
+        .access_mode(0x80)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| "Cannot identify the old workspace")?;
+    let mut attributes = BY_HANDLE_FILE_INFORMATION::default();
+    let mut identifier = FILE_ID_INFO::default();
+    let valid = unsafe {
+        GetFileInformationByHandle(handle.as_raw_handle(), &mut attributes) != 0
+            && GetFileInformationByHandleEx(
+                handle.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut identifier).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            ) != 0
+    };
+    if !valid || attributes.dwFileAttributes & 0x410 != 0x10 {
+        return Err("Cannot identify the old workspace".into());
+    }
+    let [low, high] = identifier.FileId.Identifier.as_chunks::<8>().0 else {
+        unreachable!()
+    };
+    Ok(format!(
+        "{:016x}{:016x}{:016x}{:08x}{:08x}",
+        identifier.VolumeSerialNumber,
+        u64::from_le_bytes(*low),
+        u64::from_le_bytes(*high),
+        attributes.ftCreationTime.dwHighDateTime,
+        attributes.ftCreationTime.dwLowDateTime
+    ))
 }

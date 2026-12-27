@@ -777,6 +777,7 @@ dependencies = [
 name = "devworkbench"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "encoding_rs",
  "keyring",
  "libc",

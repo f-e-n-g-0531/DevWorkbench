@@ -10,6 +10,7 @@ fn main() {
         "preferences",
         "save_preferences",
         "operation_log",
+        "import_legacy",
         "repository_status",
         "repository_history",
         "repository_diff",

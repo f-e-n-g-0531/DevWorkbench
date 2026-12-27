@@ -8,6 +8,8 @@ Windows 第一轮应用验证使用真实临时 Git/SVN 夹具和专属数据根
 
 AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、Clippy `-D warnings` 和相同的 Tauri Release 命令，均退出 0。AI 网络测试仅用本机 loopback，更新使用离线夹具。
 
+兼容里程碑加入 Windows 旧数据库及同用户 DPAPI 回归。SQLite 夹具使用 WAL 模式，关闭后导入验证目录身份、工作区 GUID、扫描深度和重复导入，并对照源数据库原始字节。凭据夹具用 DPAPI 加密合成的两份 AI 服务档案，验证仅选择活动档案和拒绝损坏内容。
+
 ## DW-01 工作区、设置及认证
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
@@ -18,7 +20,7 @@ AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、C
 | DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。桌面可读性未验。 |
 | DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | operation_log + 固定外部工具命令 | 部分。执行结果在 Rust 记录，Git 端到端验证。外部工具待迁移。 |
 | DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | credential_status, save_credential + CLI 取用 | 待迁移 |
-| DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 显式只读导入 + 系统凭据库 | 待迁移 |
+| DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy` | 部分。导入 Windows 旧 SQLite 最近记录、扫描深度、外观、语言、更新渠道和活动 AI 档案。导入要求关闭旧宿主并选择数据目录副本，源保持原样。剩余 .devworkbench 正文、窗口布局、任务、快照及仓库认证待迁移。 |
 
 ## DW-02 任务宿主
 

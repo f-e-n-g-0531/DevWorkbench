@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type Change, type ChangeSet, type Diff, type DiffSource, type HistoryItem, type Operation,
-  type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction,
+  type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
   type WriteApproval, type Task } from './protocol'
 import { DiffView } from './DiffView'
 import { AiPanel } from './AiPanel'
@@ -79,6 +79,8 @@ export function App() {
   const [modal, setModal] = useState<ModalState>(null)
   const [menu, setMenu] = useState('')
   const [picker, setPicker] = useState<PickerPage | null>(null)
+  const [importMode, setImportMode] = useState<ImportMode | null>(null)
+  const [imported, setImported] = useState<ImportSummary | null>(null)
   const [log, setLog] = useState<Operation[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [status, setStatus] = useState(none)
@@ -208,12 +210,30 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [repoId])
 
-  async function openPicker() {
+  async function openPicker(mode: ImportMode | null = null) {
     setMenu('')
     setPicker(null)
+    setImported(null)
+    setImportMode(mode)
     setModal('picker')
     try { setPicker(await api.browse({ action: 'start' })) }
     catch (reason) { report(reason) }
+  }
+
+  async function importProfile() {
+    if (!picker || !importMode || busy) return
+    setBusy(true)
+    try {
+      const summary = await api.importLegacy(picker.id, importMode)
+      setImported(summary)
+      setPicker(null)
+      const [state, preferences] = await Promise.all([api.state(), api.preferences()])
+      applyWorkspace(state)
+      setPreferences(preferences)
+    } catch (reason) {
+      setPicker(null)
+      report(reason)
+    } finally { setBusy(false) }
   }
 
   async function navigate(id?: string) {
@@ -451,7 +471,13 @@ export function App() {
       {busy && <span>{t('正在执行操作', 'Operation in progress')}</span>}
       <span className="spacer"/><span>{workspace.current && t('扫描深度 ', 'Scan depth ') + workspace.current.depth}</span>
     </footer>
-    {modal === 'picker' && <Dialog title={t('打开工作区', 'Open workspace')} onClose={close} closeLabel={cancelLabel}>
+    {modal === 'picker' && <Dialog title={importMode ? t('导入旧版配置', 'Import legacy settings') : t('打开工作区', 'Open workspace')} onClose={close} closeLabel={cancelLabel}>
+      {importMode && <p>{importMode === 'profile'
+        ? t('选择旧版数据目录的副本，导入最近工作区、外观、语言和更新渠道。', 'Choose a copy of the legacy data directory to import recent workspaces, appearance, language and update channel.')
+        : t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
+      {imported && <p role="status">{imported.ai ? t('AI 配置已导入。', 'Imported the AI profile.')
+        : t(`导入 ${imported.workspaces} 个工作区，跳过 ${imported.skippedWorkspaces} 个。外观与语言${imported.preferences ? '已导入' : '保留当前值'}，更新渠道${imported.channel ? '已导入' : '保留当前值'}。`,
+          `Imported ${imported.workspaces} workspaces, skipped ${imported.skippedWorkspaces}. Appearance and language ${imported.preferences ? 'imported' : 'kept'}. Update channel ${imported.channel ? 'imported' : 'kept'}.`)}</p>}
       <div className="picker-location"><button disabled={!picker?.hasParent || busy} onClick={() => void navigate()}>↑</button>
         <span>{picker?.location ?? t('选择位置', 'Choose a location')}</span></div>
       <div className="picker-list">
@@ -460,7 +486,8 @@ export function App() {
       </div>
       <div className="dialog-actions"><button onClick={close}>{t('取消', 'Cancel')}</button>
         <button className="primary" disabled={!picker?.location || busy} onClick={() =>
-          picker && void updateWorkspace(() => api.selectDirectory(picker.id))}>{t('选择此目录', 'Use this directory')}</button></div>
+          importMode ? void importProfile() : picker && void updateWorkspace(() => api.selectDirectory(picker.id))}>
+          {importMode ? t('确认导入', 'Confirm import') : t('选择此目录', 'Use this directory')}</button></div>
     </Dialog>}
     {modal === 'preferences' && <Dialog title={t('设置', 'Settings')} onClose={close} closeLabel={cancelLabel}>
       <form onSubmit={savePreferences}>
@@ -480,6 +507,10 @@ export function App() {
               if (id) void updateWorkspace(() => api.setDepth(id, depth))
             }}>{depth}</button>)}
         </fieldset>}
+        <fieldset><legend>{t('旧版 v0.2.11', 'Legacy v0.2.11')}</legend>
+          <button type="button" onClick={() => void openPicker('profile')}>{t('导入工作区与偏好…', 'Import workspaces and preferences…')}</button>
+          <button type="button" onClick={() => void openPicker('aiCredentials')}>{t('导入 Windows AI 凭据…', 'Import Windows AI credentials…')}</button>
+        </fieldset>
         <div className="dialog-actions"><button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
           <button className="primary" type="submit">{t('保存', 'Save')}</button></div>
       </form>

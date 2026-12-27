@@ -853,7 +853,7 @@ fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
     Ok(full)
 }
 
-fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     let path = canonical_unlinked(path)?;
     let link = fs::symlink_metadata(&path).map_err(|_| "Cannot read the selected file")?;
     if !link.is_file() || is_link(&link) || link.len() > maximum as u64 {

@@ -1,4 +1,5 @@
 mod ai;
+mod migration;
 mod repository;
 mod tasks;
 mod updates;
@@ -81,6 +82,18 @@ async fn save_preferences(state: State<'_, Arc<Workbench>>, value: Preferences) 
 #[tauri::command]
 async fn operation_log(state: State<'_, Arc<Workbench>>) -> Result<Vec<Operation>> {
     run_local(state, Workbench::operations).await
+}
+
+#[tauri::command]
+async fn import_legacy(
+    state: State<'_, Arc<Workbench>>,
+    page_id: String,
+    mode: migration::ImportMode,
+) -> Result<migration::ImportSummary> {
+    run_local(state, move |workbench| {
+        workbench.import_legacy(&page_id, mode)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -346,6 +359,7 @@ pub fn run() {
             preferences,
             save_preferences,
             operation_log,
+            import_legacy,
             repository_status,
             repository_history,
             repository_diff,

@@ -151,17 +151,37 @@ impl Workbench {
     }
 
     pub fn save_ai_settings(&self, settings: AiSettings, token: Option<String>) -> Result<()> {
+        self.write_ai_settings(settings, token.map(Zeroizing::new), false)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn import_ai_settings(
+        &self,
+        settings: AiSettings,
+        token: Zeroizing<String>,
+    ) -> Result<()> {
+        self.write_ai_settings(settings, Some(token), true)
+    }
+
+    fn write_ai_settings(
+        &self,
+        settings: AiSettings,
+        token: Option<Zeroizing<String>>,
+        import: bool,
+    ) -> Result<()> {
         validate_settings(&settings)?;
         let _guard = self
             .ai_gate
             .lock()
             .map_err(|_| "AI settings are unavailable")?;
+        if import && self.ai_settings()?.settings.is_some() {
+            return Err("AI is already configured in this data directory".into());
+        }
         self.ai_pending
             .lock()
             .map_err(|_| "AI approval is unavailable")?
             .take();
         if let Some(token) = token {
-            let token = Zeroizing::new(token);
             if !token.is_empty()
                 && (token.len() > 4096 || !token.bytes().all(|byte| byte.is_ascii_graphic()))
             {
