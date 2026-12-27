@@ -217,6 +217,7 @@ export function App() {
   const [base, setBase] = useState('')
   const [target, setTarget] = useState('')
   const [pendingApproval, setApproval] = useState<WriteApproval | null>(null)
+  const [hardResetConfirmed, setHardResetConfirmed] = useState(false)
   const approval = pendingApproval?.repositoryId === repoId ? pendingApproval : null
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -392,6 +393,7 @@ export function App() {
     try {
       if (action.type !== 'resolveGitConflict') setModal(null)
       setApproval(await api.prepareWrite(repo.id, action))
+      setHardResetConfirmed(false)
     } catch (reason) { report(reason) }
     finally { setBusy(false) }
   }
@@ -461,6 +463,12 @@ export function App() {
     setPane('history')
   }
 
+  function prepareHistory(operation: 'cherryPick' | 'revertCommit' | 'resetSoft' | 'resetMixed' | 'resetHard', target: string) {
+    if (!repo || repo.kind !== 'git' || !status.version || !status.branch) return
+    void prepare({ type: 'gitHistory', operation, target, head: status.version, branch: status.branch,
+      paths: [], hardConfirmed: operation === 'resetHard' })
+  }
+
   async function captureDiff() {
     if (!workspace.current || !repo || source?.type !== 'compare') return
     try {
@@ -516,6 +524,7 @@ export function App() {
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
+    gitHistory: t('Git 历史操作', 'Git history operation'),
     createReference: t('新建 Git 引用', 'Create Git reference'),
     deleteReference: t('删除 Git 引用', 'Delete Git reference'),
     createAnnotatedTag: t('新建 Git 附注标签', 'Create annotated Git tag'),
@@ -707,6 +716,13 @@ export function App() {
                 <div className="actions compact">
                   <button onClick={() => setBase(item.id)} aria-pressed={base === item.id}>{t('设为基线 A', 'Set base A')}</button>
                   <button onClick={() => setTarget(item.id)} aria-pressed={target === item.id}>{t('设为目标 B', 'Set target B')}</button>
+                  {repo?.kind === 'git' && <>
+                    <button onClick={() => prepareHistory('cherryPick', item.id)}>{t('拣选…', 'Cherry-pick…')}</button>
+                    <button onClick={() => prepareHistory('revertCommit', item.id)}>{t('反转提交…', 'Revert commit…')}</button>
+                    <button onClick={() => prepareHistory('resetSoft', item.id)}>{t('软重置…', 'Soft reset…')}</button>
+                    <button onClick={() => prepareHistory('resetMixed', item.id)}>{t('混合重置…', 'Mixed reset…')}</button>
+                    <button onClick={() => prepareHistory('resetHard', item.id)}>{t('硬重置…', 'Hard reset…')}</button>
+                  </>}
                   <button onClick={() => { setRevision(item); setModal('revision') }}>{t('详情…', 'Details…')}</button>
                 </div>
               </div>)}
@@ -1061,6 +1077,19 @@ export function App() {
           {approval.action.operation === 'pullRebase' && <p>{t('将共同祖先之后的本地提交重新应用到所列远端提交，重写本地提交 ID，已被包含的空变更可能跳过，并更新暂存区与下列工作文件。', 'Replay local commits after the common ancestor onto the remote commit, rewriting commit IDs, possibly dropping already-integrated empty changes, and updating the index and listed working files.')}</p>}
           {approval.action.operation === 'push' && <p>{t('将当前提交及其可达对象推送到所列远端分支，并允许更新对应的本地跟踪引用，仅允许快进。', 'Push the current commit and its reachable objects to the listed remote branch and allow its tracking ref to update, fast-forward only.')}</p>}
         </>}
+        {approval.action.type === 'gitHistory' && <>
+          <p>{approval.action.operation === 'cherryPick'
+            ? t('将所选完整提交拣选到当前分支。', 'Cherry-pick the selected full commit onto the current branch.')
+            : approval.action.operation === 'revertCommit'
+              ? t('创建一个反转所选完整提交的新提交。', 'Create a new commit that reverts the selected full commit.')
+              : t('将当前分支、暂存区和工作区重置到所选完整提交。', 'Reset the current branch, index, and worktree to the selected full commit.')}</p>
+          <p>{t('目标提交', 'Target commit')} <code>{approval.action.target}</code></p>
+          {approval.action.operation === 'resetHard' && <>
+            <p className="warning">{t('硬重置会丢失下列受控工作区文件内容。此操作不可由 DevWorkbench 自动恢复。', 'Hard reset discards the contents of the controlled worktree files listed below. DevWorkbench will not restore this operation automatically.')}</p>
+            <label><input type="checkbox" checked={hardResetConfirmed} onChange={event => setHardResetConfirmed(event.target.checked)}/>
+              {t('我已核对丢失范围并明确确认硬重置', 'I reviewed the loss scope and explicitly confirm the hard reset')}</label>
+          </>}
+        </>}
         {approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'svnIgnore' && <>
           <p><code>./ · svn:ignore</code></p>
@@ -1080,7 +1109,7 @@ export function App() {
         {approval.patch && <pre className="approved-patch">{approval.patch}</pre>}
       </div>
       <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
-        <button className="primary" disabled={busy} onClick={() => void execute()}>{t('确认执行', 'Confirm operation')}</button></div>
+        <button className="primary" disabled={busy || (approval.action.type === 'gitHistory' && approval.action.operation === 'resetHard' && !hardResetConfirmed)} onClick={() => void execute()}>{t('确认执行', 'Confirm operation')}</button></div>
     </Dialog>}
     {modal === 'repositories' && <Dialog title={t('快速切换仓库', 'Switch repository')} onClose={close} closeLabel={cancelLabel}>
       <RepositoryChooser repositories={workspace.repositories} current={repoId} t={t}

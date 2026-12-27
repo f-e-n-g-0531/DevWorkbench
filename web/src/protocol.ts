@@ -47,6 +47,7 @@ export type RemoteConfigEdit = { type: 'add'; name: string; endpoint: string }
   | { type: 'rename'; name: string; newName: string }
   | { type: 'remove'; name: string }
 export type GitSyncOperation = 'fetch' | 'pullFastForward' | 'pullRebase' | 'push'
+export type GitHistoryOperation = 'cherryPick' | 'revertCommit' | 'resetSoft' | 'resetMixed' | 'resetHard'
 export interface GitRemoteStatus {
   branch: string; head: string; remote: string; endpoint: string; remoteRef: string
   trackingRef: string; trackingHead: string | null; remoteHead: string; mergeBase: string | null; configuration: string
@@ -103,6 +104,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'dropStash'; stash: StashTarget }
   | { type: 'renameStash'; stash: StashTarget; message: string }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
+  | { type: 'gitHistory'; operation: GitHistoryOperation; target: string; head: string; branch: string; paths: string[]; hardConfirmed: boolean }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
   | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }
   | { type: 'editLines'; operation: 'stage' | 'unstage' | 'restore'; paths: string[]; lines: number[]; sha256: string }

@@ -288,6 +288,15 @@ pub enum WriteAction {
         paths: Vec<String>,
         message: String,
     },
+    GitHistory {
+        operation: GitHistoryOperation,
+        target: String,
+        head: String,
+        branch: String,
+        paths: Vec<String>,
+        #[serde(rename = "hardConfirmed")]
+        hard_confirmed: bool,
+    },
     CreateReference {
         kind: RefKind,
         name: String,
@@ -365,6 +374,16 @@ pub enum WriteAction {
     },
 }
 
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GitHistoryOperation {
+    CherryPick,
+    RevertCommit,
+    ResetSoft,
+    ResetMixed,
+    ResetHard,
+}
+
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum LineOperation {
@@ -426,6 +445,13 @@ impl WriteAction {
             Self::Resolve { .. } => "resolve",
             Self::Commit { .. } => "commit",
             Self::Amend { .. } => "amend",
+            Self::GitHistory { operation, .. } => match operation {
+                GitHistoryOperation::CherryPick => "cherryPick",
+                GitHistoryOperation::RevertCommit => "revertCommit",
+                GitHistoryOperation::ResetSoft => "resetSoft",
+                GitHistoryOperation::ResetMixed => "resetMixed",
+                GitHistoryOperation::ResetHard => "resetHard",
+            },
             Self::CreateReference { .. } => "createReference",
             Self::DeleteReference { .. } => "deleteReference",
             Self::CreateAnnotatedTag { .. } => "createAnnotatedTag",
@@ -467,6 +493,7 @@ impl WriteAction {
             | Self::SvnUpdate { paths, .. }
             | Self::SvnLock { paths, .. }
             | Self::Amend { paths, .. } => paths,
+            Self::GitHistory { paths, .. } => paths,
             Self::RestoreHistoricalFile { path, .. }
             | Self::ChooseConflictSide { path, .. }
             | Self::ResolveGitConflict { path, .. }
@@ -1947,8 +1974,15 @@ impl Workbench {
             .map_err(|_| "Workbench state is unavailable")?;
         let repo = self.repository(id)?;
         let status = self.read_status(&repo)?;
+        let history_plan = if matches!(action, WriteAction::GitHistory { .. }) {
+            Some(self.git_history_plan(&repo, &status, &action)?)
+        } else {
+            None
+        };
         let conflict = self.conflict_write_plan(&repo, &status, &action)?;
-        let (fingerprint, affected_paths) = if let Some(plan) = &conflict {
+        let (fingerprint, affected_paths) = if let Some((fingerprint, paths, _)) = &history_plan {
+            (*fingerprint, paths.clone())
+        } else if let Some(plan) = &conflict {
             (plan.fingerprint, action.paths().to_vec())
         } else if let WriteAction::GitSync { operation, state } = &action {
             self.git_sync_plan(&repo, *operation, state)?
@@ -1965,7 +1999,11 @@ impl Workbench {
         } else {
             None
         };
-        let patch = self.selection_patch(&repo, &action)?;
+        let patch = if let Some((_, _, patch)) = history_plan {
+            Some(patch)
+        } else {
+            self.selection_patch(&repo, &action)?
+        };
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
             id: approval_id.clone(),
@@ -2026,21 +2064,29 @@ impl Workbench {
             return Err("The SVN account changed. Review the operation again".into());
         }
         let status = self.read_status(&repo)?;
-        let (fingerprint, stash_paths) =
-            if let Some(plan) = self.conflict_write_plan(&repo, &status, &approved.action)? {
-                (plan.fingerprint, Vec::new())
-            } else if approved.action.manages_stash() {
-                self.stash_plan(&repo, &status, &approved.action)?
-            } else {
-                (
-                    self.fingerprint(&repo, &status, &approved.action)?,
-                    Vec::new(),
-                )
-            };
+        let history_plan = if matches!(approved.action, WriteAction::GitHistory { .. }) {
+            Some(self.git_history_plan(&repo, &status, &approved.action)?)
+        } else {
+            None
+        };
+        let (fingerprint, stash_paths) = if let Some((fingerprint, _, _)) = &history_plan {
+            (*fingerprint, Vec::new())
+        } else if let Some(plan) = self.conflict_write_plan(&repo, &status, &approved.action)? {
+            (plan.fingerprint, Vec::new())
+        } else if approved.action.manages_stash() {
+            self.stash_plan(&repo, &status, &approved.action)?
+        } else {
+            (
+                self.fingerprint(&repo, &status, &approved.action)?,
+                Vec::new(),
+            )
+        };
         if fingerprint != approved.fingerprint {
             return Err("The repository changed. Review the selection again".into());
         }
-        let result = if let WriteAction::ResolveGitConflict {
+        let result = if let WriteAction::GitHistory { .. } = &approved.action {
+            self.execute_git_history(&repo, &approved.action)
+        } else if let WriteAction::ResolveGitConflict {
             path,
             snapshot,
             resolution,
@@ -2067,12 +2113,174 @@ impl Workbench {
         result
     }
 
+    fn git_history_plan(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        action: &WriteAction,
+    ) -> Result<([u8; 32], Vec<String>, Vec<u8>)> {
+        let WriteAction::GitHistory {
+            operation,
+            target,
+            head,
+            branch,
+            paths,
+            hard_confirmed,
+        } = action
+        else {
+            return Err("Invalid Git history operation".into());
+        };
+        if repo.item.kind != Kind::Git
+            || status.version.is_empty()
+            || status.version != *head
+            || status.branch != *branch
+        {
+            return Err(
+                "The Git repository HEAD or branch changed. Review the operation again".into(),
+            );
+        }
+        validate_git_revision(head)?;
+        validate_git_revision(target)?;
+        if head == target {
+            return Err("Choose a target commit different from the current HEAD".into());
+        }
+        if !paths.is_empty() {
+            return Err("Git history operations apply the reviewed commit path range".into());
+        }
+        if matches!(operation, GitHistoryOperation::ResetHard) && !hard_confirmed {
+            return Err("Hard reset requires an explicit confirmation".into());
+        }
+        if status.changes.iter().any(|change| {
+            change.untracked || change.conflicted || change.index != " " || change.worktree != " "
+        }) {
+            return Err("Git history operations require a clean, unconflicted working tree".into());
+        }
+        let object_type = utf8(&self.git(repo, &["cat-file", "-t", target], 128)?)?
+            .trim()
+            .to_owned();
+        if object_type != "commit" {
+            return Err("Choose a full Git commit object ID".into());
+        }
+        let affected_raw = match operation {
+            GitHistoryOperation::ResetSoft
+            | GitHistoryOperation::ResetMixed
+            | GitHistoryOperation::ResetHard => self.git(
+                repo,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--name-only",
+                    "-z",
+                    head,
+                    target,
+                ],
+                MAX_STATUS,
+            )?,
+            GitHistoryOperation::CherryPick | GitHistoryOperation::RevertCommit => self.git(
+                repo,
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--name-only",
+                    "-r",
+                    "-z",
+                    target,
+                ],
+                MAX_STATUS,
+            )?,
+        };
+        let mut affected_paths = Vec::new();
+        for path in affected_raw
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+        {
+            let path = utf8(path)?.to_owned();
+            relative_path(&path)?;
+            affected_paths.push(path);
+        }
+        affected_paths.sort();
+        affected_paths.dedup();
+        let patch = match operation {
+            GitHistoryOperation::ResetSoft
+            | GitHistoryOperation::ResetMixed
+            | GitHistoryOperation::ResetHard => self.git(
+                repo,
+                &["diff", "--no-ext-diff", "--no-textconv", head, target],
+                MAX_TEXT,
+            )?,
+            GitHistoryOperation::CherryPick | GitHistoryOperation::RevertCommit => self.git(
+                repo,
+                &[
+                    "show",
+                    "--format=",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    target,
+                ],
+                MAX_TEXT,
+            )?,
+        };
+        let index_path = repo.directory.join(".git/index");
+        let head_path = repo.directory.join(".git/HEAD");
+        let index_digest = if index_path.exists() {
+            Sha256::digest(read_file(&index_path, 128 * 1024 * 1024)?).to_vec()
+        } else {
+            Sha256::digest([]).to_vec()
+        };
+        let head_file = read_file(&head_path, 4096)?;
+        let state = serde_json::to_vec(&(
+            &repo.item.id,
+            &repo.item.path,
+            operation,
+            target,
+            head,
+            branch,
+            paths,
+            hard_confirmed,
+            &status.changes,
+            affected_paths.as_slice(),
+            index_digest,
+            head_file,
+        ))
+        .map_err(|_| "Invalid Git history state")?;
+        Ok((Sha256::digest(state).into(), affected_paths, patch))
+    }
+
+    fn execute_git_history(&self, repo: &ScopedRepository, action: &WriteAction) -> Result<()> {
+        let WriteAction::GitHistory {
+            operation, target, ..
+        } = action
+        else {
+            return Err("Invalid Git history operation".into());
+        };
+        let arguments = match operation {
+            GitHistoryOperation::CherryPick => {
+                vec!["cherry-pick", "--no-edit", "--no-gpg-sign", target.as_str()]
+            }
+            GitHistoryOperation::RevertCommit => {
+                vec!["revert", "--no-edit", "--no-gpg-sign", target.as_str()]
+            }
+            GitHistoryOperation::ResetSoft => vec!["reset", "--soft", target.as_str()],
+            GitHistoryOperation::ResetMixed => vec!["reset", "--mixed", target.as_str()],
+            GitHistoryOperation::ResetHard => vec!["reset", "--hard", target.as_str()],
+        };
+        self.git(repo, &arguments, MAX_TEXT)?;
+        Ok(())
+    }
+
     fn fingerprint(
         &self,
         repo: &ScopedRepository,
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<[u8; 32]> {
+        if let WriteAction::GitHistory { .. } = action {
+            return self
+                .git_history_plan(repo, status, action)
+                .map(|(fingerprint, _, _)| fingerprint);
+        }
         if let WriteAction::GitSync { operation, state } = action {
             return self
                 .git_sync_plan(repo, *operation, state)
@@ -3597,6 +3805,226 @@ pub(crate) mod tests {
         assert!(relative_path("nested\\file").is_err());
         assert!(validate_git_revision("HEAD").is_err());
         assert!(validate_svn_revision("-1").is_err());
+    }
+
+    #[test]
+    fn git_history_operations_are_clean_and_single_use() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init", "-b", "fixture-main"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        run_fixture("git", &root, &["commit", "--allow-empty", "-m", "base"]);
+        let mut revision_command = local_command("git", &root).unwrap();
+        revision_command.args(["rev-parse", "HEAD"]);
+        let base = utf8(&output(revision_command, MAX_TEXT).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        fs::write(root.join("feature.txt"), "feature\n").unwrap();
+        run_fixture("git", &root, &["add", "--", "feature.txt"]);
+        run_fixture("git", &root, &["commit", "-m", "feature"]);
+        let mut revision_command = local_command("git", &root).unwrap();
+        revision_command.args(["rev-parse", "HEAD"]);
+        let feature = utf8(&output(revision_command, MAX_TEXT).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        run_fixture("git", &root, &["reset", "--hard", &base]);
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let id = &wb.open_workspace(&root).unwrap().repositories[0].id;
+        let status = wb.status(id).unwrap();
+        let cherry = wb
+            .prepare_write(
+                id,
+                WriteAction::GitHistory {
+                    operation: GitHistoryOperation::CherryPick,
+                    target: feature.clone(),
+                    head: status.version.clone(),
+                    branch: status.branch.clone(),
+                    paths: Vec::new(),
+                    hard_confirmed: false,
+                },
+            )
+            .unwrap();
+        wb.execute_write(&cherry.id).unwrap();
+        assert_ne!(wb.status(id).unwrap().version, status.version);
+        assert_eq!(
+            fs::read_to_string(root.join("feature.txt")).unwrap(),
+            "feature\n"
+        );
+        assert!(wb.execute_write(&cherry.id).is_err());
+
+        let status = wb.status(id).unwrap();
+        let revert = wb
+            .prepare_write(
+                id,
+                WriteAction::GitHistory {
+                    operation: GitHistoryOperation::RevertCommit,
+                    target: feature.clone(),
+                    head: status.version.clone(),
+                    branch: status.branch.clone(),
+                    paths: Vec::new(),
+                    hard_confirmed: false,
+                },
+            )
+            .unwrap();
+        wb.execute_write(&revert.id).unwrap();
+        assert!(!root.join("feature.txt").exists());
+
+        let status = wb.status(id).unwrap();
+        let hard = WriteAction::GitHistory {
+            operation: GitHistoryOperation::ResetHard,
+            target: base.clone(),
+            head: status.version.clone(),
+            branch: status.branch.clone(),
+            paths: Vec::new(),
+            hard_confirmed: false,
+        };
+        assert!(wb.prepare_write(id, hard).is_err());
+        let approved = wb
+            .prepare_write(
+                id,
+                WriteAction::GitHistory {
+                    operation: GitHistoryOperation::ResetHard,
+                    target: base.clone(),
+                    head: status.version,
+                    branch: status.branch,
+                    paths: Vec::new(),
+                    hard_confirmed: true,
+                },
+            )
+            .unwrap();
+        wb.execute_write(&approved.id).unwrap();
+        assert_eq!(wb.status(id).unwrap().version.len(), 40);
+
+        let status = wb.status(id).unwrap();
+        let stale = wb
+            .prepare_write(
+                id,
+                WriteAction::GitHistory {
+                    operation: GitHistoryOperation::ResetSoft,
+                    target: feature.clone(),
+                    head: status.version.clone(),
+                    branch: status.branch.clone(),
+                    paths: Vec::new(),
+                    hard_confirmed: false,
+                },
+            )
+            .unwrap();
+        run_fixture("git", &root, &["reset", "--hard", &feature]);
+        assert!(wb.execute_write(&stale.id).is_err());
+        run_fixture("git", &root, &["reset", "--hard", &base]);
+        let status = wb.status(id).unwrap();
+        let foreign = wb
+            .prepare_write(
+                id,
+                WriteAction::GitHistory {
+                    operation: GitHistoryOperation::ResetSoft,
+                    target: feature.clone(),
+                    head: status.version,
+                    branch: status.branch,
+                    paths: Vec::new(),
+                    hard_confirmed: false,
+                },
+            )
+            .unwrap();
+        assert!(
+            wb.execute_write_for(&foreign.id, Some("foreign-repository"))
+                .is_err()
+        );
+
+        fs::write(root.join("manual.txt"), "manual\n").unwrap();
+        let dirty = wb.status(id).unwrap();
+        assert!(
+            wb.prepare_write(
+                id,
+                WriteAction::GitHistory {
+                    operation: GitHistoryOperation::ResetSoft,
+                    target: feature,
+                    head: dirty.version,
+                    branch: dirty.branch,
+                    paths: Vec::new(),
+                    hard_confirmed: false,
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn git_history_conflict_keeps_head_and_unselected_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init", "-b", "fixture-main"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        fs::write(root.join("shared.txt"), "base\n").unwrap();
+        fs::write(root.join("untouched.txt"), "keep\n").unwrap();
+        run_fixture("git", &root, &["add", "--all"]);
+        run_fixture("git", &root, &["commit", "-m", "base"]);
+        let mut command = local_command("git", &root).unwrap();
+        command.args(["rev-parse", "HEAD"]);
+        let base = utf8(&output(command, MAX_TEXT).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        fs::write(root.join("shared.txt"), "theirs\n").unwrap();
+        run_fixture("git", &root, &["commit", "-am", "theirs"]);
+        let mut command = local_command("git", &root).unwrap();
+        command.args(["rev-parse", "HEAD"]);
+        let target = utf8(&output(command, MAX_TEXT).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        run_fixture("git", &root, &["reset", "--hard", &base]);
+        fs::write(root.join("shared.txt"), "ours\n").unwrap();
+        run_fixture("git", &root, &["commit", "-am", "ours"]);
+        let mut command = local_command("git", &root).unwrap();
+        command.args(["rev-parse", "HEAD"]);
+        let head = utf8(&output(command, MAX_TEXT).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let id = &wb.open_workspace(&root).unwrap().repositories[0].id;
+        let status = wb.status(id).unwrap();
+        let approval = wb
+            .prepare_write(
+                id,
+                WriteAction::GitHistory {
+                    operation: GitHistoryOperation::CherryPick,
+                    target,
+                    head: status.version,
+                    branch: status.branch,
+                    paths: Vec::new(),
+                    hard_confirmed: false,
+                },
+            )
+            .unwrap();
+        assert!(wb.execute_write(&approval.id).is_err());
+        assert_eq!(wb.status(id).unwrap().version, head);
+        assert!(
+            wb.status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.path == "shared.txt" && change.conflicted)
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("untouched.txt")).unwrap(),
+            "keep\n"
+        );
     }
 
     pub(crate) fn run_fixture(program: &str, directory: &Path, arguments: &[&str]) {
