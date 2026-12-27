@@ -16,6 +16,7 @@ fn main() {
         "repository_status",
         "repository_ignored_paths",
         "launch_repository_tool",
+        "git_remote_status",
         "git_references",
         "git_stashes",
         "git_head_log",

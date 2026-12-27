@@ -17,6 +17,10 @@ use crate::workspace::{
     Kind, Result, ScopedRepository, Workbench, canonical_unlinked, display_path, is_link,
 };
 
+#[path = "git_sync.rs"]
+mod git_sync;
+pub use git_sync::{GitRemoteStatus, GitSyncOperation};
+
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const MAX_STATUS: usize = 6 * 1024 * 1024;
 const MAX_SELECTION: usize = 256;
@@ -270,6 +274,10 @@ pub enum WriteAction {
         revision: String,
         upstream: Option<Upstream>,
     },
+    GitSync {
+        operation: GitSyncOperation,
+        state: Box<GitRemoteStatus>,
+    },
     SvnIgnore {
         value: Option<String>,
     },
@@ -362,6 +370,7 @@ impl WriteAction {
             Self::SwitchBranch { .. } => "switchBranch",
             Self::RenameBranch { .. } => "renameBranch",
             Self::SetUpstream { .. } => "setUpstream",
+            Self::GitSync { operation, .. } => operation.label(),
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
             Self::SvnUpdate { .. } => "svnUpdate",
@@ -399,6 +408,7 @@ impl WriteAction {
             | Self::SwitchBranch { .. }
             | Self::RenameBranch { .. }
             | Self::SetUpstream { .. }
+            | Self::GitSync { .. }
             | Self::SvnCleanup
             | Self::SvnIgnore { .. } => &[],
         }
@@ -1715,14 +1725,21 @@ impl Workbench {
             .map_err(|_| "Workbench state is unavailable")?;
         let repo = self.repository(id)?;
         let status = self.read_status(&repo)?;
-        let fingerprint = self.fingerprint(&repo, &status, &action)?;
+        let (fingerprint, affected_paths) =
+            if let WriteAction::GitSync { operation, state } = &action {
+                self.git_sync_plan(&repo, *operation, state)?
+            } else {
+                (
+                    self.fingerprint(&repo, &status, &action)?,
+                    self.branch_switch_paths(&repo, &status, &action)?,
+                )
+            };
         let svn_account_revision = if repo.item.kind == Kind::Svn {
             self.svn_account_revision(&repo)?
         } else {
             None
         };
         let patch = self.selection_patch(&repo, &action)?;
-        let affected_paths = self.branch_switch_paths(&repo, &status, &action)?;
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
             id: approval_id.clone(),
@@ -1799,6 +1816,11 @@ impl Workbench {
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<[u8; 32]> {
+        if let WriteAction::GitSync { operation, state } = action {
+            return self
+                .git_sync_plan(repo, *operation, state)
+                .map(|(fingerprint, _)| fingerprint);
+        }
         let paths = action.paths();
         if let WriteAction::RestoreHistoricalFile {
             path,
@@ -2231,6 +2253,9 @@ impl Workbench {
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<()> {
+        if let WriteAction::GitSync { operation, state } = action {
+            return self.apply_git_sync(repo, *operation, state);
+        }
         if let WriteAction::SvnReverseFile { path, change } = action {
             return self
                 .svn_reverse_merge(repo, path, change, false)

@@ -15,8 +15,8 @@ mod workspace;
 use std::{path::PathBuf, sync::Arc};
 
 use repository::{
-    ChangeSet, ConflictSide, Diff, DiffSource, GitHeadMovement, GitReference, GitStash,
-    HistoryItem, IgnoredPaths, RevisionDetails, SvnPathInfo, WriteAction, WriteApproval,
+    ChangeSet, ConflictSide, Diff, DiffSource, GitHeadMovement, GitReference, GitRemoteStatus,
+    GitStash, HistoryItem, IgnoredPaths, RevisionDetails, SvnPathInfo, WriteAction, WriteApproval,
 };
 use tauri::{Manager, State, WindowEvent};
 use workspace::{
@@ -152,6 +152,14 @@ async fn launch_repository_tool(
         workbench.launch_repository_tool(&id, tool)
     })
     .await
+}
+
+#[tauri::command]
+async fn git_remote_status(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+) -> Result<GitRemoteStatus> {
+    run_local(state, move |workbench| workbench.git_remote_status(&id)).await
 }
 
 #[tauri::command]
@@ -635,6 +643,7 @@ pub fn run() {
             repository_status,
             repository_ignored_paths,
             launch_repository_tool,
+            git_remote_status,
             git_references,
             git_stashes,
             git_head_log,
@@ -690,19 +699,23 @@ mod tests {
         .unwrap();
         assert_eq!(parsed, Some(root.clone()));
         assert!(data_root_from_args([OsString::from("--data-root")].into_iter()).is_err());
-        assert!(data_root_from_args(
-            [OsString::from("--data-root"), OsString::from("relative")].into_iter()
-        )
-        .is_err());
-        assert!(data_root_from_args(
-            [
-                OsString::from("--data-root"),
-                root.into_os_string(),
-                OsString::from("extra")
-            ]
-            .into_iter()
-        )
-        .is_err());
+        assert!(
+            data_root_from_args(
+                [OsString::from("--data-root"), OsString::from("relative")].into_iter()
+            )
+            .is_err()
+        );
+        assert!(
+            data_root_from_args(
+                [
+                    OsString::from("--data-root"),
+                    root.into_os_string(),
+                    OsString::from("extra")
+                ]
+                .into_iter()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -726,7 +739,10 @@ mod tests {
             assert!(first.root.join("webview").is_dir());
             assert!(second.root.join("webview").is_dir());
         }
-        assert_ne!(first.root.join("tauri.sqlite3"), second.root.join("tauri.sqlite3"));
+        assert_ne!(
+            first.root.join("tauri.sqlite3"),
+            second.root.join("tauri.sqlite3")
+        );
         assert!(first.root.join("tauri.sqlite3").is_file());
         assert!(second.root.join("tauri.sqlite3").is_file());
 
@@ -751,20 +767,23 @@ mod tests {
         .unwrap();
         let maximized = first.setting::<WindowGeometry>("window").unwrap().unwrap();
         assert_eq!(
-            (
-                maximized.x,
-                maximized.y,
-                maximized.width,
-                maximized.height
-            ),
+            (maximized.x, maximized.y, maximized.width, maximized.height),
             (120, 80, 1280, 800)
         );
         assert!(maximized.maximized);
-        assert!(second.setting::<WindowGeometry>("window").unwrap().is_none());
+        assert!(
+            second
+                .setting::<WindowGeometry>("window")
+                .unwrap()
+                .is_none()
+        );
 
         drop(first);
         let restarted = Workbench::open(&first_root).unwrap();
-        let restored = restarted.setting::<WindowGeometry>("window").unwrap().unwrap();
+        let restored = restarted
+            .setting::<WindowGeometry>("window")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             (restored.x, restored.y, restored.width, restored.height),
             (120, 80, 1280, 800)
@@ -783,7 +802,9 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir(&outside).unwrap();
         if symlink_dir(&outside, root.join("webview")).is_err() {
-            eprintln!("Skipping linked WebView directory assertions because symlink creation is unavailable");
+            eprintln!(
+                "Skipping linked WebView directory assertions because symlink creation is unavailable"
+            );
             return;
         }
         assert!(webview_data_directory(&root).is_err());

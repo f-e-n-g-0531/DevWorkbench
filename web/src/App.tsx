@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, GitReferences, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, GitReferences, GitRemote, GitRemoteDetails, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -558,6 +558,8 @@ export function App() {
             <button onClick={() => { setMenu(''); setModal('compare') }}>{t('比较版本…', 'Compare revisions…')}</button>
             {repo.kind === 'git' && <button onClick={() => { setMenu(''); setModal('gitRefs') }}>
               {t('分支、远端引用与标签…', 'Branches, remote references and tags…')}</button>}
+            {repo.kind === 'git' && <button disabled={busy} onClick={() => { setMenu(''); setModal('gitRemote') }}>
+              {t('检查远端与同步…', 'Check remote and synchronize…')}</button>}
             {repo.kind === 'svn' && <>
               <button onClick={() => { setMenu(''); setModal('svnBrowser') }}>
                 {t('浏览 SVN 仓库…', 'Browse SVN repository…')}</button>
@@ -853,6 +855,9 @@ export function App() {
       <GitReferences id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
         branch={status.branch} version={status.version}/>
     </Dialog>}
+    {modal === 'gitRemote' && repo?.kind === 'git' && <Dialog title={t('Git 远端与同步', 'Git remote and synchronization')} onClose={close} closeLabel={cancelLabel}>
+      <GitRemote key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
     {modal === 'ignoredPaths' && repo && <Dialog title={t('忽略项', 'Ignored paths')} onClose={close} closeLabel={cancelLabel}>
       <IgnoredPaths key={repo.id} id={repo.id} t={t}/>
     </Dialog>}
@@ -926,7 +931,9 @@ export function App() {
       <GitTree key={repo.id + '/' + revision.id} id={repo.id} revision={revision.id} t={t}
         onExport={source => void openPicker(null, source)}/>
     </Dialog>}
-    {approval && <Dialog title={approval.action.type === 'editLines'
+    {approval && <Dialog title={approval.action.type === 'gitSync'
+      ? gitSyncTitle(approval.action.operation, t)
+      : approval.action.type === 'editLines'
       ? lineActionTitle(approval.action.operation)
       : approval.action.type === 'svnLock'
         ? (approval.action.unlock ? t('解锁 SVN 文件', 'Unlock SVN file') : t('锁定 SVN 文件', 'Lock SVN file'))
@@ -962,6 +969,13 @@ export function App() {
         {approval.action.type === 'setUpstream' && (approval.action.upstream
           ? <p>{t('新上游', 'New upstream')} <code>{approval.action.upstream.name} · {approval.action.upstream.revision}</code></p>
           : <p>{t('移除此分支的上游设置', 'Remove this branch’s upstream')}</p>)}
+        {approval.action.type === 'gitSync' && <>
+          <GitRemoteDetails state={approval.action.state} t={t}/>
+          {approval.action.operation === 'fetch' && <p>{t('下载 Git 对象并更新所列本地跟踪引用。', 'Download Git objects and update the listed local tracking reference.')}</p>}
+          {approval.action.operation === 'pullFastForward' && <p>{t('将当前分支、暂存区和下列工作文件快进到所列远端提交。', 'Fast-forward the current branch, index and listed working files to the remote commit.')}</p>}
+          {approval.action.operation === 'pullRebase' && <p>{t('将共同祖先之后的本地提交重新应用到所列远端提交，重写本地提交 ID，已被包含的空变更可能跳过，并更新暂存区与下列工作文件。', 'Replay local commits after the common ancestor onto the remote commit, rewriting commit IDs, possibly dropping already-integrated empty changes, and updating the index and listed working files.')}</p>}
+          {approval.action.operation === 'push' && <p>{t('将当前提交及其可达对象推送到所列远端分支，并允许更新对应的本地跟踪引用，仅允许快进。', 'Push the current commit and its reachable objects to the listed remote branch and allow its tracking ref to update, fast-forward only.')}</p>}
+        </>}
         {approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'svnIgnore' && <>
           <p><code>./ · svn:ignore</code></p>

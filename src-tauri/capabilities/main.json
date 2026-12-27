@@ -18,6 +18,7 @@
     "allow-repository-status",
     "allow-repository-ignored-paths",
     "allow-launch-repository-tool",
+    "allow-git-remote-status",
     "allow-git-references",
     "allow-git-stashes",
     "allow-git-head-log",

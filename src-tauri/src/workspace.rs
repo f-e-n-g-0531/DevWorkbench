@@ -817,9 +817,7 @@ pub(crate) fn create_unlinked_directory(path: &Path) -> Result<PathBuf> {
         match fs::symlink_metadata(&prefix) {
             Ok(metadata) => {
                 if !metadata.is_dir() || is_link(&metadata) {
-                    return Err(
-                        "The data directory contains a linked or non-directory path".into(),
-                    );
+                    return Err("The data directory contains a linked or non-directory path".into());
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -831,9 +829,7 @@ pub(crate) fn create_unlinked_directory(path: &Path) -> Result<PathBuf> {
                 let metadata = fs::symlink_metadata(&prefix)
                     .map_err(|_| "Cannot inspect the data directory")?;
                 if !metadata.is_dir() || is_link(&metadata) {
-                    return Err(
-                        "The data directory contains a linked or non-directory path".into(),
-                    );
+                    return Err("The data directory contains a linked or non-directory path".into());
                 }
             }
             Err(_) => return Err("Cannot inspect the data directory".into()),

@@ -1,10 +1,73 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type ConflictSide, type GitReference, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
+import { api, type ConflictSide, type GitReference, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource } from './protocol'
 import { FilePreviewSide } from './FilePreviewView'
 
 type Translate = (zh: string, en: string) => string
 type Common = { id: string; t: Translate; onError: (reason: unknown) => void; onPrepare: (action: WriteAction) => void }
+
+export function gitSyncTitle(operation: GitSyncOperation, t: Translate) {
+  switch (operation) {
+    case 'fetch': return t('获取远端分支', 'Fetch remote branch')
+    case 'pullFastForward': return t('快进拉取', 'Fast-forward pull')
+    case 'pullRebase': return t('变基拉取', 'Rebase pull')
+    case 'push': return t('推送当前分支', 'Push current branch')
+  }
+}
+
+export function GitRemoteDetails({ state, t }: { state: GitRemoteStatus; t: Translate }) {
+  const relationship = {
+    unfetched: t('远端提交尚未获取', 'Remote commit not fetched'),
+    equal: t('本地和远端一致', 'Local and remote match'),
+    behind: t('本地落后', 'Local is behind'),
+    ahead: t('本地领先', 'Local is ahead'),
+    diverged: t('本地和远端已分叉', 'Local and remote have diverged'),
+    unrelated: t('历史不相关', 'Unrelated histories'),
+  }
+  return <>
+    <p>{t('本地分支', 'Local branch')} <code>{state.branch} · {state.head}</code></p>
+    <p>{t('远端', 'Remote')} <code>{state.remote} · {state.endpoint}</code></p>
+    <p>{t('远端分支', 'Remote branch')} <code>{state.remoteRef} · {state.remoteHead}</code></p>
+    <p>{t('本地跟踪引用', 'Local tracking ref')} <code>{state.trackingRef} · {state.trackingHead ?? t('尚未获取', 'Not fetched')}</code></p>
+    {state.mergeBase && <p>{t('共同祖先', 'Common ancestor')} <code>{state.mergeBase}</code></p>}
+    <p>{relationship[state.relationship]}</p>
+  </>
+}
+
+export function GitRemote({ id, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'>) {
+  const [state, setState] = useState<GitRemoteStatus | null>(null)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let current = true
+    void api.gitRemoteStatus(id).then(
+      result => { if (current) setState(result) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id, attempt])
+  const fetched = state?.trackingHead === state?.remoteHead
+  const operations: GitSyncOperation[] = ['fetch', 'pullFastForward', 'pullRebase', 'push']
+  const enabled = state && {
+    fetch: true,
+    pullFastForward: fetched && state.relationship === 'behind',
+    pullRebase: fetched && state.relationship === 'diverged',
+    push: state.relationship === 'ahead',
+  }
+  return <div className="confirmation">
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {!state && !error && <p role="status">{t('正在检查远端…', 'Checking remote…')}</p>}
+    {state && <GitRemoteDetails state={state} t={t}/>}
+    <div className="dialog-actions">
+      <button disabled={!state && !error} onClick={() => {
+        setState(null); setError(''); setAttempt(previous => previous + 1)
+      }}>{t('重新检查', 'Check again')}</button>
+      {state && enabled && operations.map(operation => <button key={operation} disabled={!enabled[operation]}
+        onClick={() => onPrepare({ type: 'gitSync', operation, state })}>{gitSyncTitle(operation, t)}…</button>)}
+    </div>
+    {state && !fetched && <p>{t('拉取前先获取当前远端提交。', 'Fetch the current remote commit before pulling.')}</p>}
+  </div>
+}
 
 export function SvnAccount({ id, t, onSaved }: { id?: string; t: Translate; onSaved: () => void }) {
   const [status, setStatus] = useState<SvnAccountStatus | null>(null)

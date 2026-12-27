@@ -38,6 +38,12 @@ export interface HistoryItem { id: string; author: string; date: string; message
 export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
 export type RefKind = 'branch' | 'tag'
 export interface GitReference { name: string; revision: string; upstream: string; symbolic: boolean }
+export type GitSyncOperation = 'fetch' | 'pullFastForward' | 'pullRebase' | 'push'
+export interface GitRemoteStatus {
+  branch: string; head: string; remote: string; endpoint: string; remoteRef: string
+  trackingRef: string; trackingHead: string | null; remoteHead: string; mergeBase: string | null; configuration: string
+  relationship: 'unfetched' | 'equal' | 'behind' | 'ahead' | 'diverged' | 'unrelated'
+}
 export interface GitTreeListing { entries: { name: string; kind: 'directory' | 'file' | 'link' | 'submodule' }[]; truncated: boolean }
 export interface SvnPathInfo {
   revision: string; relativeUrl: string; kind: string; hasLock: boolean
@@ -82,6 +88,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'switchBranch'; name: string; revision: string }
   | { type: 'renameBranch'; name: string; newName: string; revision: string }
   | { type: 'setUpstream'; name: string; revision: string; upstream: { name: string; revision: string } | null }
+  | { type: 'gitSync'; operation: GitSyncOperation; state: GitRemoteStatus }
   | { type: 'svnIgnore'; value: string | null }
   | { type: 'svnChangelist'; paths: string[]; name: string | null }
   | { type: 'svnUpdate'; paths: string[]; target: string }
@@ -161,6 +168,7 @@ export const api = {
   ignoredPaths: (id: string) => invoke<{ paths: string[]; truncated: boolean }>('repository_ignored_paths', { id }),
   launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
+  gitRemoteStatus: (id: string) => invoke<GitRemoteStatus>('git_remote_status', { id }),
   gitStashes: (id: string) => invoke<{ revision: string; base: string; subject: string }[]>('git_stashes', { id }),
   gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
   gitConflictPreview: (id: string, path: string, side: ConflictSide) =>
