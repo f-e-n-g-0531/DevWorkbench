@@ -195,7 +195,7 @@ impl Workbench {
         })
     }
 
-    fn require_current(&self, id: &str) -> Result<()> {
+    pub(crate) fn require_current(&self, id: &str) -> Result<()> {
         let active = self
             .active
             .lock()

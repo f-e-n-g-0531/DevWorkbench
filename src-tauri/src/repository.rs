@@ -74,9 +74,12 @@ pub struct Diff {
 pub enum WriteAction {
     Stage { paths: Vec<String> },
     Unstage { paths: Vec<String> },
+    RestoreWorktree { paths: Vec<String> },
     Add { paths: Vec<String> },
     Revert { paths: Vec<String> },
+    Resolve { paths: Vec<String> },
     Commit { paths: Vec<String>, message: String },
+    Amend { paths: Vec<String>, message: String },
 }
 
 impl WriteAction {
@@ -84,9 +87,12 @@ impl WriteAction {
         match self {
             Self::Stage { .. } => "stage",
             Self::Unstage { .. } => "unstage",
+            Self::RestoreWorktree { .. } => "restoreWorktree",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
+            Self::Resolve { .. } => "resolve",
             Self::Commit { .. } => "commit",
+            Self::Amend { .. } => "amend",
         }
     }
 
@@ -94,9 +100,19 @@ impl WriteAction {
         match self {
             Self::Stage { paths }
             | Self::Unstage { paths }
+            | Self::RestoreWorktree { paths }
             | Self::Add { paths }
             | Self::Revert { paths }
-            | Self::Commit { paths, .. } => paths,
+            | Self::Resolve { paths }
+            | Self::Commit { paths, .. }
+            | Self::Amend { paths, .. } => paths,
+        }
+    }
+
+    fn commit_message(&self) -> Option<&str> {
+        match self {
+            Self::Commit { message, .. } | Self::Amend { message, .. } => Some(message),
+            _ => None,
         }
     }
 }
@@ -380,7 +396,11 @@ impl Workbench {
         action: &WriteAction,
     ) -> Result<[u8; 32]> {
         let paths = action.paths();
-        if paths.is_empty() || paths.len() > MAX_SELECTION {
+        let amend = matches!(action, WriteAction::Amend { .. });
+        if amend && (repo.item.kind != Kind::Git || status.version.is_empty()) {
+            return Err("Amending requires a current Git commit".into());
+        }
+        if (paths.is_empty() && !amend) || paths.len() > MAX_SELECTION {
             return Err("Select between 1 and 256 changed files".into());
         }
         let mut hash = Sha256::new();
@@ -414,10 +434,25 @@ impl Workbench {
                 (Kind::Git, WriteAction::Unstage { .. }) => {
                     !change.untracked && change.index != " " && !change.conflicted
                 }
-                (Kind::Git, WriteAction::Commit { .. }) => {
+                (Kind::Git, WriteAction::RestoreWorktree { .. }) => {
+                    if change.untracked
+                        || !matches!(change.worktree.as_str(), "M" | "D")
+                        || change.conflicted
+                    {
+                        false
+                    } else {
+                        let indexed =
+                            self.git(repo, &["ls-files", "--stage", "-z", "--", path], 8192)?;
+                        let entry = indexed.strip_suffix(&[0]).unwrap_or_default();
+                        !entry.contains(&0)
+                            && (entry.starts_with(b"100644 ") || entry.starts_with(b"100755 "))
+                    }
+                }
+                (Kind::Git, WriteAction::Commit { .. } | WriteAction::Amend { .. }) => {
                     !change.untracked && change.index != " " && !change.conflicted
                 }
                 (Kind::Svn, WriteAction::Add { .. }) => change.untracked,
+                (Kind::Svn, WriteAction::Resolve { .. }) => change.conflicted,
                 (Kind::Svn, WriteAction::Revert { .. } | WriteAction::Commit { .. }) => {
                     !change.untracked && !change.conflicted
                 }
@@ -437,7 +472,7 @@ impl Workbench {
                 hash.update(b"missing");
             }
         }
-        if let WriteAction::Commit { message, .. } = action {
+        if let Some(message) = action.commit_message() {
             if message.trim().is_empty() || message.len() > 16_384 || message.contains('\0') {
                 return Err("Enter a commit message of at most 16 KiB".into());
             }
@@ -465,12 +500,16 @@ impl Workbench {
                     vec!["rm", "--cached", "--"]
                 }
                 WriteAction::Unstage { .. } => vec!["restore", "--staged", "--"],
+                WriteAction::RestoreWorktree { .. } => vec!["restore", "--worktree", "--"],
                 WriteAction::Commit { message, .. } => {
                     vec!["commit", "--no-gpg-sign", "-m", message.as_str()]
                 }
+                WriteAction::Amend { message, .. } => {
+                    vec!["commit", "--amend", "--no-gpg-sign", "-m", message.as_str()]
+                }
                 _ => return Err("Unsupported Git operation".into()),
             };
-            if !matches!(action, WriteAction::Commit { .. }) {
+            if action.commit_message().is_none() {
                 args.extend(action.paths().iter().map(String::as_str));
             }
             self.git(repo, &args, MAX_TEXT)?;
@@ -478,6 +517,9 @@ impl Workbench {
             let mut args = match action {
                 WriteAction::Add { .. } => vec!["add", "--depth", "empty", "--"],
                 WriteAction::Revert { .. } => vec!["revert", "--depth", "empty", "--"],
+                WriteAction::Resolve { .. } => {
+                    vec!["resolve", "--depth", "empty", "--accept", "working", "--"]
+                }
                 WriteAction::Commit { message, .. } => {
                     vec!["commit", "--depth", "empty", "-m", message.as_str(), "--"]
                 }
@@ -853,7 +895,7 @@ fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
     Ok(full)
 }
 
-fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     let path = canonical_unlinked(path)?;
     let link = fs::symlink_metadata(&path).map_err(|_| "Cannot read the selected file")?;
     if !link.is_file() || is_link(&link) || link.len() > maximum as u64 {
@@ -879,6 +921,19 @@ fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
         .map_err(|_| "Cannot inspect the selected file")?;
     if !metadata.is_file() || is_link(&metadata) || crate::workspace::is_shared_file(&metadata) {
         return Err("The selected file is unavailable".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut information = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut information) } == 0
+            || information.nNumberOfLinks != 1
+        {
+            return Err("The selected file is linked or unavailable".into());
+        }
     }
     let mut bytes = Vec::new();
     handle
@@ -966,7 +1021,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Diff {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -990,7 +1045,7 @@ mod tests {
         assert!(validate_svn_revision("-1").is_err());
     }
 
-    fn run_fixture(program: &str, directory: &Path, arguments: &[&str]) {
+    pub(crate) fn run_fixture(program: &str, directory: &Path, arguments: &[&str]) {
         let command = local_command(program, directory).expect("fixture CLI available");
         let mut command = command;
         command.args(arguments);
@@ -1095,6 +1150,41 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].message, "fixture commit");
 
+        fs::write(repository.join("alpha.txt"), "discard this\n").unwrap();
+        assert!(
+            workbench
+                .prepare_write(
+                    repo,
+                    WriteAction::RestoreWorktree {
+                        paths: vec!["other.txt".into()],
+                    }
+                )
+                .is_err()
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::RestoreWorktree {
+                paths: vec!["alpha.txt".into()],
+            },
+        );
+        assert_eq!(
+            fs::read_to_string(repository.join("alpha.txt")).unwrap(),
+            "second\n"
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::Amend {
+                paths: Vec::new(),
+                message: "revised fixture commit".into(),
+            },
+        );
+        let amended = workbench.history(repo, 0).unwrap();
+        assert_eq!(amended.len(), 1);
+        assert_ne!(amended[0].id, history[0].id);
+        assert_eq!(amended[0].message, "revised fixture commit");
+
         let initial = workbench.set_depth(&workspace.id, 0).unwrap();
         assert!(initial.repositories.is_empty());
         assert!(Workbench::open(&data_root).is_err());
@@ -1103,7 +1193,7 @@ mod tests {
         let restored = restarted.state(false).unwrap().current.unwrap();
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
-        assert_eq!(restarted.operations().unwrap().len(), 2);
+        assert_eq!(restarted.operations().unwrap().len(), 4);
     }
 
     #[test]
@@ -1173,5 +1263,69 @@ mod tests {
             fs::read_to_string(workspace.join("keep.txt")).unwrap(),
             "unversioned\n"
         );
+
+        run_fixture(
+            "svn",
+            fixture.path(),
+            &["checkout", "--non-interactive", &url, "collaborator"],
+        );
+        let collaborator = fixture.path().join("collaborator");
+        fs::write(collaborator.join("alpha.txt"), "incoming\n").unwrap();
+        run_fixture(
+            "svn",
+            &collaborator,
+            &["commit", "--non-interactive", "-m", "incoming", "alpha.txt"],
+        );
+        fs::write(workspace.join("alpha.txt"), "local change\n").unwrap();
+        run_fixture(
+            "svn",
+            &workspace,
+            &[
+                "update",
+                "--non-interactive",
+                "--accept",
+                "postpone",
+                "alpha.txt",
+            ],
+        );
+        assert!(
+            workbench
+                .status(repo)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|item| item.path == "alpha.txt" && item.conflicted)
+        );
+        fs::write(workspace.join("alpha.txt"), "manually resolved\n").unwrap();
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::Resolve {
+                paths: vec!["alpha.txt".into()],
+            },
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("alpha.txt")).unwrap(),
+            "manually resolved\n"
+        );
+        assert!(
+            !workbench
+                .status(repo)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|item| item.conflicted)
+        );
+    }
+
+    #[test]
+    fn selected_file_reader_rejects_hard_links() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("original.txt");
+        let linked = fixture.path().join("linked.txt");
+        fs::write(&source, "sample").unwrap();
+        assert_eq!(read_file(&source, 100).unwrap(), b"sample");
+        fs::hard_link(&source, &linked).unwrap();
+        assert!(read_file(&linked, 100).is_err());
     }
 }

@@ -11,12 +11,23 @@ includes the build scripts. For a published binary, select its matching version 
 
 ## Runtime and command-line tools
 
-The Windows packages are framework-dependent. Install the [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
-and the Git or Subversion command-line tools separately. Those installations are governed by their own license terms.
+The Tauri application uses the platform WebView and calls locally installed Git and Subversion command-line tools.
+Those installations are governed by their own license terms.
 
-## Redistributed components
+## Tauri application components
 
-The Windows desktop application and its local task host include the following third-party components.
+Resolved versions and source locations are recorded in `pnpm-lock.yaml` and `src-tauri/Cargo.lock`.
+
+| Component | Terms and sources |
+| --- | --- |
+| React, React DOM and Scheduler | MIT. Copyright (c) Meta Platforms, Inc. and affiliates. [React license](licenses/React-MIT.txt). |
+| Tauri and Tauri updater | MIT or Apache-2.0. [Tauri source and licenses](https://github.com/tauri-apps/tauri) · [Updater source and licenses](https://github.com/tauri-apps/plugins-workspace/tree/v2/plugins/updater). |
+| rusqlite and bundled SQLite | rusqlite MIT; SQLite public domain. [rusqlite source and license](https://github.com/rusqlite/rusqlite) · [SQLite copyright](https://www.sqlite.org/copyright.html). |
+| Reqwest, Rustls, keyring-rs | Reqwest MIT or Apache-2.0, Rustls Apache-2.0/ISC/MIT, keyring-rs MIT or Apache-2.0. [Reqwest](https://github.com/seanmonstar/reqwest) · [Rustls](https://github.com/rustls/rustls) · [keyring-rs](https://github.com/hwchen/keyring-rs). |
+
+## Published WPF application components
+
+The published WPF desktop application and its local task host include the following third-party components.
 Each retains its own license and copyright notices.
 
 | Distribution | Version | Applicable terms |
