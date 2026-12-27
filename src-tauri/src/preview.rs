@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use zip::{ZipReadOptions, unstable::read::ZipIterable};
 
 use crate::{
-    repository::{DiffSource, decode},
+    repository::{ConflictSide, DiffSource, decode},
     svn_browser::SvnRemotePath,
     workspace::{Result, Workbench},
 };
@@ -46,6 +46,12 @@ pub struct PreviewSide {
 }
 
 #[derive(Serialize)]
+pub struct GitConflictPreview {
+    object: String,
+    file: PreviewSide,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Content {
     Text {
@@ -78,6 +84,24 @@ struct ArchiveEntry {
 }
 
 impl Workbench {
+    pub fn git_conflict_preview(
+        &self,
+        id: &str,
+        path: &str,
+        side: ConflictSide,
+    ) -> Result<Option<GitConflictPreview>> {
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
+        self.git_conflict_file(id, path, side, MAX_BYTES)?
+            .map(|(object, data)| {
+                let file = PreviewSide::read(path, &data, TextEncoding::Auto)?;
+                Ok(GitConflictPreview { object, file })
+            })
+            .transpose()
+    }
+
     pub fn preview(
         &self,
         id: &str,

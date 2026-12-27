@@ -13,8 +13,8 @@ mod workspace;
 use std::{path::PathBuf, sync::Arc};
 
 use repository::{
-    ChangeSet, Diff, DiffSource, GitHeadMovement, GitReference, GitStash, HistoryItem,
-    IgnoredPaths, RevisionDetails, SvnPathInfo, WriteAction, WriteApproval,
+    ChangeSet, ConflictSide, Diff, DiffSource, GitHeadMovement, GitReference, GitStash,
+    HistoryItem, IgnoredPaths, RevisionDetails, SvnPathInfo, WriteAction, WriteApproval,
 };
 use tauri::{Manager, State, WindowEvent};
 use workspace::{
@@ -167,6 +167,19 @@ async fn git_head_log(
     id: String,
 ) -> Result<Vec<GitHeadMovement>> {
     run_local(state, move |workbench| workbench.git_head_log(&id)).await
+}
+
+#[tauri::command]
+async fn git_conflict_preview(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    path: String,
+    side: ConflictSide,
+) -> Result<Option<preview::GitConflictPreview>> {
+    run_local(state, move |workbench| {
+        workbench.git_conflict_preview(&id, &path, side)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -528,6 +541,7 @@ pub fn run() {
             git_references,
             git_stashes,
             git_head_log,
+            git_conflict_preview,
             git_file_blame,
             svn_path_info,
             svn_list,

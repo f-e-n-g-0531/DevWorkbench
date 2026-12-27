@@ -187,6 +187,11 @@ pub enum WriteAction {
         source: String,
         sha256: String,
     },
+    ChooseConflictSide {
+        path: String,
+        side: ConflictSide,
+        object: String,
+    },
     StopTracking {
         paths: Vec<String>,
     },
@@ -263,6 +268,32 @@ pub enum LineOperation {
     Restore,
 }
 
+#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ConflictSide {
+    Base,
+    Ours,
+    Theirs,
+}
+
+impl ConflictSide {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Base => "1",
+            Self::Ours => "2",
+            Self::Theirs => "3",
+        }
+    }
+
+    fn worktree_option(self) -> Result<&'static str> {
+        match self {
+            Self::Base => Err("Choose the current or incoming side".into()),
+            Self::Ours => Ok("--ours"),
+            Self::Theirs => Ok("--theirs"),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Upstream {
     name: String,
@@ -284,6 +315,7 @@ impl WriteAction {
             },
             Self::RestoreWorktree { .. } => "restoreWorktree",
             Self::RestoreHistoricalFile { .. } => "restoreHistoricalFile",
+            Self::ChooseConflictSide { .. } => "chooseConflictSide",
             Self::StopTracking { .. } => "stopTracking",
             Self::StashSelected { .. } => "stashSelected",
             Self::Add { .. } => "add",
@@ -323,7 +355,9 @@ impl WriteAction {
             | Self::SvnUpdate { paths, .. }
             | Self::SvnLock { paths, .. }
             | Self::Amend { paths, .. } => paths,
-            Self::RestoreHistoricalFile { path, .. } => std::slice::from_ref(path),
+            Self::RestoreHistoricalFile { path, .. } | Self::ChooseConflictSide { path, .. } => {
+                std::slice::from_ref(path)
+            }
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
             | Self::SwitchBranch { .. }
@@ -1331,6 +1365,57 @@ impl Workbench {
         self.git(repo, &["cat-file", "blob", id], maximum).map(Some)
     }
 
+    pub(crate) fn git_conflict_file(
+        &self,
+        id: &str,
+        path: &str,
+        side: ConflictSide,
+        maximum: usize,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        let repo = self.repository(id)?;
+        self.git_conflict_object(&repo, path, side)?
+            .map(|object| {
+                let bytes = self.git(&repo, &["cat-file", "blob", &object], maximum)?;
+                Ok((object, bytes))
+            })
+            .transpose()
+    }
+
+    fn git_conflict_object(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        side: ConflictSide,
+    ) -> Result<Option<String>> {
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        selected_path(repo, path)?;
+        let entries = self.git(repo, &["ls-files", "--unmerged", "-z", "--", path], 16_384)?;
+        if entries.is_empty() {
+            return Err("The selected file no longer has a Git conflict".into());
+        }
+        let mut selected = None;
+        for entry in utf8(&entries)?.split_terminator('\0') {
+            let (header, actual) = entry.split_once('\t').ok_or("Invalid Git conflict entry")?;
+            let fields: Vec<_> = header.split_ascii_whitespace().collect();
+            let ["100644" | "100755", object, stage] = fields.as_slice() else {
+                return Err(
+                    "Conflicts involving links, submodules, or special entries are unavailable"
+                        .into(),
+                );
+            };
+            if actual != path || !matches!(*stage, "1" | "2" | "3") {
+                return Err("Git returned a different conflict path or stage".into());
+            }
+            validate_git_revision(object)?;
+            if *stage == side.stage() && selected.replace((*object).into()).is_some() {
+                return Err("Git returned duplicate conflict entries".into());
+            }
+        }
+        Ok(selected)
+    }
+
     pub(crate) fn diff_bytes(&self, id: &str, source: &DiffSource) -> Result<Vec<u8>> {
         let repo = self.repository(id)?;
         self.diff_in_repository(&repo, source)
@@ -1765,6 +1850,12 @@ impl Workbench {
                 (Kind::Git, WriteAction::Unstage { .. }) => {
                     !change.untracked && change.index != " " && !change.conflicted
                 }
+                (Kind::Git, WriteAction::ChooseConflictSide { side, object, .. }) => {
+                    side.worktree_option()?;
+                    change.conflicted
+                        && selected.is_file()
+                        && self.git_conflict_object(repo, path, *side)?.as_ref() == Some(object)
+                }
                 (
                     Kind::Git,
                     WriteAction::StageHunks { .. }
@@ -2033,6 +2124,9 @@ impl Workbench {
                 WriteAction::RestoreWorktree { .. } => vec!["restore", "--worktree", "--"],
                 WriteAction::RestoreHistoricalFile { source, .. } => {
                     vec!["restore", "--source", source, "--worktree", "--"]
+                }
+                WriteAction::ChooseConflictSide { side, .. } => {
+                    vec!["restore", side.worktree_option()?, "--worktree", "--"]
                 }
                 WriteAction::StopTracking { .. } => vec!["rm", "--cached", "--"],
                 WriteAction::StashSelected { message, .. } => {
@@ -2835,6 +2929,111 @@ pub(crate) mod tests {
         assert!(
             workbench.execute_write(&approved.id).is_err(),
             "approval may be consumed once"
+        );
+    }
+
+    #[test]
+    fn git_conflict_sides_are_read_and_replaced_only_for_the_approved_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init", "-b", "fixture-main"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        run_fixture("git", &root, &["config", "core.autocrlf", "false"]);
+        let path = "conflict [one].txt";
+        let other = "conflict two.txt";
+        let commit = |line: &str| {
+            for file in [path, other] {
+                fs::write(root.join(file), format!("{line}\n")).unwrap();
+            }
+            run_fixture("git", &root, &["add", "--", path, other]);
+            run_fixture("git", &root, &["commit", "-m", line]);
+        };
+        commit("base");
+        run_fixture("git", &root, &["switch", "-c", "incoming"]);
+        commit("incoming");
+        run_fixture("git", &root, &["switch", "fixture-main"]);
+        commit("current");
+        let mut merge = local_command("git", &root).unwrap();
+        merge.args(["merge", "--no-edit", "incoming"]);
+        assert!(output(merge, MAX_TEXT).is_err());
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = wb.open_workspace(&root).unwrap();
+        let id = &opened.repositories[0].id;
+        assert_eq!(
+            wb.status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .filter(|change| change.conflicted)
+                .count(),
+            2
+        );
+
+        for (side, expected) in [
+            (ConflictSide::Base, "base\n"),
+            (ConflictSide::Ours, "current\n"),
+            (ConflictSide::Theirs, "incoming\n"),
+        ] {
+            let preview =
+                serde_json::to_value(wb.git_conflict_preview(id, path, side).unwrap().unwrap())
+                    .unwrap();
+            assert_eq!(preview["file"]["content"]["text"], expected);
+        }
+        let (object, _) = wb
+            .git_conflict_file(id, path, ConflictSide::Theirs, MAX_TEXT)
+            .unwrap()
+            .unwrap();
+        let choose = WriteAction::ChooseConflictSide {
+            path: path.into(),
+            side: ConflictSide::Theirs,
+            object,
+        };
+        assert!(
+            wb.git_conflict_file(id, "../other.txt", ConflictSide::Theirs, MAX_TEXT)
+                .is_err()
+        );
+        let approval = wb.prepare_write(id, choose.clone()).unwrap();
+        fs::write(root.join(path), "edited during review\n").unwrap();
+        assert!(wb.execute_write(&approval.id).is_err());
+        assert_eq!(
+            fs::read(root.join(path)).unwrap(),
+            b"edited during review\n"
+        );
+
+        let other_contents = fs::read(root.join(other)).unwrap();
+        stage_or_commit(&wb, id, choose);
+        assert_eq!(fs::read(root.join(path)).unwrap(), b"incoming\n");
+        assert_eq!(fs::read(root.join(other)).unwrap(), other_contents);
+        assert!(
+            wb.status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.path == path && change.conflicted)
+        );
+        stage_or_commit(
+            &wb,
+            id,
+            WriteAction::Stage {
+                paths: vec![path.into()],
+            },
+        );
+        assert!(
+            wb.git_conflict_preview(id, path, ConflictSide::Theirs)
+                .is_err()
+        );
+        assert!(
+            wb.status(id)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.path == other && change.conflicted)
         );
     }
 

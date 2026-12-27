@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type GitReference, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
+import { api, type ConflictSide, type GitReference, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type ExportSource } from './protocol'
 import { FilePreviewSide } from './FilePreviewView'
 
@@ -109,6 +109,40 @@ export function GitHeadLog({ id, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPr
       </label>
       <div className="dialog-actions"><button type="submit">{t('核对恢复分支…', 'Review recovery branch…')}</button></div>
     </form>}
+  </div>
+}
+
+export function GitConflict({ id, path, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'> & { path: string }) {
+  const [side, setSide] = useState<ConflictSide>('ours')
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.gitConflictPreview>>>()
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const labels = { base: t('共同基线', 'Common base'), ours: t('当前侧', 'Current side'), theirs: t('传入侧', 'Incoming side') }
+  useEffect(() => {
+    let current = true
+    void api.gitConflictPreview(id, path, side).then(
+      data => { if (current) { setPreview(data); setLoading(false) } },
+      reason => { if (current) { setError(String(reason)); setLoading(false) } },
+    )
+    return () => { current = false }
+  }, [id, path, side])
+  return <div className="repository-panel">
+    <p><code>{path}</code></p>
+    <div className="actions">
+      {(Object.keys(labels) as ConflictSide[]).map(option =>
+        <button key={option} disabled={loading} aria-pressed={option === side} onClick={() => {
+          if (option === side) return
+          setError(''); setPreview(undefined); setLoading(true); setSide(option)
+        }}>{labels[option]}</button>)}
+    </div>
+    {loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {preview !== undefined && <FilePreviewSide side={preview?.file ?? null} title={labels[side]} t={t}/>}
+    {preview && side !== 'base' && <div className="dialog-actions">
+      <button onClick={() => onPrepare({ type: 'chooseConflictSide', path, side, object: preview.object })}>
+        {t('核对所选版本…', 'Review selected side…')}
+      </button>
+    </div>}
   </div>
 }
 

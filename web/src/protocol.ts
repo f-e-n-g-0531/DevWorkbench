@@ -63,8 +63,10 @@ export type FileContent = { kind: 'text'; text: string; encoding: string }
   | { kind: 'archive'; entries: { name: string; bytes: number; packed: number | null; crc: string | null; sha256: string | null }[]; truncated: boolean; document: string }
 export interface FileSide { bytes: number; sha256: string; content: FileContent }
 export interface FilePreview { sides: [FileSide | null, FileSide | null] }
+export type ConflictSide = 'base' | 'ours' | 'theirs'
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'restoreHistoricalFile'; path: string; source: string; sha256: string }
+  | { type: 'chooseConflictSide'; path: string; side: Exclude<ConflictSide, 'base'>; object: string }
   | { type: 'stashSelected'; paths: string[]; message: string }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
@@ -152,6 +154,8 @@ export const api = {
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
   gitStashes: (id: string) => invoke<{ revision: string; base: string; subject: string }[]>('git_stashes', { id }),
   gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
+  gitConflictPreview: (id: string, path: string, side: ConflictSide) =>
+    invoke<{ object: string; file: FileSide } | null>('git_conflict_preview', { id, path, side }),
   gitFileBlame: (id: string, revision: string, path: string) =>
     invoke<Diff>('git_file_blame', { id, revision, path }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),

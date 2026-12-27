@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitHeadLog, GitReferences, GitStashes, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, GitReferences, GitStashes, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -477,6 +477,8 @@ export function App() {
   const cancelLabel = t('关闭', 'Close')
   const recent = workspace.recent.filter(item => item.availability !== 'missing')
   const working = status.changes.filter(change => repo?.kind === 'svn' || change.untracked || change.worktree !== ' ')
+  const conflictPath = repo?.kind === 'git' && selection.length === 1
+    ? working.find(change => change.path === selection[0] && change.conflicted)?.path : undefined
   const staged = status.changes.filter(change => !change.untracked && change.index !== ' ')
   const trackedWorking = working.filter(change => !change.untracked)
   const visibleHistory = history.filter(item =>
@@ -491,6 +493,7 @@ export function App() {
     restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
     stopTracking: t('停止跟踪所选文件', 'Stop tracking selected files'),
     restoreHistoricalFile: t('恢复历史文件', 'Restore historical file'),
+    chooseConflictSide: t('写入所选冲突版本', 'Write selected conflict version'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
@@ -631,6 +634,8 @@ export function App() {
                 onClick={() => void prepare({ type: 'resolve', paths: selection })}>{actions.resolve}</button>}
               {repo.kind === 'svn' && <button disabled={!selection.length || svnSelected.length !== selection.length || busy}
                 onClick={() => setModal('svnChangelist')}>{t('变更列表…', 'Changelist…')}</button>}
+              {conflictPath && <button disabled={busy} onClick={() => setModal('gitConflict')}>
+                {t('查看冲突…', 'Inspect conflict…')}</button>}
               {repo.kind === 'git' && <button disabled={!selection.length || busy || !selection.every(path => trackedWorking.some(change => change.path === path && !change.conflicted))}
                 onClick={() => void prepare({ type: 'restoreWorktree', paths: selection })}>{actions.restoreWorktree}</button>}
               {repo.kind === 'git' && <button disabled={busy || !selection.length || !selection.every(path =>
@@ -834,6 +839,9 @@ export function App() {
     {modal === 'gitHeadLog' && repo?.kind === 'git' && <Dialog title={t('HEAD 引用日志与恢复', 'HEAD reflog and recovery')} onClose={close} closeLabel={cancelLabel}>
       <GitHeadLog key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
     </Dialog>}
+    {modal === 'gitConflict' && repo && conflictPath && <Dialog title={t('Git 文件冲突', 'Git file conflict')} onClose={close} closeLabel={cancelLabel}>
+      <GitConflict key={repo.id + '/' + conflictPath} id={repo.id} path={conflictPath} t={t} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
     {modal === 'gitStashes' && repo?.kind === 'git' && <Dialog title={t('Git 贮藏', 'Git stashes')} onClose={close} closeLabel={cancelLabel}>
       <GitStashes key={repo.id} id={repo.id} t={t} paths={!staged.length && !busy && selection.every(path =>
         trackedWorking.some(change => change.path === path && change.worktree === 'M' && !change.conflicted))
@@ -903,6 +911,11 @@ export function App() {
           <p><code>{approval.action.path}</code></p>
           <p>{t('来源提交', 'Source commit')} <code>{approval.action.source}</code></p>
           <p>SHA-256 <code>{approval.action.sha256}</code></p>
+        </>}
+        {approval.action.type === 'chooseConflictSide' && <>
+          <p>{t('用该版本覆盖工作文件。核对内容后可暂存以解决冲突。', 'Replace the working file with this version. Review its contents and stage the file to resolve the conflict.')}</p>
+          <p><code>{approval.action.path}</code></p>
+          <p>{approval.action.side === 'ours' ? t('当前侧', 'Current side') : t('传入侧', 'Incoming side')} <code>{approval.action.object}</code></p>
         </>}
         {approval.action.type === 'stopTracking' && <p>{t('保留磁盘上的文件，并在 Git 暂存区记录删除。',
           'Keep the files on disk and stage their removal from Git.')}</p>}

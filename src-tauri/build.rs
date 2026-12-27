@@ -19,6 +19,7 @@ fn main() {
         "git_references",
         "git_stashes",
         "git_head_log",
+        "git_conflict_preview",
         "git_file_blame",
         "svn_path_info",
         "svn_list",
