@@ -57,6 +57,31 @@ export interface Task {
   message?: string
 }
 export interface Evidence { definition: Capture; length: number; sha256: string; body: string }
+export interface AiSettings {
+  endpoint: string
+  protocol: 'chatCompletions' | 'responses' | 'messages'
+  model: string
+  contextTokens: number
+  outputTokens: number
+}
+export interface ReviewPath { path: string; staged: boolean }
+export type AiScope = { type: 'review'; repositoryId: string; paths: ReviewPath[] }
+  | { type: 'report'; projects: { repositoryId: string; base: string; target: string }[] }
+export interface AiApproval {
+  id: string; endpoint: string; model: string; batches: number; estimatedTokens: number
+  bytes: number; completedBatches: number; scope: string[]; payloads: string[]
+}
+export interface AiResult {
+  id: string; report: boolean; model: string; completedBatches: number; batches: number
+  parts: string[]; incomplete: boolean
+}
+export type UpdateChannel = 'release' | 'preview'
+export interface UpdateSettings {
+  channel: UpdateChannel
+  platform: string | null
+  blocked: 'missingPublicKey' | 'unsupportedInstallation' | null
+}
+export interface UpdateOffer { id: string; version: string; platform: string; notes: string | null }
 
 export const api = {
   state: () => invoke<WorkspaceState>('workspace_state'),
@@ -79,4 +104,17 @@ export const api = {
   tasks: (workspaceId: string) => invoke<Task[]>('list_tasks', { workspaceId }),
   cancelCapture: (workspaceId: string, id: string) => invoke<void>('cancel_capture', { workspaceId, id }),
   evidence: (workspaceId: string, id: string) => invoke<Evidence>('read_evidence', { workspaceId, id }),
+  aiConfiguration: () => invoke<{ settings: AiSettings | null; hasToken: boolean }>('ai_configuration'),
+  saveAiConfiguration: (value: AiSettings, token: string | null) =>
+    invoke<void>('save_ai_configuration', { value, token }),
+  listAiModels: () => invoke<string[]>('list_ai_models'),
+  prepareAi: (workspaceId: string, scope: AiScope, excludes: string[]) =>
+    invoke<AiApproval>('prepare_ai', { workspaceId, scope, excludes }),
+  executeAi: (id: string) => invoke<AiResult>('execute_ai', { id }),
+  aiHistory: (workspaceId: string) => invoke<AiResult[]>('ai_history', { workspaceId }),
+  readAiResult: (workspaceId: string, id: string) => invoke<string[]>('read_ai_result', { workspaceId, id }),
+  updateSettings: () => invoke<UpdateSettings>('update_settings'),
+  saveUpdateChannel: (channel: UpdateChannel) => invoke<UpdateSettings>('save_update_channel', { channel }),
+  checkUpdate: () => invoke<UpdateOffer | null>('check_update'),
+  installUpdate: (id: string) => invoke<void>('install_update', { id }),
 }

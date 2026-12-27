@@ -1,5 +1,7 @@
+mod ai;
 mod repository;
 mod tasks;
+mod updates;
 mod workspace;
 
 use std::{path::PathBuf, sync::Arc};
@@ -229,8 +231,93 @@ fn save_window(window: &tauri::Window, workbench: &Workbench) -> tauri::Result<(
     Ok(())
 }
 
+#[tauri::command]
+async fn ai_configuration(state: State<'_, Arc<Workbench>>) -> Result<ai::AiConfiguration> {
+    run_local(state, Workbench::ai_settings).await
+}
+
+#[tauri::command]
+async fn save_ai_configuration(
+    state: State<'_, Arc<Workbench>>,
+    value: ai::AiSettings,
+    token: Option<String>,
+) -> Result<()> {
+    run_local(state, move |wb| wb.save_ai_settings(value, token)).await
+}
+
+#[tauri::command]
+async fn list_ai_models(state: State<'_, Arc<Workbench>>) -> Result<Vec<String>> {
+    run_local(state, Workbench::ai_models).await
+}
+
+#[tauri::command]
+async fn prepare_ai(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+    scope: ai::AiScope,
+    excludes: Vec<String>,
+) -> Result<ai::AiApproval> {
+    run_local(state, move |wb| {
+        wb.prepare_ai(workspace_id, scope, excludes)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn execute_ai(state: State<'_, Arc<Workbench>>, id: String) -> Result<ai::AiResult> {
+    run_local(state, move |wb| wb.execute_ai(&id)).await
+}
+
+#[tauri::command]
+async fn ai_history(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+) -> Result<Vec<ai::AiResult>> {
+    run_local(state, move |wb| wb.ai_history(&workspace_id)).await
+}
+
+#[tauri::command]
+async fn read_ai_result(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+    id: String,
+) -> Result<Vec<String>> {
+    run_local(state, move |wb| wb.read_ai_result(&workspace_id, &id)).await
+}
+
+#[tauri::command]
+async fn update_settings(state: State<'_, Arc<Workbench>>) -> Result<updates::UpdateSettings> {
+    run_local(state, updates::settings).await
+}
+
+#[tauri::command]
+async fn save_update_channel(
+    state: State<'_, Arc<Workbench>>,
+    channel: updates::Channel,
+) -> Result<updates::UpdateSettings> {
+    run_local(state, move |wb| updates::save_channel(wb, channel)).await
+}
+
+#[tauri::command]
+async fn check_update(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Workbench>>,
+) -> Result<Option<updates::Offer>> {
+    updates::check(&app, &state).await
+}
+
+#[tauri::command]
+async fn install_update(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+) -> Result<()> {
+    updates::install(&app, &state, &id).await
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|application| {
             let root = match data_root().map_err(std::io::Error::other)? {
                 Some(root) => root,
@@ -268,6 +355,17 @@ pub fn run() {
             list_tasks,
             cancel_capture,
             read_evidence,
+            ai_configuration,
+            save_ai_configuration,
+            list_ai_models,
+            prepare_ai,
+            execute_ai,
+            ai_history,
+            read_ai_result,
+            update_settings,
+            save_update_channel,
+            check_update,
+            install_update,
         ])
         .run(tauri::generate_context!())
         .expect("DevWorkbench failed to start");

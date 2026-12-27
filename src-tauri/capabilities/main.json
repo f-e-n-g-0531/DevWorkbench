@@ -20,6 +20,17 @@
     "allow-submit-capture",
     "allow-list-tasks",
     "allow-cancel-capture",
-    "allow-read-evidence"
+    "allow-read-evidence",
+    "allow-ai-configuration",
+    "allow-save-ai-configuration",
+    "allow-list-ai-models",
+    "allow-prepare-ai",
+    "allow-execute-ai",
+    "allow-ai-history",
+    "allow-read-ai-result",
+    "allow-update-settings",
+    "allow-save-update-channel",
+    "allow-check-update",
+    "allow-install-update"
   ]
 }

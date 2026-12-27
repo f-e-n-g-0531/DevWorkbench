@@ -966,7 +966,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Diff {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -990,7 +990,7 @@ mod tests {
         assert!(validate_svn_revision("-1").is_err());
     }
 
-    fn run_fixture(program: &str, directory: &Path, arguments: &[&str]) {
+    pub(crate) fn run_fixture(program: &str, directory: &Path, arguments: &[&str]) {
         let command = local_command(program, directory).expect("fixture CLI available");
         let mut command = command;
         command.args(arguments);

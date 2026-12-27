@@ -170,3 +170,7 @@ fieldset label, fieldset button { margin-right: 10px; }
 .log, .confirmation { overflow: auto; max-height: 56dvh; padding: 0 11px; }
 .confirmation pre { white-space: pre-wrap; }
 .error-text { padding: 0 11px; overflow-wrap: anywhere; }
+.ai-panel { max-height: 74dvh; overflow: auto; padding: 10px; }
+.ai-panel pre { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-panel dd { overflow-wrap: anywhere; }
+.ai-panel select { background: var(--canvas); color: var(--text); border: 1px solid var(--border); padding: 5px; }

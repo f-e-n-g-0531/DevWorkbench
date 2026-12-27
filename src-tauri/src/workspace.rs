@@ -23,6 +23,9 @@ pub struct Workbench {
     pub(crate) mutations: Mutex<()>,
     pub(crate) approvals: Mutex<HashMap<String, crate::repository::ApprovedWrite>>,
     pub(crate) task_worker: crate::tasks::TaskWorker,
+    pub(crate) ai_gate: Mutex<()>,
+    pub(crate) ai_pending: Mutex<Option<(String, crate::ai::PendingAi)>>,
+    pub(crate) update_pending: Mutex<Option<crate::updates::PendingUpdate>>,
     _lock: File,
 }
 
@@ -216,6 +219,7 @@ impl Workbench {
             )
             .map_err(database_error)?;
         crate::tasks::recover(&database)?;
+        crate::ai::initialize(&database)?;
         let workbench = Self {
             root,
             database: Mutex::new(database),
@@ -224,6 +228,9 @@ impl Workbench {
             mutations: Mutex::new(()),
             approvals: Mutex::new(HashMap::new()),
             task_worker: Mutex::new(()),
+            ai_gate: Mutex::new(()),
+            ai_pending: Mutex::new(None),
+            update_pending: Mutex::new(None),
             _lock: data_lock,
         };
         if let Some(id) = workbench.setting::<String>("workspace")? {

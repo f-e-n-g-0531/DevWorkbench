@@ -40,6 +40,6 @@
     }
   },
   "plugins": {
-    "updater": { "requireSignedVersion": true }
+    "updater": { "pubkey": "", "requireSignedVersion": true }
   }
 }

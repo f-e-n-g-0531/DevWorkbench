@@ -3,13 +3,15 @@ import { api, type Change, type ChangeSet, type Diff, type DiffSource, type Hist
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction,
   type WriteApproval, type Task } from './protocol'
 import { DiffView } from './DiffView'
+import { AiPanel } from './AiPanel'
+import { UpdatePanel } from './UpdatePanel'
 import type { DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'compare' | 'tasks' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'compare' | 'tasks' | 'ai' | 'updates' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -348,8 +350,11 @@ export function App() {
             aria-expanded={menu === 'workbench'}>{t('工程台', 'Workbench')}</button>
           {menu === 'workbench' && <div className="dropdown">
             <button onClick={showLog}>{t('版本控制日志…', 'Version control log…')}</button>
+            <button onClick={() => { setMenu(''); setModal('updates') }}>{t('检查更新…', 'Check for updates…')}</button>
             {workspace.current && <button onClick={() => { setMenu(''); setModal('tasks') }}>
               {t('本地任务与证据…', 'Local tasks and evidence…')}</button>}
+            {workspace.current && <button onClick={() => { setMenu(''); setModal('ai') }}>
+              {t('AI 审查与报告…', 'AI review and reports…')}</button>}
           </div>}
         </div>
         <button onClick={() => { setMenu(''); setModal('preferences') }}>{t('设置', 'Settings')}</button>
@@ -534,6 +539,18 @@ export function App() {
       <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
         <button className="primary" disabled={busy} onClick={() => void execute()}>{t('确认执行', 'Confirm operation')}</button></div>
     </Dialog>}
+    {modal === 'updates' && <Dialog title={t('应用更新', 'Application updates')} onClose={close} closeLabel={cancelLabel}>
+      <UpdatePanel t={t} onError={report}/>
+    </Dialog>}
+    {modal === 'ai' && workspace.current &&
+      <Dialog title={t('AI 审查与报告', 'AI review and reports')} onClose={close} closeLabel={cancelLabel}>
+        <AiPanel t={t} onError={report} workspaceId={workspace.current.id} repositoryId={repo?.id}
+          repositories={workspace.repositories}
+          reviewPaths={[
+            ...selection.map(path => ({ path, staged: false })),
+            ...indexSelection.map(path => ({ path, staged: true })),
+          ]}/>
+      </Dialog>}
     {error && <Dialog title={t('操作失败', 'Operation failed')} onClose={() => setError('')} closeLabel={cancelLabel}>
       <p className="error-text" role="alert">{error}</p>
       <div className="dialog-actions"><button className="primary" onClick={() => setError('')}>{t('确定', 'OK')}</button></div>
