@@ -278,10 +278,11 @@ export function GitTree({ id, revision, t, onExport }: {
   </div>
 }
 
-export function RevisionPanel({ id, item, kind, t, onError, onCompare, onBrowseTree }: {
+export function RevisionPanel({ id, item, kind, t, onError, onCompare, onBrowseTree, onReverseFile }: {
   id: string; item: HistoryItem; kind: Kind; t: Translate
   onError: (reason: unknown) => void; onCompare: (base: string, target: string, path?: string) => void
   onBrowseTree: () => void
+  onReverseFile: (path: string, change: string) => void
 }) {
   const [data, setData] = useState<RevisionDetails | null>(null)
   const [parent, setParent] = useState<string>()
@@ -314,6 +315,8 @@ export function RevisionPanel({ id, item, kind, t, onError, onCompare, onBrowseT
           <code>{file.action}</code><span>{file.path}</span>
           {base && file.path !== '.' && <button onClick={() => onCompare(base, item.id, file.path)}>
             {t('文件差异', 'File diff')}</button>}
+          {kind === 'svn' && base && file.path !== '.' && file.action === 'M' &&
+            <button onClick={() => onReverseFile(file.path, item.id)}>{t('预览反向合并…', 'Preview reverse merge…')}</button>}
         </div>)}
         {!data.files.length && <p>{t('当前范围没有路径变更', 'No changed paths in this scope')}</p>}
         {data.files.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}

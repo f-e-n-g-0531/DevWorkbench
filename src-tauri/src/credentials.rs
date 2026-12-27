@@ -207,7 +207,7 @@ impl Workbench {
             return Ok(None);
         };
         let remote = match *command {
-            "list" | "cat" | "log" | "commit" | "update" | "lock" | "unlock" => true,
+            "list" | "cat" | "log" | "commit" | "update" | "lock" | "unlock" | "merge" => true,
             "status" => args.contains(&"--show-updates"),
             "info" | "proplist" | "diff" => args
                 .iter()

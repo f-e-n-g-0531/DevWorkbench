@@ -509,6 +509,7 @@ export function App() {
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
     svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
     svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
+    svnReverseFile: t('反向合并 SVN 文件', 'Reverse merge SVN file'),
     svnCleanup: t('清理 SVN 工作副本', 'Clean up SVN working copy'),
   }
   const svnSelected = working.filter(change => selection.includes(change.path) && !change.untracked)
@@ -916,6 +917,7 @@ export function App() {
     </Dialog>}
     {modal === 'revision' && revision && repo && <Dialog title={t('版本详情', 'Revision details')} onClose={close} closeLabel={cancelLabel}>
       <RevisionPanel id={repo.id} item={revision} kind={repo.kind} t={t} onError={report}
+        onReverseFile={(path, change) => void prepare({ type: 'svnReverseFile', path, change })}
         onBrowseTree={() => setModal('gitTree')} onCompare={(base, target, path) => {
         setBase(base); setTarget(target); setSource({ type: 'compare', base, target, path }); setFilePreview(false); close()
       }}/>
@@ -969,6 +971,10 @@ export function App() {
           approval.action.name ?? t('从当前变更列表移出', 'Remove from current changelist')
         }</p>}
         {approval.action.type === 'svnUpdate' && <p>{t('目标修订', 'Target revision')} <code>r{approval.action.target}</code></p>}
+        {approval.action.type === 'svnReverseFile' && <>
+          <p><code>r{approval.action.change} · {approval.action.path}</code></p>
+          <p>{t('反向差异将写到这个工作文件，提交需另行确认。', 'Apply the reverse diff to this working file. Committing it requires a separate confirmation.')}</p>
+        </>}
         {approval.action.type === 'svnCleanup' && <p>{t('清理当前工作副本的管理锁，保留未跟踪和忽略的文件。', 'Clear administrative locks in this working copy and keep unversioned and ignored files.')}</p>}
         {approval.action.type === 'svnLock' && <p>{t('文件工作修订', 'Working file revision')} <code>r{approval.action.workingRevision}</code></p>}
         {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
