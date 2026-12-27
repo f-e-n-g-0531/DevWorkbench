@@ -300,8 +300,12 @@ async fn submit_capture(
 async fn list_tasks(
     state: State<'_, Arc<Workbench>>,
     workspace_id: String,
-) -> Result<Vec<tasks::Task>> {
-    run_local(state, move |workbench| workbench.tasks(&workspace_id)).await
+    before: Option<String>,
+) -> Result<tasks::TaskPage> {
+    run_local(state, move |workbench| {
+        workbench.tasks(&workspace_id, before.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]

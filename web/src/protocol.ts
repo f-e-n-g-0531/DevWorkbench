@@ -99,6 +99,7 @@ export interface Task {
   resultUnknown: boolean
   message?: string
 }
+export interface TaskPage { tasks: Task[]; next: string | null }
 export interface SnapshotInfo { definition: Capture; length: number; sha256: string }
 export interface Evidence extends SnapshotInfo { body: string }
 export interface AiSettings {
@@ -166,7 +167,7 @@ export const api = {
     invoke<WriteApproval>('prepare_write', { id, action }),
   executeWrite: (approvalId: string) => invoke<void>('execute_write', { approvalId }),
   submitCapture: (input: Capture) => invoke<Task>('submit_capture', { input }),
-  tasks: (workspaceId: string) => invoke<Task[]>('list_tasks', { workspaceId }),
+  tasks: (workspaceId: string, before?: string) => invoke<TaskPage>('list_tasks', { workspaceId, before }),
   cancelCapture: (workspaceId: string, id: string) => invoke<void>('cancel_capture', { workspaceId, id }),
   evidence: (workspaceId: string, id: string) => invoke<Evidence>('read_evidence', { workspaceId, id }),
   captureSnapshot: (workspaceId: string, id: string) => invoke<SnapshotInfo>('read_capture_snapshot', { workspaceId, id }),

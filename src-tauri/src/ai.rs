@@ -1284,7 +1284,7 @@ mod tests {
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let saved = loop {
-            let task = wb.tasks(&workspace).unwrap().pop().unwrap();
+            let task = wb.tasks(&workspace, None).unwrap().tasks.pop().unwrap();
             if let Some(saved) = task.evidence_id {
                 break saved;
             }

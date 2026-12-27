@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type AiApproval, type AiResult, type AiSettings, type AiScope, type ReviewPath, type Task,
+import { api, type AiApproval, type AiResult, type AiSettings, type AiScope, type ReviewPath, type TaskPage,
   type Repository } from './protocol'
 
 type Translate = (zh: string, en: string) => string
@@ -23,8 +23,11 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   const [message, setMessage] = useState('')
   const [exclusions, setExclusions] = useState({ review: '', report: '' })
   const [projects, setProjects] = useState([{ repositoryId: repositoryId ?? '', base: '', target: '' }])
-  const [savedCaptures, setSavedCaptures] = useState<Task[]>([])
+  const [capturePage, setCapturePage] = useState<TaskPage | null>(null)
+  const [captureCursors, setCaptureCursors] = useState<string[]>([])
   const [selectedCaptures, setSelectedCaptures] = useState<string[]>([])
+  const captureBefore = captureCursors.at(-1)
+  const savedCaptures = capturePage?.tasks.filter(task => task.state === 'succeeded' && task.evidenceId) ?? []
 
   async function run(action: () => Promise<void>) {
     if (busy) return
@@ -44,11 +47,16 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   useEffect(() => {
     if (tab !== 'report') return
     let live = true
-    void api.tasks(workspaceId).then(tasks => {
-      if (live) setSavedCaptures(tasks.filter(task => task.state === 'succeeded' && task.evidenceId))
+    void api.tasks(workspaceId, captureBefore).then(page => {
+      if (live) setCapturePage(page)
     }, error => { if (live) onError(error) })
     return () => { live = false }
-  }, [tab, workspaceId])
+  }, [tab, workspaceId, captureBefore])
+
+  function moveCaptures(next?: string) {
+    setCapturePage(null)
+    setCaptureCursors(previous => next ? [...previous, next] : previous.slice(0, -1))
+  }
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -187,7 +195,9 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
       {exclusionField('report')}
       <button className="primary" disabled={busy}>{t('采集并核对差异', 'Capture and review scope')}</button>
       </form>
-      {savedCaptures.length > 0 && <fieldset><legend>{t('复用已采集证据', 'Reuse captured evidence')}</legend>
+      <fieldset><legend>{t('复用已采集证据', 'Reuse captured evidence')}</legend>
+        {!capturePage && <p role="status">{t('正在读取采集记录…', 'Reading capture records…')}</p>}
+        {capturePage && !savedCaptures.length && <p>{t('此页没有完成的采集', 'No completed captures on this page')}</p>}
         {savedCaptures.map(task => {
           const id = task.evidenceId ?? ''
           const checked = selectedCaptures.includes(id)
@@ -197,9 +207,14 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
             {' '}{new Date((task.finished ?? 0) * 1000).toLocaleString()} · {id.slice(0, 12)}</span>
           </label>
         })}
-        <button disabled={busy || selectedCaptures.length === 0} onClick={() => prepare({ type: 'evidenceReport', ids: selectedCaptures })}>
-          {t('核对已采集证据', 'Review captured evidence')}</button>
-      </fieldset>}
+        <div className="actions">
+          {captureCursors.length > 0 && <button disabled={busy} onClick={() => moveCaptures()}>{t('较新任务', 'Newer tasks')}</button>}
+          {capturePage?.next && <button disabled={busy} onClick={() => { if (capturePage.next) moveCaptures(capturePage.next) }}>
+            {t('较旧任务', 'Older tasks')}</button>}
+          <button disabled={busy || selectedCaptures.length === 0} onClick={() => prepare({ type: 'evidenceReport', ids: selectedCaptures })}>
+            {t('核对所选证据', 'Review selected evidence')} · {selectedCaptures.length}</button>
+        </div>
+      </fieldset>
     </>}
     {tab === 'settings' && <form key={configuration?.endpoint ?? 'empty'} onSubmit={save}>
       <label className="field">{t('服务基础地址', 'Service base URL')}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
-  type WriteApproval, type Task, type ExportSource, type SnapshotInfo } from './protocol'
+  type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo } from './protocol'
 import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
@@ -37,6 +37,61 @@ function CaptureSnapshotView({ workspaceId, id, t }: { workspaceId: string; id: 
     <p>{snapshot.length} {t('字节', 'bytes')}</p>
     <p>SHA-256 <code>{snapshot.sha256}</code></p>
   </div>
+}
+
+function TaskList({ workspaceId, t, onEvidence, onError }: {
+  workspaceId: string; t: Translate; onEvidence: (id: string) => void; onError: (reason: unknown) => void
+}) {
+  const [page, setPage] = useState<TaskPage | null>(null)
+  const [cursors, setCursors] = useState<string[]>([])
+  const [snapshot, setSnapshot] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const before = cursors.at(-1)
+  useEffect(() => {
+    let live = true
+    let timer: number | undefined
+    const refresh = () => void api.tasks(workspaceId, before).then(
+      data => {
+        if (!live) return
+        setPage(data)
+        timer = window.setTimeout(refresh, 1000)
+      },
+      reason => { if (live) setError(String(reason)) },
+    )
+    refresh()
+    return () => { live = false; window.clearTimeout(timer) }
+  }, [workspaceId, before])
+
+  function move(next?: string) {
+    setPage(null)
+    setSnapshot(null)
+    setError('')
+    setCursors(previous => next ? [...previous, next] : previous.slice(0, -1))
+  }
+
+  return <>
+    <div className="log">
+      {error && <p className="error-text" role="alert">{error}</p>}
+      {!error && !page && <p role="status">{t('正在读取任务…', 'Reading tasks…')}</p>}
+      {page && !page.tasks.length && <p className="muted">{t('没有差异采集任务', 'No evidence capture tasks')}</p>}
+      {page?.tasks.map(task => <div className="history-row" key={task.id}>
+        <strong>{task.id.slice(0, 12)} · {task.state} · {task.progress}%</strong>
+        {task.resultUnknown && <span>{t('中断前结果未知', 'Outcome before interruption is unknown')}</span>}
+        {task.message && <span>{task.message}</span>}
+        <button aria-expanded={snapshot === task.id} onClick={() => setSnapshot(previous => previous === task.id ? null : task.id)}>
+          {t('校验并查看快照', 'Verify and view snapshot')}</button>
+        {snapshot === task.id && <CaptureSnapshotView workspaceId={workspaceId} id={task.id} t={t}/>}
+        {task.evidenceId && <button onClick={() => { if (task.evidenceId) onEvidence(task.evidenceId) }}>
+          {t('查看已校验的证据', 'View verified evidence')}</button>}
+        {['queued', 'running'].includes(task.state) && <button onClick={() => void api.cancelCapture(workspaceId, task.id).catch(onError)}>
+          {t('取消任务', 'Cancel task')}</button>}
+      </div>)}
+    </div>
+    <div className="dialog-actions">
+      {cursors.length > 0 && <button onClick={() => move()}>{t('较新任务', 'Newer tasks')}</button>}
+      {page?.next && <button onClick={() => { if (page.next) move(page.next) }}>{t('较旧任务', 'Older tasks')}</button>}
+    </div>
+  </>
 }
 
 function Dialog({ title, children, onClose, closeLabel }: {
@@ -143,8 +198,6 @@ export function App() {
   const [savedFile, setSavedFile] = useState('')
   const [svnPropertyPath, setSvnPropertyPath] = useState('.')
   const [log, setLog] = useState<Operation[]>([])
-  const [tasks, setTasks] = useState<Task[]>([])
-  const [snapshotTask, setSnapshotTask] = useState<string | null>(null)
   const [status, setStatus] = useState(none)
   const [selection, setSelection] = useState<string[]>([])
   const [indexSelection, setIndexSelection] = useState<string[]>([])
@@ -246,19 +299,6 @@ export function App() {
     )
     return () => { live = false }
   }, [repoId, pane, offset, historyPath])
-  useEffect(() => {
-    const id = workspace.current?.id
-    setSnapshotTask(null)
-    if (!id || modal !== 'tasks') return
-    let live = true
-    const refresh = () => void api.tasks(id).then(
-      next => { if (live) setTasks(next) },
-      reason => { if (live) { live = false; report(reason) } },
-    )
-    refresh()
-    const timer = window.setInterval(() => { if (live) refresh() }, 1000)
-    return () => { live = false; window.clearInterval(timer) }
-  }, [modal, workspace.current?.id])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMenu('')
@@ -744,28 +784,9 @@ export function App() {
           <button className="primary" type="submit">{t('比较', 'Compare')}</button></div>
       </form>
     </Dialog>}
-    {modal === 'tasks' && <Dialog title={t('本地任务与证据', 'Local tasks and evidence')} onClose={close} closeLabel={cancelLabel}>
-      <div className="log">
-        {!tasks.length && <p className="muted">{t('没有差异采集任务', 'No evidence capture tasks')}</p>}
-        {tasks.map(task => <div className="history-row" key={task.id}>
-          <strong>{task.id.slice(0, 12)} · {task.state} · {task.progress}%</strong>
-          {task.resultUnknown && <span>{t('中断前结果未知', 'Outcome before interruption is unknown')}</span>}
-          {task.message && <span>{task.message}</span>}
-          {workspace.current && <>
-            <button aria-expanded={snapshotTask === task.id}
-              onClick={() => setSnapshotTask(previous => previous === task.id ? null : task.id)}>
-              {t('校验并查看快照', 'Verify and view snapshot')}</button>
-            {snapshotTask === task.id &&
-              <CaptureSnapshotView key={workspace.current.id + task.id} workspaceId={workspace.current.id} id={task.id} t={t}/>}
-          </>}
-          {task.evidenceId && <button onClick={() => task.evidenceId && void viewEvidence(task.evidenceId)}>
-            {t('查看已校验的证据', 'View verified evidence')}</button>}
-          {workspace.current && ['queued', 'running'].includes(task.state) && <button onClick={() => {
-            const id = workspace.current?.id
-            if (id) void api.cancelCapture(id, task.id).catch(report)
-          }}>{t('取消任务', 'Cancel task')}</button>}
-        </div>)}
-      </div>
+    {modal === 'tasks' && workspace.current && <Dialog title={t('本地任务与证据', 'Local tasks and evidence')} onClose={close} closeLabel={cancelLabel}>
+      <TaskList key={workspace.current.id} workspaceId={workspace.current.id} t={t}
+        onEvidence={id => void viewEvidence(id)} onError={report}/>
     </Dialog>}
     {(modal === 'hunks' || modal === 'restoreHunks' || editingLines) && canSelectHunks &&
       <Dialog title={patchTitle} onClose={close} closeLabel={cancelLabel}>
@@ -920,7 +941,7 @@ export function App() {
     </Dialog>}
     {modal === 'ai' && workspace.current &&
       <Dialog title={t('AI 审查与报告', 'AI review and reports')} onClose={close} closeLabel={cancelLabel}>
-        <AiPanel t={t} onError={report} onExport={(workspaceId, id) => void openPicker(null, { type: 'aiResult', workspaceId, id })} workspaceId={workspace.current.id} repositoryId={repo?.id}
+        <AiPanel key={workspace.current.id} t={t} onError={report} onExport={(workspaceId, id) => void openPicker(null, { type: 'aiResult', workspaceId, id })} workspaceId={workspace.current.id} repositoryId={repo?.id}
           repositories={workspace.repositories}
           reviewPaths={[
             ...selection.map(path => ({ path, staged: false })),
