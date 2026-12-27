@@ -16,6 +16,7 @@
     "allow-repository-status",
     "allow-repository-history",
     "allow-repository-diff",
+    "allow-repository-preview",
     "allow-prepare-write",
     "allow-execute-write",
     "allow-submit-capture",

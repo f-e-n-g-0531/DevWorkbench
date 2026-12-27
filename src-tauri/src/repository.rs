@@ -249,6 +249,135 @@ impl Workbench {
         Ok(decode(&self.diff_bytes(id, source)?))
     }
 
+    pub(crate) fn preview_contents(
+        &self,
+        id: &str,
+        source: &DiffSource,
+        maximum: usize,
+        mut side: impl FnMut(usize, &str, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let repo = self.repository(id)?;
+        match (repo.item.kind, source) {
+            (Kind::Git, DiffSource::Index { path }) => {
+                selected_path(&repo, path)?;
+                self.git_preview_side(&repo, path, Some("HEAD"), 0, maximum, &mut side)?;
+                self.git_preview_side(&repo, path, None, 1, maximum, &mut side)?;
+            }
+            (Kind::Git, DiffSource::Worktree { path }) => {
+                let file = selected_path(&repo, path)?;
+                self.git_preview_side(&repo, path, None, 0, maximum, &mut side)?;
+                if file
+                    .try_exists()
+                    .map_err(|_| "Cannot inspect the selected file")?
+                {
+                    side(1, path, &read_file(&file, maximum)?)?;
+                }
+            }
+            (
+                Kind::Git,
+                DiffSource::Compare {
+                    base,
+                    target,
+                    path: Some(path),
+                },
+            ) => {
+                relative_path(path)?;
+                validate_git_revision(base)?;
+                validate_git_revision(target)?;
+                self.git_preview_side(&repo, path, Some(base), 0, maximum, &mut side)?;
+                self.git_preview_side(&repo, path, Some(target), 1, maximum, &mut side)?;
+            }
+            (Kind::Svn, DiffSource::Worktree { path }) => {
+                let file = selected_path(&repo, path)?;
+                if self
+                    .read_status(&repo)?
+                    .changes
+                    .iter()
+                    .any(|item| item.path == *path && !item.untracked && item.worktree != "added")
+                {
+                    let bytes = self.svn(
+                        &repo,
+                        &["cat", "-r", "BASE", "--", &svn_path(path)],
+                        maximum,
+                    )?;
+                    side(0, path, &bytes)?;
+                }
+                if file
+                    .try_exists()
+                    .map_err(|_| "Cannot inspect the selected file")?
+                {
+                    side(1, path, &read_file(&file, maximum)?)?;
+                }
+            }
+            (
+                Kind::Svn,
+                DiffSource::Compare {
+                    base,
+                    target,
+                    path: Some(path),
+                },
+            ) => {
+                selected_path(&repo, path)?;
+                validate_svn_revision(base)?;
+                validate_svn_revision(target)?;
+                let location = format!("./{path}@{target}");
+                for (index, revision) in [base, target].into_iter().enumerate() {
+                    let bytes =
+                        self.svn(&repo, &["cat", "-r", revision, "--", &location], maximum)?;
+                    side(index, path, &bytes)?;
+                }
+            }
+            _ => return Err("Select an individual file for preview".into()),
+        }
+        Ok(())
+    }
+
+    fn git_preview_side(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        revision: Option<&str>,
+        index: usize,
+        maximum: usize,
+        side: &mut impl FnMut(usize, &str, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let raw = match revision {
+            Some(revision) => {
+                if revision == "HEAD"
+                    && self
+                        .git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"], 256)
+                        .is_err()
+                {
+                    return Ok(());
+                }
+                self.git(repo, &["ls-tree", "-z", revision, "--", path], 8192)?
+            }
+            None => self.git(repo, &["ls-files", "--stage", "-z", "--", path], 8192)?,
+        };
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let record = raw
+            .strip_suffix(&[0])
+            .filter(|record| !record.contains(&0))
+            .ok_or("Preview requires a regular, unconflicted file")?;
+        let (entry, actual_path) = utf8(record)?
+            .split_once('\t')
+            .ok_or("Invalid Git file metadata")?;
+        let fields: Vec<_> = entry.split_ascii_whitespace().collect();
+        let id = match fields.as_slice() {
+            ["100644" | "100755", "blob", id] if revision.is_some() => *id,
+            ["100644" | "100755", id, "0"] if revision.is_none() => *id,
+            _ => return Err("Preview requires a regular, unconflicted file".into()),
+        };
+        if actual_path != path {
+            return Err("Git returned a different file".into());
+        }
+        validate_git_revision(id)?;
+        let bytes = self.git(repo, &["cat-file", "blob", id], maximum)?;
+        side(index, path, &bytes)
+    }
+
     pub(crate) fn diff_bytes(&self, id: &str, source: &DiffSource) -> Result<Vec<u8>> {
         let repo = self.repository(id)?;
         let bytes = match (repo.item.kind, source) {
@@ -1151,6 +1280,24 @@ pub(crate) mod tests {
         assert_eq!(history[0].message, "fixture commit");
 
         fs::write(repository.join("alpha.txt"), "discard this\n").unwrap();
+        let mut sides = Vec::new();
+        workbench
+            .preview_contents(
+                repo,
+                &DiffSource::Worktree {
+                    path: "alpha.txt".into(),
+                },
+                MAX_TEXT,
+                |side, _, bytes| {
+                    sides.push((side, bytes.to_vec()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            sides,
+            [(0, b"second\n".to_vec()), (1, b"discard this\n".to_vec())]
+        );
         assert!(
             workbench
                 .prepare_write(
@@ -1236,6 +1383,24 @@ pub(crate) mod tests {
             "SVN fixture"
         );
         fs::write(workspace.join("alpha.txt"), "updated\n").unwrap();
+        let mut sides = Vec::new();
+        workbench
+            .preview_contents(
+                repo,
+                &DiffSource::Worktree {
+                    path: "alpha.txt".into(),
+                },
+                MAX_TEXT,
+                |side, _, bytes| {
+                    sides.push((side, bytes.to_vec()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            sides,
+            [(0, b"first\n".to_vec()), (1, b"updated\n".to_vec())]
+        );
         assert!(
             workbench
                 .diff(

@@ -14,6 +14,7 @@ fn main() {
         "repository_status",
         "repository_history",
         "repository_diff",
+        "repository_preview",
         "prepare_write",
         "execute_write",
         "submit_capture",

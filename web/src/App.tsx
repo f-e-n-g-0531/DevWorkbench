@@ -3,6 +3,7 @@ import { api, type Change, type ChangeSet, type Diff, type DiffSource, type Hist
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
   type WriteApproval, type Task } from './protocol'
 import { DiffView } from './DiffView'
+import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
 import type { DiffLayout } from './diff'
@@ -89,6 +90,7 @@ export function App() {
   const [source, setSource] = useState<DiffSource | null>(null)
   const [diff, setDiff] = useState<Diff | null>(null)
   const [layout, setLayout] = useState<DiffLayout>('unified')
+  const [filePreview, setFilePreview] = useState(false)
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
@@ -159,7 +161,7 @@ export function App() {
   }, [repoId])
   useEffect(() => {
     let live = true
-    if (repoId && source) {
+    if (repoId && source && !filePreview) {
       setDiff(null)
       void api.diff(repoId, source).then(
         value => { if (live) setDiff(value) },
@@ -167,7 +169,7 @@ export function App() {
       )
     }
     return () => { live = false }
-  }, [repoId, source])
+  }, [repoId, source, filePreview])
   useEffect(() => {
     if (!repoId || pane !== 'history') return
     let live = true
@@ -291,7 +293,9 @@ export function App() {
   function showCompare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
-    setSource({ type: 'compare', base: String(fields.get('base')), target: String(fields.get('target')) })
+    const path = fields.has('file') && source?.path ? source.path : undefined
+    setSource({ type: 'compare', base: String(fields.get('base')), target: String(fields.get('target')), path })
+    if (!path) setFilePreview(false)
     setModal(null)
   }
 
@@ -312,6 +316,7 @@ export function App() {
     try {
       const evidence = await api.evidence(workspaceId, id)
       setSource(null)
+      setFilePreview(false)
       setDiff({ text: evidence.body, encoding: 'SHA-256 ' + evidence.sha256.slice(0, 12) })
       setModal(null)
     } catch (reason) { report(reason) }
@@ -461,16 +466,21 @@ export function App() {
             <strong title={source && 'path' in source ? source.path : undefined}>
               {source && 'path' in source && source.path ? source.path : t('版本差异', 'Diff')}
             </strong>
-            {diff && <span className="muted">{diff.encoding}</span>}
+            {diff && !filePreview && <span className="muted">{diff.encoding}</span>}
             <div className="spacer"/>
-            {source?.type === 'compare' && diff && <button onClick={() => void captureDiff()}>
+            {source?.type === 'compare' && !filePreview && diff && <button onClick={() => void captureDiff()}>
               {t('采集差异证据', 'Capture evidence')}</button>}
+            {source?.path && <button aria-pressed={filePreview} onClick={() => setFilePreview(!filePreview)}>
+              {t('文件预览', 'File preview')}</button>}
+            {!filePreview && <>
             <button aria-pressed={layout === 'unified'} onClick={() => setLayout('unified')}>{t('单栏', 'Unified')}</button>
             <button aria-pressed={layout === 'split'} onClick={() => setLayout('split')}>{t('左右', 'Split')}</button>
             <button aria-pressed={layout === 'raw'} onClick={() => setLayout('raw')}>{t('原始', 'Raw')}</button>
+            </>}
             <button aria-pressed={focus} onClick={() => setFocus(!focus)}>{t('专注', 'Focus')}</button>
           </div>
-          {diff ? <DiffView diff={diff} layout={layout} /> : <p className="muted empty">
+          {filePreview && source?.path ? <FilePreviewView key={repoId + JSON.stringify(source)} id={repoId} source={source} t={t}/>
+            : diff ? <DiffView diff={diff} layout={layout} /> : <p className="muted empty">
             {source ? t('等待读取差异', 'Waiting for diff') : t('选中文件或比较两个版本', 'Select a file or compare revisions')}
           </p>}
         </section>
@@ -540,6 +550,7 @@ export function App() {
           onChange={event => setBase(event.target.value)}/></label>
         <label className="field">{t('目标 B', 'Target B')}<input name="target" required value={target}
           onChange={event => setTarget(event.target.value)}/></label>
+        {source?.path && <label><input type="checkbox" name="file"/> {t('仅比较所选文件', 'Compare only the selected file')} · {source.path}</label>}
         <div className="dialog-actions"><button type="button" onClick={() => { setBase(target); setTarget(base) }}
           disabled={!base || !target}>{t('交换 A/B', 'Swap A/B')}</button>
           <button className="primary" type="submit">{t('比较', 'Compare')}</button></div>

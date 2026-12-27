@@ -36,6 +36,13 @@ export interface HistoryItem { id: string; author: string; date: string; message
 export type DiffSource = { type: 'index' | 'worktree'; path: string }
   | { type: 'compare'; base: string; target: string; path?: string }
 export interface Diff { text: string; encoding: string }
+export type TextEncoding = 'auto' | 'utf8' | 'utf16Le' | 'utf16Be' | 'utf32Le' | 'utf32Be' | 'gb18030'
+export type FileContent = { kind: 'text'; text: string; encoding: string }
+  | { kind: 'binary'; hex: string; truncated: boolean }
+  | { kind: 'image'; png: string; width: number; height: number }
+  | { kind: 'archive'; entries: { name: string; bytes: number; packed: number; crc: string }[]; truncated: boolean; document: string }
+export interface FileSide { bytes: number; sha256: string; content: FileContent }
+export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
 export interface WriteApproval { id: string; repository: string; action: WriteAction; version: string }
@@ -100,6 +107,8 @@ export const api = {
   status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
   history: (id: string, offset: number) => invoke<HistoryItem[]>('repository_history', { id, offset }),
   diff: (id: string, source: DiffSource) => invoke<Diff>('repository_diff', { id, source }),
+  preview: (id: string, source: DiffSource, encoding: TextEncoding) =>
+    invoke<FilePreview>('repository_preview', { id, source, encoding }),
   prepareWrite: (id: string, action: WriteAction) =>
     invoke<WriteApproval>('prepare_write', { id, action }),
   executeWrite: (approvalId: string) => invoke<void>('execute_write', { approvalId }),

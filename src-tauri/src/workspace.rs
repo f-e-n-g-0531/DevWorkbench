@@ -26,6 +26,7 @@ pub struct Workbench {
     pub(crate) ai_gate: Mutex<()>,
     pub(crate) ai_pending: Mutex<Option<(String, crate::ai::PendingAi)>>,
     pub(crate) update_pending: Mutex<Option<crate::updates::PendingUpdate>>,
+    pub(crate) preview_gate: Mutex<()>,
     _lock: File,
 }
 
@@ -254,6 +255,7 @@ impl Workbench {
             ai_gate: Mutex::new(()),
             ai_pending: Mutex::new(None),
             update_pending: Mutex::new(None),
+            preview_gate: Mutex::new(()),
             _lock: data_lock,
         };
         if let Some(id) = workbench.setting::<String>("workspace")? {

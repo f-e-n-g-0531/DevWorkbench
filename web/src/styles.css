@@ -174,3 +174,13 @@ fieldset label, fieldset button { margin-right: 10px; }
 .ai-panel pre { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-panel dd { overflow-wrap: anywhere; }
 .ai-panel select { background: var(--canvas); color: var(--text); border: 1px solid var(--border); padding: 5px; }
+.file-preview-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 0; flex: 1; }
+.file-preview-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-inline-end: 1px solid var(--border); }
+.file-preview-side header { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; padding: 0.5rem; }
+.file-preview-scroll { overflow: auto; min-height: 0; padding-inline: 0.6rem; }
+.file-preview-scroll th, .file-preview-scroll td { text-align: start; padding: 0.2rem 0.45rem; }
+.file-preview-scroll td { overflow-wrap: anywhere; }
+.document-preview { white-space: pre-wrap; }
+.file-preview-side img { max-width: 100%; height: auto; object-fit: contain; min-height: 0; }
+.image-comparison { display: grid; place-items: start center; overflow: auto; isolation: isolate; }
+.image-comparison img { grid-area: 1 / 1; max-width: 100%; height: auto; }

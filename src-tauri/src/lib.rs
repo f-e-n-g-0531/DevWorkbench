@@ -1,5 +1,6 @@
 mod ai;
 mod migration;
+mod preview;
 mod repository;
 mod tasks;
 mod updates;
@@ -117,6 +118,16 @@ async fn repository_diff(
     source: DiffSource,
 ) -> Result<Diff> {
     run_local(state, move |workbench| workbench.diff(&id, &source)).await
+}
+
+#[tauri::command]
+async fn repository_preview(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    source: DiffSource,
+    encoding: preview::TextEncoding,
+) -> Result<preview::Preview> {
+    run_local(state, move |wb| wb.preview(&id, &source, encoding)).await
 }
 
 #[tauri::command]
@@ -363,6 +374,7 @@ pub fn run() {
             repository_status,
             repository_history,
             repository_diff,
+            repository_preview,
             prepare_write,
             execute_write,
             submit_capture,
