@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, type DiffSource, type FilePreview, type FileSide, type TextEncoding } from './protocol'
+import { api, type DiffSource, type ExportSource, type FilePreview, type FileSide, type TextEncoding } from './protocol'
 import { DiffView } from './DiffView'
 
 type Translate = (zh: string, en: string) => string
@@ -43,7 +43,9 @@ export function FilePreviewSide({ side, title, t }: { side: FileSide | null; tit
   </article>
 }
 
-export function FilePreviewView({ id, source, t }: { id: string; source: DiffSource; t: Translate }) {
+export function FilePreviewView({ id, source, t, onExport }: {
+  id: string; source: DiffSource; t: Translate; onExport?: (source: ExportSource) => void
+}) {
   const [encoding, setEncoding] = useState<TextEncoding>('auto')
   const [preview, setPreview] = useState<FilePreview | null>(null)
   const [error, setError] = useState('')
@@ -69,6 +71,13 @@ export function FilePreviewView({ id, source, t }: { id: string; source: DiffSou
     ['sideBySide', t('并排', 'Side by side')], ['overlay', t('叠加', 'Overlay')],
     ['wipe', t('擦拭', 'Wipe')], ['difference', t('差异高亮', 'Highlight differences')],
   ]
+  const historicalFiles = onExport && source.type === 'compare' && source.path && preview
+    ? [{ side: left, revision: source.base, title: t('另存基线 A…', 'Save base A as…') },
+      { side: right, revision: source.target, title: t('另存目标 B…', 'Save target B as…') }]
+      .flatMap(({ side, revision, title }) => side && source.path ? [{
+        title, source: { type: 'gitFile', repositoryId: id, revision, path: source.path, sha256: side.sha256 } as const,
+      }] : [])
+    : []
 
   return <>
     <div className="preview-toolbar">
@@ -77,6 +86,7 @@ export function FilePreviewView({ id, source, t }: { id: string; source: DiffSou
         setError('')
         setEncoding(event.target.value as TextEncoding)
       }}>{encodings.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      {historicalFiles.map(file => <button key={file.title} onClick={() => onExport?.(file.source)}>{file.title}</button>)}
       {images && modes.map(([mode, label]) =>
         <button key={mode} aria-pressed={imageMode === mode} onClick={() => setImageMode(mode)}>{label}</button>)}
       {images && (imageMode === 'overlay' || imageMode === 'wipe') &&

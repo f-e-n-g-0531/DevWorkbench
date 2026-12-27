@@ -968,6 +968,27 @@ impl Workbench {
         Ok(())
     }
 
+    pub(crate) fn git_revision_file(
+        &self,
+        id: &str,
+        revision: &str,
+        path: &str,
+        maximum: usize,
+    ) -> Result<Vec<u8>> {
+        let repo = self.repository(id)?;
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        relative_path(path)?;
+        validate_git_revision(revision)?;
+        let kind = self.git(&repo, &["cat-file", "-t", revision], 64)?;
+        if kind != b"commit\n" && kind != b"commit\r\n" {
+            return Err("Choose a Git commit for the file".into());
+        }
+        self.git_file_at(&repo, path, Some(revision), maximum)?
+            .ok_or_else(|| "No file exists at the selected Git revision".into())
+    }
+
     fn git_preview_side(
         &self,
         repo: &ScopedRepository,
@@ -977,6 +998,19 @@ impl Workbench {
         maximum: usize,
         side: &mut impl FnMut(usize, &str, &[u8]) -> Result<()>,
     ) -> Result<()> {
+        if let Some(bytes) = self.git_file_at(repo, path, revision, maximum)? {
+            side(index, path, &bytes)?;
+        }
+        Ok(())
+    }
+
+    fn git_file_at(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        revision: Option<&str>,
+        maximum: usize,
+    ) -> Result<Option<Vec<u8>>> {
         let raw = match revision {
             Some(revision) => {
                 if revision == "HEAD"
@@ -984,14 +1018,14 @@ impl Workbench {
                         .git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"], 256)
                         .is_err()
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
                 self.git(repo, &["ls-tree", "-z", revision, "--", path], 8192)?
             }
             None => self.git(repo, &["ls-files", "--stage", "-z", "--", path], 8192)?,
         };
         if raw.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let record = raw
             .strip_suffix(&[0])
@@ -1010,8 +1044,7 @@ impl Workbench {
             return Err("Git returned a different file".into());
         }
         validate_git_revision(id)?;
-        let bytes = self.git(repo, &["cat-file", "blob", id], maximum)?;
-        side(index, path, &bytes)
+        self.git(repo, &["cat-file", "blob", id], maximum).map(Some)
     }
 
     pub(crate) fn diff_bytes(&self, id: &str, source: &DiffSource) -> Result<Vec<u8>> {

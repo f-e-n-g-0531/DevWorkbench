@@ -54,6 +54,7 @@ export interface Diff { text: string; encoding: string; sha256?: string }
 export type ExportSource = { type: 'patch'; repositoryId: string; source: DiffSource; sha256: string }
   | { type: 'aiResult'; workspaceId: string; id: string }
   | { type: 'svnFile'; repositoryId: string; location: SvnRemotePath; sha256: string }
+  | { type: 'gitFile'; repositoryId: string; revision: string; path: string; sha256: string }
 export type TextEncoding = 'auto' | 'utf8' | 'utf16Le' | 'utf16Be' | 'utf32Le' | 'utf32Be' | 'gb18030'
 export type FileContent = { kind: 'text'; text: string; encoding: string }
   | { kind: 'binary'; hex: string; truncated: boolean }

@@ -229,7 +229,9 @@ export function App() {
     setImportMode(mode)
     setExportSource(source)
     setExportName(source?.type === 'patch' ? 'changes.patch'
-      : source?.type === 'svnFile' ? source.location.path.split('/').at(-1)?.slice(0, 128) ?? '' : 'review.md')
+      : source?.type === 'svnFile' || source?.type === 'gitFile'
+        ? (source.type === 'svnFile' ? source.location.path : source.path).split('/').at(-1)?.slice(0, 128) ?? ''
+        : 'review.md')
     setSavedFile('')
     setModal('picker')
     try { setPicker(await api.browse({ action: 'start' })) }
@@ -570,7 +572,8 @@ export function App() {
             </>}
             <button aria-pressed={focus} onClick={() => setFocus(!focus)}>{t('专注', 'Focus')}</button>
           </div>
-          {filePreview && source?.path ? <FilePreviewView key={repoId + JSON.stringify(source)} id={repoId} source={source} t={t}/>
+          {filePreview && source?.path ? <FilePreviewView key={repoId + JSON.stringify(source)} id={repoId} source={source} t={t}
+            onExport={repo.kind === 'git' ? item => void openPicker(null, item) : undefined}/>
             : diff ? <DiffView diff={diff} layout={layout} /> : <p className="muted empty">
             {source ? t('等待读取差异', 'Waiting for diff') : t('选中文件或比较两个版本', 'Select a file or compare revisions')}
           </p>}

@@ -464,11 +464,10 @@ fn svn_remote_url(mut root: Url, key: &str, location: &SvnRemotePath) -> Result<
 mod tests {
     use super::*;
     use crate::{
-        export::ExportSource,
+        export::{ExportSource, tests::choose_export_directory},
         repository::{WriteAction, tests::run_fixture},
-        workspace::{Navigate, display_path},
     };
-    use std::{fs, path::Path};
+    use std::fs;
 
     #[test]
     fn svn_lock_is_bound_to_the_working_file_and_its_repository_lock() {
@@ -515,30 +514,6 @@ mod tests {
         let approval = workbench.prepare_write(id, action(true)).unwrap();
         workbench.execute_write(&approval.id).unwrap();
         assert!(workbench.prepare_write(id, action(true)).is_err());
-    }
-
-    fn choose_export_directory(workbench: &Workbench, directory: &Path) -> String {
-        let directory = display_path(&directory.canonicalize().unwrap());
-        let mut ancestors: Vec<_> = Path::new(&directory).ancestors().collect();
-        let mut page = workbench.picker_page(Navigate::Start).unwrap();
-        while let Some(current) = ancestors.pop() {
-            let label = current
-                .file_name()
-                .unwrap_or(current.as_os_str())
-                .to_string_lossy();
-            let entry = page
-                .entries
-                .iter()
-                .find(|entry| entry.label == label)
-                .unwrap();
-            page = workbench
-                .picker_page(Navigate::Enter {
-                    page_id: page.id,
-                    id: entry.id.clone(),
-                })
-                .unwrap();
-        }
-        page.id
     }
 
     #[test]
