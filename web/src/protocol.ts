@@ -38,7 +38,7 @@ export interface RevisionDetails { parents: string[]; files: { path: string; act
 export type RefKind = 'branch' | 'tag'
 export interface GitReference { name: string; revision: string; upstream: string; symbolic: boolean }
 export interface SvnPathInfo {
-  revision: string; relativeUrl: string; kind: string
+  revision: string; relativeUrl: string; kind: string; hasLock: boolean
   properties: { name: string; value: string; encoding: string | null }[]
 }
 export interface SvnRemotePath { repositoryKey: string; revision: string; path: string }
@@ -71,6 +71,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add
   | { type: 'svnIgnore'; value: string | null }
   | { type: 'svnChangelist'; paths: string[]; name: string | null }
   | { type: 'svnUpdate'; paths: string[]; target: string }
+  | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
   id: string; repository: string; action: WriteAction; version: string; patch: string | null; affectedPaths: string[]
 }

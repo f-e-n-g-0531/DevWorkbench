@@ -6,7 +6,7 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitReferences, RevisionPanel, SvnBrowser, SvnProperties } from './RepositoryPanel'
+import { GitReferences, RevisionPanel, SvnBrowser, SvnProperties, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
@@ -440,10 +440,9 @@ export function App() {
               <button onClick={() => { setMenu(''); setModal('svnUpdate') }}>{actions.svnUpdate}…</button>
               <button onClick={() => { setMenu(''); setSvnPropertyPath('.'); setModal('svnProperties') }}>
                 {t('工作副本信息与属性…', 'Working copy information and properties…')}</button>
-              {source?.path && <button onClick={() => {
-                if (!source.path) return
-                setMenu(''); setSvnPropertyPath(source.path); setModal('svnProperties')
-              }}>{t('当前文件信息与属性…', 'Current file information and properties…')}</button>}
+              <button onClick={() => {
+                setMenu(''); setSvnPropertyPath(source?.path ?? ''); setModal('svnProperties')
+              }}>{t('查看文件属性与锁…', 'Inspect file properties and lock…')}</button>
             </>}
             {repo.kind === 'git' && <>
               <button disabled={busy || !working.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: working.map(change => change.path) }) }}>{t('暂存全部待暂存文件…', 'Stage all working changes…')}</button>
@@ -707,7 +706,9 @@ export function App() {
         branch={status.branch} version={status.version}/>
     </Dialog>}
     {modal === 'svnProperties' && repo?.kind === 'svn' && <Dialog title={t('SVN 信息与属性', 'SVN information and properties')} onClose={close} closeLabel={cancelLabel}>
-      <SvnProperties id={repo.id} path={svnPropertyPath} t={t} onError={report} onPrepare={action => void prepare(action)}/>
+      {svnPropertyPath === '.'
+        ? <SvnProperties id={repo.id} path="." t={t} onError={report} onPrepare={action => void prepare(action)}/>
+        : <SvnWorkingFile id={repo.id} path={svnPropertyPath} t={t} onError={report} onPrepare={action => void prepare(action)}/>}
     </Dialog>}
     {modal === 'svnBrowser' && repo?.kind === 'svn' && <Dialog title={t('浏览 SVN 仓库', 'Browse SVN repository')} onClose={close} closeLabel={cancelLabel}>
       <SvnBrowser key={repo.id} id={repo.id} t={t} onExport={source => void openPicker(null, source)}/>
@@ -753,7 +754,10 @@ export function App() {
       }}/>
     </Dialog>}
     {approval && <Dialog title={approval.action.type === 'editLines'
-      ? lineActionTitle(approval.action.operation) : actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
+      ? lineActionTitle(approval.action.operation)
+      : approval.action.type === 'svnLock'
+        ? (approval.action.unlock ? t('解锁 SVN 文件', 'Unlock SVN file') : t('锁定 SVN 文件', 'Lock SVN file'))
+        : actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
       <div className="confirmation">
         <p>{approval.repository}</p>
         <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
@@ -770,6 +774,7 @@ export function App() {
           approval.action.name ?? t('从当前变更列表移出', 'Remove from current changelist')
         }</p>}
         {approval.action.type === 'svnUpdate' && <p>{t('目标修订', 'Target revision')} <code>r{approval.action.target}</code></p>}
+        {approval.action.type === 'svnLock' && <p>{t('文件工作修订', 'Working file revision')} <code>r{approval.action.workingRevision}</code></p>}
         {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
         {approval.patch && <pre className="approved-patch">{approval.patch}</pre>}
       </div>

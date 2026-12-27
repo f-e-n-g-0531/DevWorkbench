@@ -5,7 +5,9 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::{
-    repository::{read_file, relative_path, selected_path, utf8, validate_svn_revision},
+    repository::{
+        SvnLockToken, read_file, relative_path, selected_path, utf8, validate_svn_revision,
+    },
     workspace::{Kind, Result, ScopedRepository, Workbench},
 };
 
@@ -26,6 +28,14 @@ struct SvnInfoEntry {
     revision: String,
     url: String,
     repository: SvnInfoRepository,
+    commit: Option<SvnCommit>,
+    lock: Option<SvnLockToken>,
+}
+
+#[derive(Deserialize)]
+struct SvnCommit {
+    #[serde(rename = "@revision")]
+    revision: String,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +97,73 @@ struct SvnListEntry {
 }
 
 impl Workbench {
+    pub(crate) fn svn_lock_fingerprint(
+        &self,
+        repo: &ScopedRepository,
+        paths: &[String],
+        working_revision: &str,
+        unlock: bool,
+    ) -> Result<[u8; 32]> {
+        validate_svn_revision(working_revision)?;
+        let [path] = paths else {
+            return Err("Choose one tracked SVN file".into());
+        };
+        let (_, uuid, key) = self.svn_remote_origin(repo)?;
+        let body = read_file(&selected_path(repo, path)?, MAX_UPDATE_FILE)?;
+        let root = self.svn_info(repo, ".@", None)?;
+        let local = self.svn_info(repo, &format!("./{path}@"), None)?;
+        let base = Url::parse(&root.url).map_err(|_| "Invalid working copy URL")?;
+        let url = svn_remote_url(
+            base,
+            &key,
+            &SvnRemotePath {
+                repository_key: key.clone(),
+                revision: working_revision.into(),
+                path: path.clone(),
+            },
+        )?;
+        if local.kind != "file"
+            || local.revision != working_revision
+            || !same_svn_url(&local.url, &url)
+            || uuid::Uuid::parse_str(&local.repository.uuid).ok() != Some(uuid)
+        {
+            return Err("Choose a tracked file at the reviewed working revision".into());
+        }
+        let remote = self.svn_info(repo, &format!("{url}@"), None)?;
+        if remote.kind != "file"
+            || !same_svn_url(&remote.url, &url)
+            || uuid::Uuid::parse_str(&remote.repository.uuid).ok() != Some(uuid)
+        {
+            return Err("The SVN file origin changed".into());
+        }
+        let local_token = local.lock.as_ref().map(|lock| lock.token.as_str());
+        let remote_token = remote.lock.as_ref().map(|lock| lock.token.as_str());
+        if unlock {
+            if local_token.is_none() || local_token != remote_token {
+                return Err("The working copy no longer holds the SVN lock".into());
+            }
+        } else if local_token.is_some()
+            || remote_token.is_some()
+            || local.commit.as_ref().map(|commit| &commit.revision)
+                != remote.commit.as_ref().map(|commit| &commit.revision)
+        {
+            return Err("Update the file and verify it is unlocked before locking".into());
+        }
+        let state = serde_json::to_vec(&(
+            key,
+            url.as_str(),
+            path,
+            working_revision,
+            remote.commit.map(|commit| commit.revision),
+            unlock,
+            local_token,
+            remote_token,
+            Sha256::digest(body).as_slice(),
+        ))
+        .map_err(|_| "Invalid SVN lock selection")?;
+        Ok(Sha256::digest(state).into())
+    }
+
     pub(crate) fn svn_update_fingerprint(
         &self,
         repo: &ScopedRepository,
@@ -388,10 +465,57 @@ mod tests {
     use super::*;
     use crate::{
         export::ExportSource,
-        repository::tests::run_fixture,
+        repository::{WriteAction, tests::run_fixture},
         workspace::{Navigate, display_path},
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn svn_lock_is_bound_to_the_working_file_and_its_repository_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = temp.path();
+        run_fixture("svnadmin", fixture, &["create", "repository"]);
+        let url = Url::from_file_path(fixture.join("repository")).unwrap();
+        run_fixture("svn", fixture, &["checkout", url.as_str(), "one"]);
+        let one = fixture.join("one");
+        fs::write(one.join("at@name.txt"), "sample").unwrap();
+        fs::write(one.join("other.txt"), "other").unwrap();
+        run_fixture("svn", &one, &["add", "at@name.txt@", "other.txt"]);
+        run_fixture("svn", &one, &["commit", "-m", "first"]);
+        run_fixture("svn", fixture, &["checkout", url.as_str(), "two"]);
+        let two = fixture.join("two");
+
+        let workbench = Workbench::open(&fixture.join("data")).unwrap();
+        let opened = workbench.open_workspace(&one).unwrap();
+        let id = &opened.repositories[0].id;
+        let action = |unlock| WriteAction::SvnLock {
+            paths: vec!["at@name.txt".into()],
+            working_revision: "1".into(),
+            unlock,
+        };
+        let stale = workbench.prepare_write(id, action(false)).unwrap();
+        run_fixture("svn", &two, &["lock", "at@name.txt@"]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        assert!(workbench.prepare_write(id, action(true)).is_err());
+        run_fixture("svn", &two, &["unlock", "at@name.txt@"]);
+
+        let approval = workbench.prepare_write(id, action(false)).unwrap();
+        workbench.execute_write(&approval.id).unwrap();
+        let selected =
+            serde_json::to_value(workbench.svn_path_info(id, "at@name.txt").unwrap()).unwrap();
+        assert_eq!(selected["hasLock"], true);
+        assert!(!selected.to_string().contains("opaquelocktoken"));
+        let other =
+            serde_json::to_value(workbench.svn_path_info(id, "other.txt").unwrap()).unwrap();
+        assert_eq!(other["hasLock"], false);
+        let stale = workbench.prepare_write(id, action(true)).unwrap();
+        run_fixture("svn", &one, &["unlock", "at@name.txt@"]);
+        run_fixture("svn", &one, &["lock", "at@name.txt@"]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        let approval = workbench.prepare_write(id, action(true)).unwrap();
+        workbench.execute_write(&approval.id).unwrap();
+        assert!(workbench.prepare_write(id, action(true)).is_err());
+    }
 
     fn choose_export_directory(workbench: &Workbench, directory: &Path) -> String {
         let directory = display_path(&directory.canonicalize().unwrap());

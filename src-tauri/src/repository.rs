@@ -103,6 +103,7 @@ pub struct SvnPathInfo {
     revision: String,
     relative_url: String,
     kind: String,
+    has_lock: bool,
     properties: Vec<SvnProperty>,
 }
 
@@ -203,6 +204,12 @@ pub enum WriteAction {
         paths: Vec<String>,
         target: String,
     },
+    #[serde(rename_all = "camelCase")]
+    SvnLock {
+        paths: Vec<String>,
+        working_revision: String,
+        unlock: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
@@ -238,6 +245,8 @@ impl WriteAction {
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
             Self::SvnUpdate { .. } => "svnUpdate",
+            Self::SvnLock { unlock: false, .. } => "svnLock",
+            Self::SvnLock { unlock: true, .. } => "svnUnlock",
         }
     }
 
@@ -256,6 +265,7 @@ impl WriteAction {
             | Self::Commit { paths, .. }
             | Self::SvnChangelist { paths, .. }
             | Self::SvnUpdate { paths, .. }
+            | Self::SvnLock { paths, .. }
             | Self::Amend { paths, .. } => paths,
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
@@ -339,6 +349,7 @@ impl Workbench {
             revision: info.entry.revision,
             relative_url: info.entry.relative_url,
             kind: info.entry.kind,
+            has_lock: info.entry.lock.is_some(),
             properties,
         })
     }
@@ -1266,6 +1277,14 @@ impl Workbench {
         if let WriteAction::SvnUpdate { paths, target } = action {
             return self.svn_update_fingerprint(repo, paths, target);
         }
+        if let WriteAction::SvnLock {
+            paths,
+            working_revision,
+            unlock,
+        } = action
+        {
+            return self.svn_lock_fingerprint(repo, paths, working_revision, *unlock);
+        }
         let amend = matches!(action, WriteAction::Amend { .. });
         if amend && (repo.item.kind != Kind::Git || status.version.is_empty()) {
             return Err("Amending requires a current Git commit".into());
@@ -1640,6 +1659,9 @@ impl Workbench {
                     target,
                     "--",
                 ],
+                WriteAction::SvnLock { unlock, .. } => {
+                    vec![if *unlock { "unlock" } else { "lock" }, "--"]
+                }
                 _ => return Err("Unsupported SVN operation".into()),
             };
             let paths: Vec<_> = action
@@ -1969,6 +1991,12 @@ struct SvnInfoEntry {
     #[serde(rename = "@kind")]
     kind: String,
     relative_url: String,
+    lock: Option<SvnLockToken>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SvnLockToken {
+    pub(crate) token: String,
 }
 
 #[derive(Deserialize)]

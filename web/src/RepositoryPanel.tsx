@@ -128,6 +128,11 @@ export function SvnProperties({ id, t, onError, onPrepare, path }: Common & { pa
     {loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
     {info && <>
       <p><code>{info.relativeUrl}</code> · r{info.revision} · {info.kind}</p>
+      {info.kind === 'file' && <div className="actions">
+        <button onClick={() => onPrepare({
+          type: 'svnLock', paths: [path], workingRevision: info.revision, unlock: info.hasLock,
+        })}>{info.hasLock ? t('核对解锁…', 'Review unlock…') : t('核对锁定…', 'Review lock…')}</button>
+      </div>}
       <div className="scroll-list">
         {info.properties.map(property => <div key={property.name}>
           <strong>{property.name}{property.encoding ? ` (${property.encoding})` : ''}</strong>
@@ -162,6 +167,25 @@ export function SvnProperties({ id, t, onError, onPrepare, path }: Common & { pa
         </div>
       </form>}
     </>}
+  </div>
+}
+
+export function SvnWorkingFile({ path, ...props }: Common & { path: string }) {
+  const [selectedPath, setSelectedPath] = useState(path)
+  return <div className="repository-panel">
+    <form onSubmit={event => {
+      event.preventDefault()
+      setSelectedPath(String(new FormData(event.currentTarget).get('file')))
+    }}>
+      <label className="field">{props.t('工作副本内的文件路径', 'File path in the working copy')}
+        <input name="file" required maxLength={8192} defaultValue={path} placeholder="src/file.txt"/>
+      </label>
+      <div className="dialog-actions">
+        <button type="submit">{props.t('读取文件信息', 'Read file information')}</button>
+      </div>
+    </form>
+    {selectedPath && selectedPath !== '.' &&
+      <SvnProperties key={selectedPath} {...props} path={selectedPath}/>}
   </div>
 }
 
