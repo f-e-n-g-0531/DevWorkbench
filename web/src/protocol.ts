@@ -84,10 +84,16 @@ export type FileContent = { kind: 'text'; text: string; encoding: string }
 export interface FileSide { bytes: number; sha256: string; content: FileContent }
 export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type ConflictSide = 'base' | 'ours' | 'theirs'
+export interface StashTarget { entry: number; revision: string; subject: string; snapshot: string }
+export interface GitStash extends StashTarget { base: string }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'restoreHistoricalFile'; path: string; source: string; sha256: string }
   | { type: 'chooseConflictSide'; path: string; side: Exclude<ConflictSide, 'base'>; object: string }
   | { type: 'stashSelected'; paths: string[]; message: string }
+  | { type: 'stashAll'; message: string; includeUntracked: boolean }
+  | { type: 'applyStash' | 'popStash'; stash: StashTarget; restoreIndex: boolean }
+  | { type: 'dropStash'; stash: StashTarget }
+  | { type: 'renameStash'; stash: StashTarget; message: string }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
   | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }
@@ -109,7 +115,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnCleanup' }
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
-  id: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
+  id: string; repositoryId: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
 }
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
@@ -183,7 +189,7 @@ export const api = {
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
   gitRemoteConfiguration: (id: string) => invoke<GitRemoteConfiguration>('git_remote_configuration', { id }),
   gitRemoteStatus: (id: string) => invoke<GitRemoteStatus>('git_remote_status', { id }),
-  gitStashes: (id: string) => invoke<{ revision: string; base: string; subject: string }[]>('git_stashes', { id }),
+  gitStashes: (id: string) => invoke<GitStash[]>('git_stashes', { id }),
   gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
   gitConflictPreview: (id: string, path: string, side: ConflictSide) =>
     invoke<{ object: string; file: FileSide } | null>('git_conflict_preview', { id, path, side }),
@@ -208,7 +214,7 @@ export const api = {
     invoke<FilePreview>('repository_preview', { id, source, encoding }),
   prepareWrite: (id: string, action: WriteAction) =>
     invoke<WriteApproval>('prepare_write', { id, action }),
-  executeWrite: (approvalId: string) => invoke<void>('execute_write', { approvalId }),
+  executeWrite: (approvalId: string, repositoryId: string) => invoke<void>('execute_write', { approvalId, repositoryId }),
   submitCapture: (input: Capture) => invoke<Task>('submit_capture', { input }),
   tasks: (workspaceId: string, before?: string) => invoke<TaskPage>('list_tasks', { workspaceId, before }),
   cancelCapture: (workspaceId: string, id: string) => invoke<void>('cancel_capture', { workspaceId, id }),

@@ -25,6 +25,10 @@ pub use git_sync::{GitRemoteStatus, GitSyncOperation};
 mod git_remote_config;
 pub use git_remote_config::{GitRemoteConfiguration, RemoteConfigEdit};
 
+#[path = "git_stash.rs"]
+mod git_stash;
+pub use git_stash::{GitStash, StashTarget};
+
 #[cfg(test)]
 #[path = "git_reference_tests.rs"]
 mod git_reference_tests;
@@ -122,13 +126,6 @@ pub struct GitReference {
     pub symbolic: bool,
     pub pinned: bool,
     pub annotated: bool,
-}
-
-#[derive(Serialize)]
-pub struct GitStash {
-    revision: String,
-    base: String,
-    subject: String,
 }
 
 #[derive(Serialize)]
@@ -240,6 +237,28 @@ pub enum WriteAction {
     },
     StashSelected {
         paths: Vec<String>,
+        message: String,
+    },
+    StashAll {
+        message: String,
+        #[serde(rename = "includeUntracked")]
+        include_untracked: bool,
+    },
+    ApplyStash {
+        stash: StashTarget,
+        #[serde(rename = "restoreIndex")]
+        restore_index: bool,
+    },
+    PopStash {
+        stash: StashTarget,
+        #[serde(rename = "restoreIndex")]
+        restore_index: bool,
+    },
+    DropStash {
+        stash: StashTarget,
+    },
+    RenameStash {
+        stash: StashTarget,
         message: String,
     },
     Add {
@@ -394,6 +413,11 @@ impl WriteAction {
             Self::ChooseConflictSide { .. } => "chooseConflictSide",
             Self::StopTracking { .. } => "stopTracking",
             Self::StashSelected { .. } => "stashSelected",
+            Self::StashAll { .. } => "stashAll",
+            Self::ApplyStash { .. } => "applyStash",
+            Self::PopStash { .. } => "popStash",
+            Self::DropStash { .. } => "dropStash",
+            Self::RenameStash { .. } => "renameStash",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
             Self::Resolve { .. } => "resolve",
@@ -444,6 +468,11 @@ impl WriteAction {
             | Self::ChooseConflictSide { path, .. }
             | Self::SvnReverseFile { path, .. } => std::slice::from_ref(path),
             Self::CreateReference { .. }
+            | Self::StashAll { .. }
+            | Self::ApplyStash { .. }
+            | Self::PopStash { .. }
+            | Self::DropStash { .. }
+            | Self::RenameStash { .. }
             | Self::DeleteReference { .. }
             | Self::CreateAnnotatedTag { .. }
             | Self::PinBranch { .. }
@@ -472,6 +501,7 @@ impl WriteAction {
 #[serde(rename_all = "camelCase")]
 pub struct WriteApproval {
     pub id: String,
+    pub repository_id: String,
     pub repository: String,
     pub action: WriteAction,
     pub version: String,
@@ -615,39 +645,6 @@ impl Workbench {
         Ok(self
             .setting(&format!("git-branch-pins/{}", repo.item.id))?
             .unwrap_or_default())
-    }
-
-    pub fn git_stashes(&self, id: &str) -> Result<Vec<GitStash>> {
-        let repo = self.repository(id)?;
-        if repo.item.kind != Kind::Git {
-            return Err("Choose a Git repository".into());
-        }
-        normal_git_metadata(&repo.directory, "refs/stash")?;
-        normal_git_metadata(&repo.directory, "logs/refs/stash")?;
-        let raw = self.git(
-            &repo,
-            &["stash", "list", "-n", "100", "--format=%H%x09%P%x09%gs"],
-            MAX_TEXT,
-        )?;
-        utf8(&raw)?
-            .lines()
-            .map(|line| {
-                let mut fields = line.splitn(3, '\t');
-                let revision = fields.next().ok_or("Invalid Git stash object")?;
-                let base = fields
-                    .next()
-                    .and_then(|parents| parents.split_ascii_whitespace().next())
-                    .ok_or("Invalid Git stash base")?;
-                let subject = fields.next().ok_or("Invalid Git stash subject")?;
-                validate_git_revision(revision)?;
-                validate_git_revision(base)?;
-                Ok(GitStash {
-                    revision: revision.into(),
-                    base: base.into(),
-                    subject: subject.into(),
-                })
-            })
-            .collect()
     }
 
     pub fn git_head_log(&self, id: &str) -> Result<Vec<GitHeadMovement>> {
@@ -1944,6 +1941,8 @@ impl Workbench {
         let (fingerprint, affected_paths) =
             if let WriteAction::GitSync { operation, state } = &action {
                 self.git_sync_plan(&repo, *operation, state)?
+            } else if action.manages_stash() {
+                self.stash_plan(&repo, &status, &action)?
             } else {
                 (
                     self.fingerprint(&repo, &status, &action)?,
@@ -1959,6 +1958,7 @@ impl Workbench {
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
             id: approval_id.clone(),
+            repository_id: id.into(),
             repository: repo.item.path,
             action: action.clone(),
             version: status.version,
@@ -1985,7 +1985,12 @@ impl Workbench {
         Ok(approval)
     }
 
-    pub fn execute_write(&self, approval_id: &str) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn execute_write(&self, approval_id: &str) -> Result<()> {
+        self.execute_write_for(approval_id, None)
+    }
+
+    pub fn execute_write_for(&self, approval_id: &str, repository_id: Option<&str>) -> Result<()> {
         let _guard = self
             .mutations
             .lock()
@@ -1999,6 +2004,9 @@ impl Workbench {
         if approved.created.elapsed() > Duration::from_secs(120) {
             return Err("Confirmation has expired".into());
         }
+        if repository_id.is_some_and(|id| id != approved.repository_id) {
+            return Err("The selected repository changed. Review the operation again".into());
+        }
         let repo = self.repository(&approved.repository_id)?;
         if repo.item.kind == Kind::Svn
             && self.svn_account_revision(&repo)? != approved.svn_account_revision
@@ -2006,10 +2014,20 @@ impl Workbench {
             return Err("The SVN account changed. Review the operation again".into());
         }
         let status = self.read_status(&repo)?;
-        if self.fingerprint(&repo, &status, &approved.action)? != approved.fingerprint {
+        let (fingerprint, stash_paths) = if approved.action.manages_stash() {
+            self.stash_plan(&repo, &status, &approved.action)?
+        } else {
+            (
+                self.fingerprint(&repo, &status, &approved.action)?,
+                Vec::new(),
+            )
+        };
+        if fingerprint != approved.fingerprint {
             return Err("The repository changed. Review the selection again".into());
         }
-        let result = if let Some(patch) = approved.patch {
+        let result = if approved.action.manages_stash() {
+            self.execute_stash(&repo, &approved.action, &stash_paths)
+        } else if let Some(patch) = approved.patch {
             if self.selection_patch(&repo, &approved.action)?.as_ref() != Some(&patch) {
                 return Err("The selected diff hunks changed".into());
             }
@@ -2202,11 +2220,7 @@ impl Workbench {
             {
                 return Err("Stashing selected files requires a Git commit and an empty, unconflicted index".into());
             }
-            if message.is_empty() || message.len() > 256 || message.chars().any(char::is_control) {
-                return Err("Enter a stash message of up to 256 bytes on one line".into());
-            }
-            normal_git_metadata(&repo.directory, "refs/stash")?;
-            normal_git_metadata(&repo.directory, "logs/refs/stash")?;
+            git_stash::check_stash_message(message)?;
         }
         if let WriteAction::SvnChangelist { name, .. } = action {
             if repo.item.kind != Kind::Svn
@@ -2262,6 +2276,9 @@ impl Workbench {
         }
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(action).map_err(|_| "Invalid write request")?);
+        if matches!(action, WriteAction::StashSelected { .. }) {
+            hash.update(Sha256::digest(git_stash::stash_log(repo)?));
+        }
         hash.update(
             serde_json::to_vec(&(&status.version, &status.branch, &status.changes))
                 .map_err(|_| "Invalid repository state")?,
@@ -4144,13 +4161,13 @@ pub(crate) mod tests {
         let [stash] = stashes.as_slice() else {
             panic!("expected one stash")
         };
-        assert!(stash.subject.contains("-reviewed selection"));
+        assert!(stash.target.subject.contains("-reviewed selection"));
         let raw = workbench
             .diff_bytes(
                 id,
                 &DiffSource::Compare {
                     base: stash.base.clone(),
-                    target: stash.revision.clone(),
+                    target: stash.target.revision.clone(),
                     path: None,
                 },
             )

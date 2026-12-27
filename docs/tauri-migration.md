@@ -2,7 +2,7 @@
 
 基线 `daca3d81ebfc327e40d46406b25f1f9f5e4e3468`（v0.2.11）。字面版本 `0.2.11` 用于构建兼容，正式发布版本另行决定。
 
-旧入口取自 [README](../README.md)、[桌面指南](desktop.md)、[宿主协议](task-host.md)、[架构](architecture.md)、[构建发布](build-and-release.md)、[深色](images/changes-dark.png)和[浅色](images/changes-light.png)截图，以及 `Shell/MainWindow.xaml`、`VersionControl/View/*Menu*.cs`、旧宿主和 `tests/DevWorkbench.*`。下表的调用列记录迁移目标，随里程碑更新。跨分支打包集成、macOS/Linux 真机和隔离桌面待验证。
+旧入口取自 [README](../README.md)、[桌面指南](desktop.md)、[宿主协议](task-host.md)、[架构](architecture.md)、[构建发布](build-and-release.md)、[深色](images/changes-dark.png)和[浅色](images/changes-light.png)截图，以及 `Shell/MainWindow.xaml`、`VersionControl/View/*Menu*.cs`、旧宿主和 `tests/DevWorkbench.*`。下表的调用列记录迁移目标，随里程碑更新。合并后的 Windows 无安装包构建已验证，CI 矩阵、安装器和 macOS/Linux 真机验收待完成。
 
 Windows 第一轮应用验证使用真实临时 Git/SVN 夹具和专属数据根。`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`（3 项）、`pnpm build`、`cargo test --locked --manifest-path src-tauri/Cargo.toml`（5 项）退出 0。`pnpm tauri build --no-bundle --ci --no-sign --config <本地覆盖文件> -- --locked` 退出 0，产物位于忽略的 `src-tauri/target/production/release/devworkbench.exe`。
 
@@ -68,7 +68,9 @@ Windows 最终验证中，`pnpm install --frozen-lockfile`、`pnpm typecheck`、
 | DW-03.11 | 远端、标签、分支树、树浏览 | `git_remote_configuration`、`git_references`、`prepare_write`、`execute_write`、`git_tree`、`git_tree_preview` | 部分。独立远端配置面板可列出、新增、重命名或删除所选本地配置节。新增接收无凭据 HTTPS 地址和字面本地绝对路径。重命名要求标准 fetch 映射，存在跟踪引用或分支上游时拒绝配置修改。列表可识别附注标签，通过审核创建轻量或附注标签并按原对象 ID 删除。可在提交详情浏览固定文件树、筛选、预览并另存普通文件。旧版分层分支树、带依赖的远端迁移、远端标签操作待迁移。 |
 | DW-03.12 | 拣选、撤销提交、重置、交互式变基 | 确认的历史操作 | 待迁移 |
 | DW-03.13 | 冲突视图、侧选/手工编辑、继续/中止、引用日志恢复 | `git_head_log`、`git_conflict_preview`、`prepare_write`、`execute_write` | 部分。可查看冲突文件的共同基线、当前侧和传入侧，并确认后将一侧写到所选工作文件，随后单独暂存。临时 Git 回归验证三侧正文、审批过期和保持其他冲突文件。可从最近 100 条 HEAD 日志创建恢复分支。回归验证恢复已从普通历史消失的提交、保持当前分支与文件、拒绝硬链接日志。应用内手工编辑、删除侧、继续和中止待迁移。 |
-| DW-03.14 | 贮藏指定或者全部、应用/弹出/重命名/删除/补丁 | `git_stashes`、`prepare_write`、`execute_write`、版本比较 | 部分。查看最近 100 项、打开差异及另存补丁。空暂存区可贮藏所选已修改的普通跟踪文件。临时 Git 验证字面路径、拒绝暂存区非空和过期范围、未选及未跟踪文件保留、保存补丁仅包含所选改动。全量、应用、弹出、重命名和删除待迁移。 |
+| DW-03.14 | 贮藏指定或者全部、应用/弹出/重命名/删除/补丁 | `git_stashes`、`prepare_write`、`execute_write`、版本比较 | 已实现普通文件流程。查看最近 100 项及其工作树差异，可另存比较补丁。支持空暂存区下贮藏所选修改、贮藏全部已跟踪改动并可包含未跟踪文件、应用/弹出时可恢复暂存区、在原列表位置重命名、删除指定条目。确认绑定仓库、Git 状态和贮藏日志快照，一次有效。临时 Git 覆盖弹出冲突保留原日志、条目替换、批准超时/换仓、锁争用、工作文件变化与保护非目标数据。范围与剩余限制见下文。 |
+
+贮藏文件操作每次最多确认 256 个普通文件。链接、特殊文件、存在冲突的工作树以及占用恢复路径的文件会被拒绝。比较补丁沿用基线与贮藏提交工作树之间的差异，未跟踪文件与仅暂存变更的独立补丁仍缺失。弹出与删除最顶部条目要求普通松散引用，打包引用作为顶部或最后一项的删除路径仍缺失。应用和弹出关闭重命名检测来限制更新路径。编辑日志持有 Git 的引用和日志锁，首条删除的两文件更新在可处理的引用写入失败时尝试回滚；进程中断恢复与外部进程并发改动工作文件仍待验证。
 | DW-03.15 | 子模块、LFS、Git Flow、签名验证、GitHub 通知 | 明确的扩展及工具约束 | 待迁移 |
 | DW-03.16 | 本地/共享忽略、路径复制、外部 Diff | 确认编辑 + 授权视图 | 待迁移 |
 
@@ -116,19 +118,23 @@ Windows 最终验证中，`pnpm install --frozen-lockfile`、`pnpm typecheck`、
 
 ## DW-08 更新及打包
 
+集成基于客户端 `701e3ed7c2584f96259d68ee102bffa958d1d57d` 与分发 `929ca8e1e7ff25037de923b1a4240bffd9ce58a9`。根包版本、前端构建入口、Tauri 版本覆盖及 `--locked` 参数转发与 Windows Release 命令一致。离线分发脚本 10 项测试通过，使用分发脚本生成的 v0.2.11 覆盖配置完成 Windows x64 无签名 `--no-bundle` 构建。
+
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-08.1 | 检查更新 / 正式与预览渠道、回退保护 | latest.json / preview.json + 平台架构校验 | 部分。Release/Preview 持久化，离线测试覆盖包型、渠道、拒降级和来源。 |
+| DW-08.1 | 检查更新 / 正式与预览渠道、回退保护 | latest.json / preview.json + 平台架构校验 | 部分。Release/Preview 持久化，离线测试覆盖包型、渠道、拒降级和来源。真实渠道检查待验。 |
 | DW-08.2 | 签名下载/安装、旧 Windows ZIP/校验清单边界 | Tauri v2 更新验证、缺信任材料关闭安装 | 阻塞。使用 Tauri updater 签名、可信签名版本校验及固定资产来源。缺受信公钥，检查、下载、安装禁用；签名安装未验。 |
-| DW-08.3 | Windows NSIS/MSI，macOS DMG，Linux AppImage/DEB | 应用配置、锁、分发分支及真机验收 | 部分。三平台目标及许可证资源映射，Windows Release、无签名 NSIS/MSI 产出及两个包的全部许可证资源离线验证通过。跨分支流水线、安装与 macOS/Linux 未验。 |
+| DW-08.3 | Windows NSIS/MSI，macOS DMG，Linux AppImage/DEB | 应用配置、依赖锁、分发脚本及真机验收 | 部分。集成工作树的 Windows x64 Release exe 已生成。既有分支已核验无签名 NSIS/MSI 和许可证资源。本轮未重建安装包或运行 CI，合并基线的包内容、安装/卸载及 macOS/Linux 真机与产物待验。 |
 
 ## DW-09 界面、性能与验证
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-09.1 | 旧截图密度、深浅主题和语言 | 统一 React 布局与控件 | 部分。深浅/系统主题和中英界面，Windows 隔离桌面验证两种主题及偏好恢复。已打开仓库的截图对照待验。 |
-| DW-09.2 | 应用内设置、选择、另存、确认、错误与上下文菜单 | 有界 Rust 授权 + 主题化控件 | 部分。应用内选择目录、设置、写入确认、补丁/Markdown 另存和错误。完整上下文菜单待迁移。 |
+| DW-09.1 | 旧截图密度、深浅主题和语言 | 统一 React 布局与控件 | 部分。深浅/系统主题和中英界面，先前在 Windows 隔离桌面验证两种主题及偏好恢复。本轮用静态生产页面和 Mock IPC 验证深色中文弹出确认（取消）和浅色英文应用确认（提交），对话正文对比度为 12.63:1 和 14.82:1。贮藏对话框的真实 WebView2 和旧 WPF 仓库布局截图对照待验。 |
+| DW-09.2 | 应用内设置、选择、另存、确认、错误与上下文菜单 | 有界 Rust 授权 + 主题化控件 | 部分。应用内选择目录、设置、写入确认、补丁/Markdown 另存和错误。Git 菜单可进入贮藏对话框，写入确认展示仓库、当前分支和提交、目标条目或文件范围。完整上下文菜单待迁移。 |
 | DW-09.3 | F5/F7/Ctrl+F、平台快捷键及焦点 | React 和窗口事件 | 部分。F5、F7、Ctrl/Cmd+F。其余平台键盘流程待验。 |
 | DW-09.4 | 长列表、预览内存限制、取消与过期隔离 | 有界读入、虚拟化、无头用例 | 部分。差异 DOM 窗口化、部分列表分批及 CLI 限制；内存实测和取消待做。 |
 | DW-09.5 | CSP、最小 capabilities、无通用 shell/fs/network 桥 | Tauri 配置及命令边界用例 | 部分。仅注册的应用命令、每窗 capabilities 与 CSP。外部 CLI 并发目录替换等仍需加固。 |
-| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 部分。Windows 锁定还原、前端 3 个测试、Rust 14 个测试、带无签名选项的 Release 无安装包均通过。三平台交叉集成、无头 UI 未验。 |
+| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 部分。Windows 离线冻结还原、前端类型检查、4 项前端测试和构建、Rust fmt 检查、锁定 check/test（59 项）和严格 Clippy、打包脚本 10 项离线测试、无安装包 Release 通过。Rust 使用临时 Git/SVN 与 Mock 数据。CI 矩阵、实际 WebView2 冒烟与安装器验证待完成。 |
+
+在仓库根目录运行 `pnpm build` 后，使用 `node scripts/tests/stash_ui_smoke.mjs "<Chromium 可执行文件>"` 复验贮藏确认界面。脚本只在回环地址提供页面和 Mock IPC，并使用 `artifacts/stash-ui-smoke` 下的独立浏览器配置。

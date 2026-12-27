@@ -162,12 +162,16 @@ export function IgnoredPaths({ id, t }: { id: string; t: Translate }) {
   </div>
 }
 
-export function GitStashes({ id, t, paths, onPrepare, onCompare }: {
-  id: string; t: Translate; paths: string[]; onPrepare: (action: WriteAction) => void
+export function GitStashes({ id, t, paths, canStashAll, onPrepare, onCompare }: {
+  id: string; t: Translate; paths: string[]; canStashAll: boolean; onPrepare: (action: WriteAction) => void
   onCompare: (base: string, target: string) => void
 }) {
   const [items, setItems] = useState<Awaited<ReturnType<typeof api.gitStashes>> | null>(null)
   const [error, setError] = useState('')
+  const [entry, setEntry] = useState(0)
+  const [restoreIndex, setRestoreIndex] = useState(false)
+  const [scope, setScope] = useState(paths.length ? 'selected' : 'all')
+  const selected = items?.find(item => item.entry === entry)
   useEffect(() => {
     let current = true
     void api.gitStashes(id).then(
@@ -176,25 +180,58 @@ export function GitStashes({ id, t, paths, onPrepare, onCompare }: {
     )
     return () => { current = false }
   }, [id])
-  return <div className="repository-panel">
+  return <div className="repository-panel stash-panel">
     {error && <p className="error-text" role="alert">{error}</p>}
     {!error && !items && <p role="status">{t('正在读取…', 'Reading…')}</p>}
     {items && !items.length && <p>{t('没有贮藏', 'No stashes')}</p>}
-    {items && items.length > 0 && <div className="scroll-list">
-      {items.map((item, index) => <div className="reference-row" key={item.revision + '/' + index}>
-        <code title={item.revision}>{item.revision.slice(0, 12)}</code>
-        <span>{item.subject}</span>
-        <button onClick={() => onCompare(item.base, item.revision)}>{t('查看差异', 'View diff')}</button>
-      </div>)}
-    </div>}
-    {paths.length > 0 && <form onSubmit={event => {
+    {selected && <fieldset>
+      <legend>{t('现有贮藏', 'Existing stashes')}</legend>
+      <label className="field">{t('贮藏条目', 'Stash entry')}
+        <select value={entry} onChange={event => setEntry(Number(event.target.value))}>
+          {items?.map(item => <option key={item.entry} value={item.entry}>
+            {`stash@{${item.entry}} · ${item.revision.slice(0, 12)} · ${item.subject}`}
+          </option>)}
+        </select>
+      </label>
+      <label><input type="checkbox" checked={restoreIndex} onChange={event => setRestoreIndex(event.target.checked)}/>
+        {t('恢复原暂存区状态', 'Restore the original index state')}
+      </label>
+      <div className="dialog-actions">
+        <button onClick={() => onCompare(selected.base, selected.revision)}>{t('查看差异', 'View diff')}</button>
+        <button onClick={() => onPrepare({ type: 'applyStash', stash: selected, restoreIndex })}>{t('应用…', 'Apply…')}</button>
+        <button onClick={() => onPrepare({ type: 'popStash', stash: selected, restoreIndex })}>{t('弹出…', 'Pop…')}</button>
+        <button onClick={() => onPrepare({ type: 'dropStash', stash: selected })}>{t('删除…', 'Drop…')}</button>
+      </div>
+      <form key={entry} onSubmit={event => {
+        event.preventDefault()
+        const message = String(new FormData(event.currentTarget).get('message')).trim()
+        onPrepare({ type: 'renameStash', stash: selected, message })
+      }}>
+        <label className="field">{t('新贮藏说明', 'New stash message')}<input name="message" required maxLength={256}/></label>
+        <div className="dialog-actions"><button type="submit">{t('重命名…', 'Rename…')}</button></div>
+      </form>
+    </fieldset>}
+    {(paths.length > 0 || canStashAll) && <form onSubmit={event => {
       event.preventDefault()
-      const message = String(new FormData(event.currentTarget).get('message'))
-      onPrepare({ type: 'stashSelected', paths, message })
+      const fields = new FormData(event.currentTarget)
+      const message = String(fields.get('message')).trim()
+      if (scope === 'all') onPrepare({ type: 'stashAll', message, includeUntracked: fields.has('includeUntracked') })
+      else onPrepare({ type: 'stashSelected', paths, message })
     }}>
-      <p>{t('贮藏所选未暂存文件', 'Stash selected unstaged files')} · {paths.length}</p>
-      <label className="field">{t('贮藏说明', 'Stash message')}<input name="message" required maxLength={256}/></label>
-      <div className="dialog-actions"><button type="submit">{t('核对贮藏范围…', 'Review stash scope…')}</button></div>
+      <fieldset>
+        <legend>{t('新建贮藏', 'New stash')}</legend>
+        <label className="field">{t('贮藏范围', 'Stash scope')}
+          <select value={scope} onChange={event => setScope(event.target.value)}>
+            {paths.length > 0 && <option value="selected">{t('所选未暂存文件', 'Selected unstaged files')} · {paths.length}</option>}
+            {canStashAll && <option value="all">{t('所有已跟踪改动', 'All tracked changes')}</option>}
+          </select>
+        </label>
+        {scope === 'all' && <label><input name="includeUntracked" type="checkbox"/>
+          {t('包含未跟踪文件', 'Include untracked files')}
+        </label>}
+        <label className="field">{t('贮藏说明', 'Stash message')}<input name="message" required maxLength={256}/></label>
+        <div className="dialog-actions"><button type="submit">{t('核对贮藏范围…', 'Review stash scope…')}</button></div>
+      </fieldset>
     </form>}
   </div>
 }

@@ -182,6 +182,9 @@ fieldset label, fieldset button { margin-right: 10px; }
 .repository-panel .scroll-list { max-height: 31dvh; overflow: auto; padding: 6px; border: 1px solid var(--border); }
 .repository-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .repository-panel select { background: var(--canvas); color: var(--text); border: 1px solid var(--border); padding: 5px; }
+.stash-panel fieldset { min-width: 0; margin: 0 0 10px; border: 1px solid var(--border); }
+.stash-panel select { width: 100%; }
+.stash-panel .dialog-actions { flex-wrap: wrap; }
 .reference-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 4px; }
 .reference-row code, .reference-row span { overflow-wrap: anywhere; }
 .reference-row button { margin-inline-start: auto; }

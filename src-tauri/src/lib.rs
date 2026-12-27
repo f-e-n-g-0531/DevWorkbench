@@ -361,9 +361,13 @@ async fn prepare_write(
 }
 
 #[tauri::command]
-async fn execute_write(state: State<'_, Arc<Workbench>>, approval_id: String) -> Result<()> {
+async fn execute_write(
+    state: State<'_, Arc<Workbench>>,
+    approval_id: String,
+    repository_id: String,
+) -> Result<()> {
     run_local(state, move |workbench| {
-        workbench.execute_write(&approval_id)
+        workbench.execute_write_for(&approval_id, Some(&repository_id))
     })
     .await
 }

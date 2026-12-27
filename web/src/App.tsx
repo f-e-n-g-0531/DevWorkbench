@@ -216,7 +216,8 @@ export function App() {
   const [search, setSearch] = useState('')
   const [base, setBase] = useState('')
   const [target, setTarget] = useState('')
-  const [approval, setApproval] = useState<WriteApproval | null>(null)
+  const [pendingApproval, setApproval] = useState<WriteApproval | null>(null)
+  const approval = pendingApproval?.repositoryId === repoId ? pendingApproval : null
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [focus, setFocus] = useState(false)
@@ -231,6 +232,7 @@ export function App() {
   }
 
   function applyWorkspace(next: WorkspaceState) {
+    setApproval(null)
     setWorkspace(next)
     setRepoId(current => next.repositories.some(item => item.id === current) ? current : next.repositories[0]?.id ?? '')
   }
@@ -403,13 +405,16 @@ export function App() {
     setBusy(true)
     setApproval(null)
     try {
-      await api.executeWrite(approval.id)
+      await api.executeWrite(approval.id, repoId)
       setSelection([])
       setIndexSelection([])
       setSource(null)
       setDiff(null)
       await refreshStatus(repoId)
-    } catch (reason) { report(reason) }
+    } catch (reason) {
+      report(reason)
+      if (approval.action.type === 'applyStash' || approval.action.type === 'popStash') await refreshStatus(repoId)
+    }
     finally { setBusy(false) }
   }
 
@@ -426,6 +431,7 @@ export function App() {
 
   function chooseRepository(repository: Repository) {
     setMenu('')
+    setApproval(null)
     setRepoId(repository.id)
   }
 
@@ -515,6 +521,11 @@ export function App() {
     renameBranch: t('重命名 Git 分支', 'Rename Git branch'),
     setUpstream: t('设置 Git 分支上游', 'Configure Git branch upstream'),
     stashSelected: t('贮藏所选 Git 文件', 'Stash selected Git files'),
+    stashAll: t('贮藏全部 Git 改动', 'Stash all Git changes'),
+    applyStash: t('应用 Git 贮藏', 'Apply Git stash'),
+    popStash: t('弹出 Git 贮藏', 'Pop Git stash'),
+    dropStash: t('删除 Git 贮藏', 'Drop Git stash'),
+    renameStash: t('重命名 Git 贮藏', 'Rename Git stash'),
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
     svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
     svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
@@ -886,7 +897,8 @@ export function App() {
       <GitConflict key={repo.id + '/' + conflictPath} id={repo.id} path={conflictPath} t={t} onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitStashes' && repo?.kind === 'git' && <Dialog title={t('Git 贮藏', 'Git stashes')} onClose={close} closeLabel={cancelLabel}>
-      <GitStashes key={repo.id} id={repo.id} t={t} paths={!staged.length && !busy && selection.every(path =>
+      <GitStashes key={repo.id} id={repo.id} t={t} canStashAll={Boolean(status.version && status.changes.length &&
+        !status.changes.some(change => change.conflicted))} paths={!staged.length && selection.every(path =>
         trackedWorking.some(change => change.path === path && change.worktree === 'M' && !change.conflicted))
         ? selection : []} onPrepare={action => void prepare(action)} onCompare={(base, target) => {
           setBase(base); setTarget(target); setSource({ type: 'compare', base, target }); setFilePreview(false); close()
@@ -973,6 +985,23 @@ export function App() {
         {approval.action.type === 'stashSelected' && <>
           <p>{t('保存所选文件的改动，并将这些工作文件还原到当前提交。', 'Save the selected edits and restore these working files to the current commit.')}</p>
           <pre>{approval.action.message}</pre>
+        </>}
+        {approval.action.type === 'stashAll' && <>
+          <p>{t('保存下列改动，并清理暂存区和工作树中的这些改动。', 'Save the changes below and remove them from the index and working tree.')}</p>
+          <p>{approval.action.includeUntracked ? t('包含未跟踪文件。', 'Includes untracked files.')
+            : t('保留未跟踪文件。', 'Keeps untracked files.')}</p>
+          <pre>{approval.action.message}</pre>
+        </>}
+        {'stash' in approval.action && <>
+          <p><code>{`stash@{${approval.action.stash.entry}} · ${approval.action.stash.revision}`}</code></p>
+          <pre>{approval.action.stash.subject}</pre>
+          {approval.action.type === 'applyStash' && <p>{t('应用贮藏并保留条目。', 'Apply the stash and keep the entry.')}</p>}
+          {approval.action.type === 'popStash' && <p>{t('应用成功后删除该条目。失败或冲突时保留。', 'Remove this entry after a successful apply. Keep it on failure or conflict.')}</p>}
+          {'restoreIndex' in approval.action && <p>{approval.action.restoreIndex
+            ? t('恢复原暂存区状态。', 'Restore the original index state.')
+            : t('按 Git 默认方式应用工作树改动。', 'Apply working-tree changes with Git defaults.')}</p>}
+          {approval.action.type === 'dropStash' && <p>{t('从贮藏列表删除该条目。', 'Remove this entry from the stash list.')}</p>}
+          {approval.action.type === 'renameStash' && <pre>{approval.action.message}</pre>}
         </>}
         {'revision' in approval.action && <p><code>{
           approval.action.type === 'createAnnotatedTag' || ('kind' in approval.action && approval.action.kind === 'tag')
