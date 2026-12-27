@@ -14,6 +14,7 @@ fn main() {
         "import_legacy",
         "legacy_exclusions",
         "repository_status",
+        "repository_ignored_paths",
         "launch_repository_tool",
         "git_references",
         "git_file_blame",

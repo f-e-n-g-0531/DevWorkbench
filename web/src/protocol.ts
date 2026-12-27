@@ -142,6 +142,7 @@ export const api = {
   savePreferences: (value: Preferences) => invoke<void>('save_preferences', { value }),
   log: () => invoke<Operation[]>('operation_log'),
   status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
+  ignoredPaths: (id: string) => invoke<{ paths: string[]; truncated: boolean }>('repository_ignored_paths', { id }),
   launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
   gitFileBlame: (id: string, revision: string, path: string) =>

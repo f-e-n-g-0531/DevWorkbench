@@ -6,6 +6,36 @@ import { FilePreviewSide } from './FilePreviewView'
 type Translate = (zh: string, en: string) => string
 type Common = { id: string; t: Translate; onError: (reason: unknown) => void; onPrepare: (action: WriteAction) => void }
 
+export function IgnoredPaths({ id, t }: { id: string; t: Translate }) {
+  const [listing, setListing] = useState<{ paths: string[]; truncated: boolean } | null>(null)
+  const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(150)
+  useEffect(() => {
+    let current = true
+    void api.ignoredPaths(id).then(
+      data => { if (current) setListing(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id])
+  if (error) return <p className="error-text" role="alert">{error}</p>
+  if (!listing) return <p role="status">{t('正在读取…', 'Reading…')}</p>
+  if (!listing.paths.length) return <p>{t('没有忽略项', 'No ignored paths')}</p>
+  const matches = listing.paths.filter(path => path.toLowerCase().includes(query.toLowerCase()))
+  return <div className="repository-panel">
+    <label className="field">{t('筛选忽略路径', 'Filter ignored paths')}
+      <input type="search" value={query} onChange={event => { setQuery(event.target.value); setLimit(150) }}/>
+    </label>
+    {listing.truncated && <p role="status">{t('仅显示前 2,048 项。', 'The first 2,048 paths are available.')}</p>}
+    <div className="scroll-list">
+      {matches.slice(0, limit).map(path => <div key={path} className="reference-row"><code>{path}</code></div>)}
+      {!matches.length && <p>{t('没有匹配路径', 'No matching paths')}</p>}
+      {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
+    </div>
+  </div>
+}
+
 export function RevisionPanel({ id, item, kind, t, onError, onCompare }: {
   id: string; item: HistoryItem; kind: Kind; t: Translate
   onError: (reason: unknown) => void; onCompare: (base: string, target: string, path?: string) => void

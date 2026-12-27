@@ -44,6 +44,12 @@ pub struct ChangeSet {
 }
 
 #[derive(Serialize)]
+pub struct IgnoredPaths {
+    paths: Vec<String>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
 pub struct HistoryItem {
     pub id: String,
     pub author: String,
@@ -579,6 +585,62 @@ impl Workbench {
 
     pub fn status(&self, id: &str) -> Result<ChangeSet> {
         self.read_status(&self.repository(id)?)
+    }
+
+    pub fn ignored_paths(&self, id: &str) -> Result<IgnoredPaths> {
+        const MAX_PATHS: usize = 2_048;
+        let repo = self.repository(id)?;
+        let mut paths = match repo.item.kind {
+            Kind::Git => {
+                let bytes = self.git(
+                    &repo,
+                    &[
+                        "ls-files",
+                        "--others",
+                        "--ignored",
+                        "--exclude-standard",
+                        "--directory",
+                        "--no-empty-directory",
+                        "-z",
+                        "--",
+                    ],
+                    MAX_STATUS,
+                )?;
+                utf8(&bytes)?
+                    .split_terminator('\0')
+                    .map(|entry| entry.strip_suffix('/').unwrap_or(entry).to_owned())
+                    .collect::<Vec<_>>()
+            }
+            Kind::Svn => {
+                let bytes = self.svn(
+                    &repo,
+                    &[
+                        "status",
+                        "--xml",
+                        "--no-ignore",
+                        "--ignore-externals",
+                        "--",
+                        ".",
+                    ],
+                    MAX_STATUS,
+                )?;
+                let status: SvnStatus = quick_xml::de::from_str(utf8(&bytes)?)
+                    .map_err(|_| "Unexpected SVN status format")?;
+                status
+                    .targets
+                    .into_iter()
+                    .flat_map(|target| target.entries)
+                    .filter(|entry| entry.status.item == "ignored")
+                    .map(|entry| svn_status_path(entry.path))
+                    .collect()
+            }
+        };
+        paths.retain(|path| relative_path(path).is_ok());
+        paths.sort_unstable();
+        paths.dedup();
+        let truncated = paths.len() > MAX_PATHS;
+        paths.truncate(MAX_PATHS);
+        Ok(IgnoredPaths { paths, truncated })
     }
 
     fn read_status(&self, repo: &ScopedRepository) -> Result<ChangeSet> {
@@ -2206,12 +2268,7 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
                 .map(move |entry| (target.name.clone(), entry))
         })
     {
-        let path = if cfg!(windows) {
-            entry.path.replace('\\', "/")
-        } else {
-            entry.path
-        };
-        let path = path.strip_prefix("./").map(str::to_owned).unwrap_or(path);
+        let path = svn_status_path(entry.path);
         if path == "."
             || matches!(entry.status.item.as_str(), "external" | "ignored")
             || (entry.status.item == "unversioned" && legacy_private_path(&path))
@@ -2237,6 +2294,15 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
     }
     changes.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(changes)
+}
+
+fn svn_status_path(path: String) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path
+    };
+    path.strip_prefix("./").map(str::to_owned).unwrap_or(path)
 }
 
 #[derive(Deserialize)]
@@ -2780,6 +2846,46 @@ pub(crate) mod tests {
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
         assert_eq!(restarted.operations().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn ignored_paths_only_list_cli_ignored_entries_for_the_selected_repository() {
+        let fixture = tempfile::tempdir().unwrap();
+        let git = fixture.path().join("git");
+        let svn = fixture.path().join("svn");
+        let remote = fixture.path().join("remote");
+        fs::create_dir(&git).unwrap();
+        run_fixture("git", &git, &["init"]);
+        run_fixture("svnadmin", fixture.path(), &["create", "remote"]);
+        let url = url::Url::from_directory_path(remote).unwrap().to_string();
+        run_fixture("svn", fixture.path(), &["checkout", "--", &url, "svn"]);
+        for checkout in [&git, &svn] {
+            fs::write(checkout.join("literal[1].build"), "ignored").unwrap();
+            fs::write(checkout.join("visible.txt"), "visible").unwrap();
+            fs::create_dir(checkout.join(".devworkbench")).unwrap();
+            fs::write(checkout.join(".devworkbench/private.txt"), "private").unwrap();
+            fs::create_dir(checkout.join("cache")).unwrap();
+            fs::write(checkout.join("cache/internal"), "ignored").unwrap();
+        }
+        let patterns = "*.build\n.devworkbench\ncache\n";
+        fs::write(git.join(".gitignore"), patterns).unwrap();
+        run_fixture("svn", &svn, &["propset", "svn:ignore", patterns, "--", "."]);
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        for checkout in [&git, &svn] {
+            let state = workbench.open_workspace(checkout).unwrap();
+            let id = &state.repositories[0].id;
+            let listing = workbench.ignored_paths(id).unwrap();
+            assert_eq!(listing.paths, ["cache", "literal[1].build"]);
+            assert!(!listing.truncated);
+            assert!(
+                workbench
+                    .status(id)
+                    .unwrap()
+                    .changes
+                    .iter()
+                    .any(|change| change.path == "visible.txt")
+            );
+        }
     }
 
     #[test]

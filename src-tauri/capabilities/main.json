@@ -16,6 +16,7 @@
     "allow-import-legacy",
     "allow-legacy-exclusions",
     "allow-repository-status",
+    "allow-repository-ignored-paths",
     "allow-launch-repository-tool",
     "allow-git-references",
     "allow-git-file-blame",
