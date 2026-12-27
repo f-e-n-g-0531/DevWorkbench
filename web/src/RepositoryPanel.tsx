@@ -1,10 +1,35 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, type ConflictSide, type GitReference, type HistoryItem, type Kind, type RefKind, type RevisionDetails,
-  type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type ExportSource } from './protocol'
+  type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type ExportSource } from './protocol'
 import { FilePreviewSide } from './FilePreviewView'
 
 type Translate = (zh: string, en: string) => string
 type Common = { id: string; t: Translate; onError: (reason: unknown) => void; onPrepare: (action: WriteAction) => void }
+
+export function SvnUpdates({ id, t }: { id: string; t: Translate }) {
+  const [status, setStatus] = useState<SvnRemoteStatus | null>(null)
+  const [error, setError] = useState('')
+  const [limit, setLimit] = useState(150)
+  useEffect(() => {
+    let current = true
+    void api.svnRemoteStatus(id).then(
+      data => { if (current) setStatus(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id])
+  if (error) return <p className="error-text" role="alert">{error}</p>
+  if (!status) return <p role="status">{t('正在检查远端修订…', 'Checking remote revision…')}</p>
+  return <>
+    <p>{t('远端修订', 'Remote revision')} <code>r{status.revision}</code></p>
+    {status.changes.length === 0 && <p>{t('当前工作副本没有待更新路径。', 'No incoming changes for this working copy.')}</p>}
+    <ul className="picker-items">{status.changes.slice(0, limit).map(change => <li key={change.path}>
+      <code>{change.path}</code> · {change.item} · {t('属性', 'Properties')} {change.properties}
+      {change.localChange && <strong className="warning"> · {t('有本地变更', 'Local changes')}</strong>}
+    </li>)}</ul>
+    {status.changes.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('显示更多', 'Show more')}</button>}
+  </>
+}
 
 export function IgnoredPaths({ id, t }: { id: string; t: Translate }) {
   const [listing, setListing] = useState<{ paths: string[]; truncated: boolean } | null>(null)

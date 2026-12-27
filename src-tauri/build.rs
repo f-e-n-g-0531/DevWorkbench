@@ -24,6 +24,7 @@ fn main() {
         "git_tree_preview",
         "git_file_blame",
         "svn_path_info",
+        "svn_remote_status",
         "svn_list",
         "svn_file_preview",
         "repository_history",

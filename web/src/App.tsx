@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, GitReferences, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, GitReferences, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -506,6 +506,7 @@ export function App() {
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
     svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
     svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
+    svnCleanup: t('清理 SVN 工作副本', 'Clean up SVN working copy'),
   }
   const svnSelected = working.filter(change => selection.includes(change.path) && !change.untracked)
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
@@ -557,6 +558,8 @@ export function App() {
               <button onClick={() => { setMenu(''); setModal('svnBrowser') }}>
                 {t('浏览 SVN 仓库…', 'Browse SVN repository…')}</button>
               <button onClick={() => { setMenu(''); setModal('svnUpdate') }}>{actions.svnUpdate}…</button>
+              <button onClick={() => { setMenu(''); setModal('svnRemoteStatus') }}>{t('检查远端更新…', 'Check for incoming changes…')}</button>
+              <button disabled={busy} onClick={() => { setMenu(''); void prepare({ type: 'svnCleanup' }) }}>{actions.svnCleanup}…</button>
               <button onClick={() => { setMenu(''); setSvnPropertyPath('.'); setModal('svnProperties') }}>
                 {t('工作副本信息与属性…', 'Working copy information and properties…')}</button>
               <button onClick={() => {
@@ -836,6 +839,9 @@ export function App() {
     {modal === 'ignoredPaths' && repo && <Dialog title={t('忽略项', 'Ignored paths')} onClose={close} closeLabel={cancelLabel}>
       <IgnoredPaths key={repo.id} id={repo.id} t={t}/>
     </Dialog>}
+    {modal === 'svnRemoteStatus' && repo?.kind === 'svn' && <Dialog title={t('远端更新', 'Incoming changes')} onClose={close} closeLabel={cancelLabel}>
+      <SvnUpdates key={repo.id} id={repo.id} t={t}/>
+    </Dialog>}
     {modal === 'gitHeadLog' && repo?.kind === 'git' && <Dialog title={t('HEAD 引用日志与恢复', 'HEAD reflog and recovery')} onClose={close} closeLabel={cancelLabel}>
       <GitHeadLog key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
     </Dialog>}
@@ -947,6 +953,7 @@ export function App() {
           approval.action.name ?? t('从当前变更列表移出', 'Remove from current changelist')
         }</p>}
         {approval.action.type === 'svnUpdate' && <p>{t('目标修订', 'Target revision')} <code>r{approval.action.target}</code></p>}
+        {approval.action.type === 'svnCleanup' && <p>{t('清理当前工作副本的管理锁，保留未跟踪和忽略的文件。', 'Clear administrative locks in this working copy and keep unversioned and ignored files.')}</p>}
         {approval.action.type === 'svnLock' && <p>{t('文件工作修订', 'Working file revision')} <code>r{approval.action.workingRevision}</code></p>}
         {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
         {approval.patch && <pre className="approved-patch">{approval.patch}</pre>}

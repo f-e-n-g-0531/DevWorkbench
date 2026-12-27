@@ -396,7 +396,10 @@ impl Workbench {
         Ok(())
     }
 
-    fn svn_remote_origin(&self, repo: &ScopedRepository) -> Result<(Url, uuid::Uuid, String)> {
+    pub(crate) fn svn_remote_origin(
+        &self,
+        repo: &ScopedRepository,
+    ) -> Result<(Url, uuid::Uuid, String)> {
         if repo.item.kind != Kind::Svn {
             return Err("Choose an SVN working copy".into());
         }
@@ -602,6 +605,26 @@ mod tests {
         let copy = fixture.join("copy-one");
         let state = workbench.open_workspace(&copy).unwrap();
         let id = &state.repositories[0].id;
+        fs::write(copy.join("untracked.txt"), "keep this file\n").unwrap();
+        fs::write(copy.join(path), "local edit\n").unwrap();
+        let incoming = serde_json::to_value(workbench.svn_remote_status(id).unwrap()).unwrap();
+        assert_eq!(incoming["revision"], "2");
+        let changes = incoming["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0]["path"], "other.txt");
+        assert_eq!(changes[0]["localChange"], false);
+        assert_eq!(changes[1]["path"], path);
+        assert_eq!(changes[1]["localChange"], true);
+        let cleanup = workbench
+            .prepare_write(id, WriteAction::SvnCleanup)
+            .unwrap();
+        workbench.execute_write(&cleanup.id).unwrap();
+        assert_eq!(fs::read_to_string(copy.join(path)).unwrap(), "local edit\n");
+        assert_eq!(
+            fs::read_to_string(copy.join("untracked.txt")).unwrap(),
+            "keep this file\n"
+        );
+        run_fixture("svn", &copy, &["revert", "--", &format!("{path}@")]);
         let update = crate::repository::WriteAction::SvnUpdate {
             paths: vec![path.into()],
             target: "2".into(),

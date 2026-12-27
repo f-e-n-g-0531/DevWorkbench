@@ -50,6 +50,22 @@ pub struct IgnoredPaths {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnRemoteStatus {
+    revision: String,
+    changes: Vec<SvnRemoteChange>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SvnRemoteChange {
+    path: String,
+    item: String,
+    properties: String,
+    local_change: bool,
+}
+
+#[derive(Serialize)]
 pub struct HistoryItem {
     pub id: String,
     pub author: String,
@@ -264,6 +280,7 @@ pub enum WriteAction {
         paths: Vec<String>,
         target: String,
     },
+    SvnCleanup,
     #[serde(rename_all = "camelCase")]
     SvnLock {
         paths: Vec<String>,
@@ -343,6 +360,7 @@ impl WriteAction {
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
             Self::SvnUpdate { .. } => "svnUpdate",
+            Self::SvnCleanup => "svnCleanup",
             Self::SvnLock { unlock: false, .. } => "svnLock",
             Self::SvnLock { unlock: true, .. } => "svnUnlock",
         }
@@ -375,6 +393,7 @@ impl WriteAction {
             | Self::SwitchBranch { .. }
             | Self::RenameBranch { .. }
             | Self::SetUpstream { .. }
+            | Self::SvnCleanup
             | Self::SvnIgnore { .. } => &[],
         }
     }
@@ -410,6 +429,65 @@ impl Workbench {
     pub fn svn_path_info(&self, id: &str, path: &str) -> Result<SvnPathInfo> {
         let repo = self.repository(id)?;
         self.read_svn_path_info(&repo, path)
+    }
+
+    pub fn svn_remote_status(&self, id: &str) -> Result<SvnRemoteStatus> {
+        let repo = self.repository(id)?;
+        self.svn_remote_origin(&repo)?;
+        let raw = self.svn(
+            &repo,
+            &[
+                "status",
+                "--xml",
+                "--show-updates",
+                "--ignore-externals",
+                "--",
+                ".",
+            ],
+            MAX_STATUS,
+        )?;
+        let status: SvnStatus =
+            quick_xml::de::from_reader(raw.as_slice()).map_err(|_| "Invalid SVN status")?;
+        let revision = status
+            .targets
+            .first()
+            .and_then(|target| target.against.as_ref())
+            .ok_or("SVN returned no remote status revision")?
+            .revision
+            .clone();
+        validate_svn_revision(&revision)?;
+        let mut changes = Vec::new();
+        for entry in status
+            .targets
+            .into_iter()
+            .chain(status.changelists)
+            .flat_map(|target| target.entries)
+        {
+            let Some(remote) = entry.remote else { continue };
+            if matches!(remote.item.as_str(), "none" | "normal")
+                && matches!(remote.properties.as_str(), "none" | "normal")
+            {
+                continue;
+            }
+            let path = svn_status_path(entry.path);
+            if path != "." {
+                relative_path(&path)?;
+            }
+            if legacy_private_path(&path) {
+                continue;
+            }
+            changes.push(SvnRemoteChange {
+                path,
+                item: remote.item,
+                properties: remote.properties,
+                local_change: entry.status.tree_conflicted
+                    || !matches!(entry.status.item.as_str(), "none" | "normal")
+                    || !matches!(entry.status.properties.as_str(), "none" | "normal"),
+            });
+        }
+        changes.sort_by(|left, right| left.path.cmp(&right.path));
+        self.repository(id)?;
+        Ok(SvnRemoteStatus { revision, changes })
     }
 
     fn read_svn_path_info(&self, repo: &ScopedRepository, path: &str) -> Result<SvnPathInfo> {
@@ -1787,6 +1865,19 @@ impl Workbench {
         if let WriteAction::SvnUpdate { paths, target } = action {
             return self.svn_update_fingerprint(repo, paths, target);
         }
+        if matches!(action, WriteAction::SvnCleanup) {
+            if repo.item.kind != Kind::Svn {
+                return Err("Choose an SVN working copy".into());
+            }
+            let state = serde_json::to_vec(&(
+                &repo.metadata_identity,
+                &status.version,
+                &status.branch,
+                &status.changes,
+            ))
+            .map_err(|_| "Invalid SVN working copy status")?;
+            return Ok(Sha256::digest(state).into());
+        }
         if let WriteAction::SvnLock {
             paths,
             working_revision,
@@ -2146,6 +2237,10 @@ impl Workbench {
                 }
                 _ => return Err("Unsupported Git reference operation".into()),
             }
+            return Ok(());
+        }
+        if matches!(action, WriteAction::SvnCleanup) {
+            self.svn(repo, &["cleanup", "--", "."], MAX_TEXT)?;
             return Ok(());
         }
         if let WriteAction::SvnIgnore { value } = action {
@@ -2624,6 +2719,13 @@ struct SvnTarget {
     name: Option<String>,
     #[serde(rename = "entry", default)]
     entries: Vec<SvnEntry>,
+    against: Option<SvnAgainst>,
+}
+
+#[derive(Deserialize)]
+struct SvnAgainst {
+    #[serde(rename = "@revision")]
+    revision: String,
 }
 
 #[derive(Deserialize)]
@@ -2632,6 +2734,8 @@ struct SvnEntry {
     path: String,
     #[serde(rename = "wc-status")]
     status: SvnWorkingStatus,
+    #[serde(rename = "repos-status")]
+    remote: Option<SvnWorkingStatus>,
 }
 
 #[derive(Deserialize)]
