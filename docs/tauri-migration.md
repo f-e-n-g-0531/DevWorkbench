@@ -18,6 +18,8 @@ AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、C
 
 Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build --no-bundle --ci --no-sign --config <本地覆盖文件> -- --locked`，再将生成的 exe 复制到独立目标目录，以 `pnpm tauri bundle --ci --no-sign --bundles 'nsis,msi' --config <本地覆盖文件>` 打包。覆盖文件关闭 `createUpdaterArtifacts` 并设置 `useLocalToolsDir`，两个命令退出 0。使用 7-Zip 及只读 Windows Installer 数据库接口核验包内容，两个包中 `LICENSE`、`THIRD-PARTY-NOTICES.md` 和 `licenses/` 下 13 个文件的 SHA-256 均与工作树一致，MSI 的 `ProductVersion` 为 `0.2.11`。未运行安装器。
 
+认证和数据目录里程碑复跑 Windows Release 及独立 Win32 桌面 WebView2 冒烟，均退出 0。通过实际设置对话框切换深色中文及浅色英文，在两种主题截取窗口，测得正文/次要文字对比度分别为 14.15:1 / 7.09:1 和 16.04:1 / 5.82:1。刷新 WebView 后从专属 SQLite 恢复浅色英文。冻结锁安装、前端类型检查、4 项前端测试及构建通过。Rust `fmt --check`、`check`、`clippy --all-targets -- -D warnings` 与 41 项全量测试通过，新增旧 SVN 的合成同用户 DPAPI 用例单独回归通过。
+
 ## DW-01 工作区、设置及认证
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
@@ -25,10 +27,10 @@ Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build 
 | DW-01.1 | 工作区 / 打开、最近、刷新（F5） | select_directory, open_workspace, reopen_workspace, workspace_state | 已实现所列入口。Rust 目录分页和重开、F5、最近记录。缺失目录从菜单隐藏。临时 Git 回归覆盖重启、目录移走后变为缺失及重新选择后保持同一工作区 ID。 |
 | DW-01.2 | 快速切换 / 仓库标签、重名、变更点 | workspace_state + 状态摘要 | 部分。仓库标签、多目录层次消歧，快速切换按名称和路径过滤，当前仓库显示未提交变更。未选仓库及远端变更提示待迁移。 |
 | DW-01.3 | 设置 / 按工作区扫描深度 0/1/2 | set_scan_depth | 已实现。临时 Git 验证深度 0/1/2、对多个工作区分别保存和重启恢复、重名仓库按父路径消歧，以及不会扫描超深仓库。 |
-| DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。桌面可读性未验。 |
+| DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。Windows 独立桌面实测深色中文、浅色英文和重新加载偏好。位置与尺寸跨进程恢复未验。 |
 | DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | `operation_log`、`launch_repository_tool` | 部分。仓库根可交给系统文件管理器或终端，Rust 复验当前仓库身份、固定工具并记录结果。Windows 测试确认含空格和符号的路径只作为工作目录传入。桌面启动、外部 Diff 和自定义工具待验或迁移。 |
-| DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | credential_status, save_credential + CLI 取用 | 待迁移 |
-| DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy`，审查/报告 → `legacy_exclusions` | 部分。导入 Windows 旧 SQLite 最近记录、扫描深度、外观、语言、更新渠道和活动 AI 档案。导入要求关闭旧宿主并选择数据目录副本。审查与报告可分别读取当前工作区的旧排除规则。Windows 临时 Git 回归验证 BOM、关闭规则、复合扩展名、目录名大小写、过期工作区及拒绝硬链接，源保持原样。剩余 .devworkbench 正文、窗口布局、任务、快照及仓库认证待迁移。 |
+| DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | `svn_account`、`save_svn_account` + 受限 SVN CLI | 部分。支持按 HTTPS 源绑定的默认及仓库级 SVN 账号，密码只由系统密钥库和 CLI 标准输入传递。模拟密钥库及受限 loopback CONNECT 测试通过，真实密钥库和 HTTPS 登录未验。Git SSH 待迁移。 |
+| DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy`，审查/报告 → `legacy_exclusions` | 部分。导入 Windows 旧 SQLite 最近记录、扫描深度、外观、语言、更新渠道、活动 AI 档案及当前项目 SVN 认证。导入要求关闭旧宿主并选择数据目录副本。同用户 DPAPI 可区分 SVN 项目、默认及损坏记录。审查与报告可分别读取当前工作区的旧排除规则。Windows 临时 Git 回归验证 BOM、关闭规则、复合扩展名、目录名大小写、过期工作区及拒绝硬链接，源保持原样。剩余 .devworkbench 正文、窗口布局、任务、快照及 Git SSH 待迁移。 |
 
 ## DW-02 任务宿主
 
@@ -114,7 +116,7 @@ Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build 
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-09.1 | 旧截图密度、深浅主题和语言 | 统一 React 布局与控件 | 部分。深浅/系统主题和中英界面，GUI 未验。 |
+| DW-09.1 | 旧截图密度、深浅主题和语言 | 统一 React 布局与控件 | 部分。深浅/系统主题和中英界面，Windows 隔离桌面验证两种主题及偏好恢复。已打开仓库的截图对照待验。 |
 | DW-09.2 | 应用内设置、选择、另存、确认、错误与上下文菜单 | 有界 Rust 授权 + 主题化控件 | 部分。应用内选择目录、设置、写入确认、补丁/Markdown 另存和错误。完整上下文菜单待迁移。 |
 | DW-09.3 | F5/F7/Ctrl+F、平台快捷键及焦点 | React 和窗口事件 | 部分。F5、F7、Ctrl/Cmd+F。其余平台键盘流程待验。 |
 | DW-09.4 | 长列表、预览内存限制、取消与过期隔离 | 有界读入、虚拟化、无头用例 | 部分。差异 DOM 窗口化、部分列表分批及 CLI 限制；内存实测和取消待做。 |

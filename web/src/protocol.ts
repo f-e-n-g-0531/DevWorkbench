@@ -48,6 +48,7 @@ export interface SvnRemoteStatus {
   revision: string
   changes: { path: string; item: string; properties: string; localChange: boolean }[]
 }
+export interface SvnAccountStatus { origin: string | null; configured: boolean }
 export interface SvnListing {
   location: SvnRemotePath
   url: string
@@ -137,14 +138,14 @@ export interface UpdateSettings {
   blocked: 'missingPublicKey' | 'unsupportedInstallation' | null
 }
 export interface UpdateOffer { id: string; version: string; platform: string; notes: string | null }
-export type ImportMode = 'profile' | 'aiCredentials'
-export interface ImportSummary { workspaces: number; skippedWorkspaces: number; preferences: boolean; channel: boolean; ai: boolean }
+export type ImportMode = 'profile' | 'aiCredentials' | 'svnCredentials'
+export interface ImportSummary { workspaces: number; skippedWorkspaces: number; preferences: boolean; channel: boolean; ai: boolean; svn: boolean }
 
 export const api = {
   state: () => invoke<WorkspaceState>('workspace_state'),
   browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
   selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
-  importLegacy: (pageId: string, mode: ImportMode) => invoke<ImportSummary>('import_legacy', { pageId, mode }),
+  importLegacy: (pageId: string, mode: ImportMode, repositoryId?: string) => invoke<ImportSummary>('import_legacy', { pageId, mode, repositoryId }),
   legacyExclusions: (workspaceId: string, scope: 'review' | 'report') =>
     invoke<string[]>('legacy_exclusions', { workspaceId, scope }),
   saveExport: (pageId: string, name: string, source: ExportSource) => invoke<void>('save_export', { pageId, name, source }),
@@ -169,6 +170,9 @@ export const api = {
     invoke<Diff>('git_file_blame', { id, revision, path }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),
   svnRemoteStatus: (id: string) => invoke<SvnRemoteStatus>('svn_remote_status', { id }),
+  svnAccount: (repositoryId?: string) => invoke<SvnAccountStatus>('svn_account', { repositoryId }),
+  saveSvnAccount: (repositoryId: string | undefined, endpoint: string | undefined, login: { username: string; password: string } | null) =>
+    invoke<void>('save_svn_account', { repositoryId, endpoint, login }),
   svnList: (id: string, location?: SvnRemotePath) => invoke<SvnListing>('svn_list', { id, location }),
   svnFilePreview: (id: string, location: SvnRemotePath, encoding: TextEncoding) =>
     invoke<FilePreview>('svn_file_preview', { id, location, encoding }),

@@ -14,6 +14,8 @@
 
 进程内宿主使用 `tauri.sqlite3` 和 `.tauri.lock`，支持 `--data-root` 隔离。启用 WAL 与外键检查。已有工作区 ID 与目录身份绑定。Windows 使用卷标识、文件索引和创建时间，Unix 使用设备号、inode 及可用的创建时间。目录选择和扫描拒绝符号链接及重解析点。
 
+Windows 和 Linux 将 WebView 目录放在数据根下，macOS 使用非持久 WebView，偏好和状态仍从 SQLite 恢复。SVN 账号在系统凭据库中以数据根命名空间保存。Rust 按 HTTPS 源匹配账号，通过标准输入将密码交给 SVN，禁用认证缓存，并以限于该源的 loopback CONNECT 通道保留 SVN 自身的 TLS 验证。HTTPS 账号变更会使未执行的 SVN 写入批准过期。
+
 | Tauri 调用 | 行为 |
 | --- | --- |
 | `workspace_state`, `select_directory`, `reopen_workspace` | 查询最近工作区，消费有界目录票据，按已登记的 ID 重开。 |
@@ -21,7 +23,7 @@
 | `list_tasks`, `cancel_capture` | 采集任务按入队序号倒序，每页 50 项。由返回的任务 ID 查询更早记录，游标限同一工作区。可申请取消。单数据根有一个 FIFO 执行队列。 |
 | `read_capture_snapshot` | 按当前工作区和任务 ID 校验快照长度、SHA-256 与任务定义，返回公开的范围、正文长度及摘要。 |
 | `read_evidence` | 校验任务归属、主体长度和 SHA-256 后返回文本。 |
-| `import_legacy` | 读取经显式选择的 Windows 旧数据目录副本，校验工作区身份或解密当前用户的活动 AI 档案。 |
+| `import_legacy` | 读取经显式选择的 Windows 旧数据目录副本，校验工作区身份，或导入当前用户的活动 AI 档案和所选 HTTPS 工作副本的 SVN 账号。 |
 
 切换界面工作区后，队列继续按原快照执行，证据仅可在所属工作区读取。恢复时原运行中任务记为 `interrupted` 且结果未知，原排队任务记为 `cancelled`。证据和任务存储一起提交。当前接口通过主 WebView IPC 使用。Windows 旧命名管道的帧、独立宿主启动、探活、关闭、自定义处理器注册、任意快照正文传输和证据分页尚无兼容入口。旧项目、测试以及原 API 文档继续保留供使用和回归。
 

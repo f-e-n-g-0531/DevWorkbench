@@ -25,6 +25,8 @@ fn main() {
         "git_file_blame",
         "svn_path_info",
         "svn_remote_status",
+        "svn_account",
+        "save_svn_account",
         "svn_list",
         "svn_file_preview",
         "repository_history",
