@@ -1,0 +1,25 @@
+{
+  "identifier": "main",
+  "description": "Local main window. Application commands are registered in Rust.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-workspace-state",
+    "allow-browse-directory",
+    "allow-select-directory",
+    "allow-reopen-workspace",
+    "allow-refresh-workspace",
+    "allow-set-scan-depth",
+    "allow-preferences",
+    "allow-save-preferences",
+    "allow-operation-log",
+    "allow-repository-status",
+    "allow-repository-history",
+    "allow-repository-diff",
+    "allow-prepare-write",
+    "allow-execute-write",
+    "allow-submit-capture",
+    "allow-list-tasks",
+    "allow-cancel-capture",
+    "allow-read-evidence"
+  ]
+}

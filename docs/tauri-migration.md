@@ -4,15 +4,17 @@
 
 旧入口取自 [README](../README.md)、[桌面指南](desktop.md)、[宿主协议](task-host.md)、[架构](architecture.md)、[构建发布](build-and-release.md)、[深色](images/changes-dark.png)和[浅色](images/changes-light.png)截图，以及 `Shell/MainWindow.xaml`、`VersionControl/View/*Menu*.cs`、旧宿主和 `tests/DevWorkbench.*`。下表的调用列记录迁移目标，随里程碑更新。跨分支打包集成、macOS/Linux 真机和隔离桌面待验证。
 
+Windows 第一轮应用验证使用真实临时 Git/SVN 夹具和专属数据根。`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`（3 项）、`pnpm build`、`cargo test --locked --manifest-path src-tauri/Cargo.toml`（5 项）退出 0。`pnpm tauri build --no-bundle --ci --no-sign --config <本地覆盖文件> -- --locked` 退出 0，产物位于忽略的 `src-tauri/target/production/release/devworkbench.exe`。
+
 ## DW-01 工作区、设置及认证
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-01.1 | 工作区 / 打开、最近、刷新（F5） | select_directory, open_workspace, reopen_workspace, workspace_state | 待迁移 |
-| DW-01.2 | 快速切换 / 仓库标签、重名、变更点 | workspace_state + 状态摘要 | 待迁移 |
-| DW-01.3 | 设置 / 按工作区扫描深度 0/1/2 | set_scan_depth | 待迁移 |
-| DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 待迁移 |
-| DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | operation_log + 固定外部工具命令 | 待迁移 |
+| DW-01.1 | 工作区 / 打开、最近、刷新（F5） | select_directory, open_workspace, reopen_workspace, workspace_state | 部分。Rust 目录分页和重开、F5、最近记录。临时 Git 回归覆盖选区和重启。缺失目录仍列出。 |
+| DW-01.2 | 快速切换 / 仓库标签、重名、变更点 | workspace_state + 状态摘要 | 部分。仓库标签、多目录层次消歧。快速选择对话和远端变更提示待迁移。 |
+| DW-01.3 | 设置 / 按工作区扫描深度 0/1/2 | set_scan_depth | 已实现。临时 Git 回归验证深度写入与重启恢复。深度 2 与重名待补回归。 |
+| DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。桌面可读性未验。 |
+| DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | operation_log + 固定外部工具命令 | 部分。执行结果在 Rust 记录，Git 端到端验证。外部工具待迁移。 |
 | DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | credential_status, save_credential + CLI 取用 | 待迁移 |
 | DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 显式只读导入 + 系统凭据库 | 待迁移 |
 
@@ -20,22 +22,22 @@
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-02.1 | 连接、最近 20 项、重开及目录身份 | 进程内 workspace_state + 平台目录标识 | 待迁移 |
-| DW-02.2 | 任务提交、取消、查询及幂等、FIFO | 类型化任务记录与执行入口 | 待迁移 |
-| DW-02.3 | 不可变快照、长度/SHA-256、证据读写 | snapshot + evidence 存取 | 待迁移 |
-| DW-02.4 | 崩溃恢复、进程锁、--data-root、旧 Windows 命名管道 | Rust 初始化、兼容文档 | 待迁移 |
+| DW-02.1 | 连接、最近 20 项、重开及目录身份 | 进程内 workspace_state + 平台目录标识 | 部分。平台目录标识、最近和本地 SQLite；连接兼容与独立宿主仍待。 |
+| DW-02.2 | 任务提交、取消、查询及幂等、FIFO | 类型化任务记录与执行入口 | 部分。比较任务 FIFO、取消与同 ID 幂等。通用注册及 API 待迁移。 |
+| DW-02.3 | 不可变快照、长度/SHA-256、证据读写 | snapshot + evidence 存取 | 部分。比较证据存 SQLite，读取要求长度和 SHA-256。原有独立快照和证据 API 待迁移。 |
+| DW-02.4 | 崩溃恢复、进程锁、--data-root、旧 Windows 命名管道 | Rust 初始化、兼容文档 | 部分。专属数据根、独占锁及启动恢复状态，重启用例通过。旧命名管道待迁移。 |
 
 ## DW-03 Git
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
 | DW-03.1 | 克隆、初始化 Git | 经授权的目标目录与确认 | 待迁移 |
-| DW-03.2 | 工作区状态、忽略项、工作树、跟踪关系 | repository_status + Git 查询 | 待迁移 |
-| DW-03.3 | 待暂存、已暂存、分组树、双击、选中路径批量 | repository_status, prepare_write, execute_write | 待迁移 |
+| DW-03.2 | 工作区状态、忽略项、工作树、跟踪关系 | repository_status + Git 查询 | 部分。状态、分支名及当前版本；暂未迁移忽略项、工作树和跟踪关系。 |
+| DW-03.3 | 待暂存、已暂存、分组树、双击、选中路径批量 | repository_status, prepare_write, execute_write | 部分。路径分组、Git 暂存/取消暂存，写入前绑定路径、工作树内容和索引。临时 Git 验证过期选择、单次使用和未选路径。 |
 | DW-03.4 | 暂存全部、仅受控、取消全部、停止跟踪、撤销和删除 | 工作区操作 + prepare_write/execute_write | 待迁移 |
-| DW-03.5 | 提交暂存区、修订上次提交 | 提交准备及版本确认 | 待迁移 |
+| DW-03.5 | 提交暂存区、修订上次提交 | 提交准备及版本确认 | 部分。全暂存区提交通过临时 Git 回归；修订提交待迁移。 |
 | DW-03.6 | 按行、按块暂存/取消/撤销、另存各类补丁 | 差异选择 + 授权另存 | 待迁移 |
-| DW-03.7 | 历史搜索、分页、版本 A/B、父提交、提交详情 | repository_history + 版本比较 | 待迁移 |
+| DW-03.7 | 历史搜索、分页、版本 A/B、父提交、提交详情 | repository_history + 版本比较 | 部分。CLI 分页历史、已载入记录搜索及 A/B Diff。提交详情、父序号与图形待迁移。 |
 | DW-03.8 | 文件/目录历史、逐行追踪、另存、恢复历史文件 | 路径和历史命令 | 待迁移 |
 | DW-03.9 | 获取、拉取（快进/变基）、推送 | 确认的同步操作 | 待迁移 |
 | DW-03.10 | 分支切换/新建/跟踪/重命名/删除、筛选/固定 | 引用查询 + 确认操作 | 待迁移 |
@@ -50,10 +52,10 @@
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-04.1 | 检出、状态树、忽略项、仓库分支显示 | repository_status + SVN 元数据 | 待迁移 |
-| DW-04.2 | 批量加入、选中提交、撤销、标记已解决、删除未跟踪 | prepare_write / execute_write | 待迁移 |
+| DW-04.1 | 检出、状态树、忽略项、仓库分支显示 | repository_status + SVN 元数据 | 部分。临时 SVN 状态读取、工作副本相对 URL。检出 UI 与忽略项待迁移。 |
+| DW-04.2 | 批量加入、选中提交、撤销、标记已解决、删除未跟踪 | prepare_write / execute_write | 部分。临时 SVN 真实加入、提交、还原通过，未选文件保留。其余写入待迁移。 |
 | DW-04.3 | 查看/分配/移出变更列表、svn:ignore | SVN 属性与变更列表操作 | 待迁移 |
-| DW-04.4 | 历史搜索、修订详情、选中路径历史、版本 A/B | repository_history + 版本比较 | 待迁移 |
+| DW-04.4 | 历史搜索、修订详情、选中路径历史、版本 A/B | repository_history + 版本比较 | 部分。SVN 历史和具体修订 Diff；选中路径历史与修订详情待迁移。 |
 | DW-04.5 | 检查远端、更新整个工作副本或所选路径 | 查询及确认操作 | 待迁移 |
 | DW-04.6 | 浏览仓库目录、筛选、URL、文件另存、切换分支 | SVN 浏览与授权确认 | 待迁移 |
 | DW-04.7 | 信息与属性、锁定/解锁、清理 | SVN 元数据及确认操作 | 待迁移 |
@@ -64,12 +66,12 @@
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-05.1 | 单栏、左右、原始、复制、F7、专注、编码切换 | repository_diff + 虚拟化差异视图 | 待迁移 |
-| DW-05.2 | UTF-8/BOM、UTF-16/32、GBK/GB18030 文本回退 | 有界双端读取 + decode | 待迁移 |
+| DW-05.1 | 单栏、左右、原始、复制、F7、专注、编码切换 | repository_diff + 虚拟化差异视图 | 部分。单栏/左右/原始、F7、专注；前端 3 项解析与导航用例。完整选择复制及编码切换待迁移。 |
+| DW-05.2 | UTF-8/BOM、UTF-16/32、GBK/GB18030 文本回退 | 有界双端读取 + decode | 部分。补丁/文件 BOM 识别、GB18030 解码，Rust BOM/GBK 用例通过。完整两端及无 BOM 启发式待迁移。 |
 | DW-05.3 | 并排、叠加、擦拭、高亮、DDS/LFS | 有界图片预览 | 待迁移 |
 | DW-05.4 | DOCX/ODT/ODS/ODP、XLSX、PPTX/PDF | 流式结构解析及输出限制 | 待迁移 |
 | DW-05.5 | ZIP、7z、RAR、TAR、GZ、BZ2、XZ 及容器别名 | 受限解压、目录/CRC/SHA | 待迁移 |
-| DW-05.6 | 二进制前 4 KiB、每侧 2/16 MiB、摘要、取消/过期 | 有界读取与请求隔离 | 待迁移 |
+| DW-05.6 | 二进制前 4 KiB、每侧 2/16 MiB、摘要、取消/过期 | 有界读取与请求隔离 | 部分。2 MiB CLI/文本上限、已读取二进制的 4 KiB/摘要、前端丢弃过期结果。取消和大文件真实回退待迁移。 |
 
 ## DW-06 AI 审查
 
@@ -94,15 +96,15 @@
 | --- | --- | --- | --- |
 | DW-08.1 | 检查更新 / 正式与预览渠道、回退保护 | latest.json / preview.json + 平台架构校验 | 待迁移 |
 | DW-08.2 | 签名下载/安装、旧 Windows ZIP/校验清单边界 | Tauri v2 更新验证、缺信任材料关闭安装 | 待迁移 |
-| DW-08.3 | Windows NSIS/MSI，macOS DMG，Linux AppImage/DEB | 应用配置、锁、分发分支及真机验收 | 待迁移 |
+| DW-08.3 | Windows NSIS/MSI，macOS DMG，Linux AppImage/DEB | 应用配置、锁、分发分支及真机验收 | 部分。三平台目标及许可证资源映射，Windows Release 无安装包构建已通过。跨分支安装格式集成、安装包和 macOS/Linux 未验。 |
 
 ## DW-09 界面、性能与验证
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-09.1 | 旧截图密度、深浅主题和语言 | 统一 React 布局与控件 | 待迁移 |
-| DW-09.2 | 应用内设置、选择、另存、确认、错误与上下文菜单 | 有界 Rust 授权 + 主题化控件 | 待迁移 |
-| DW-09.3 | F5/F7/Ctrl+F、平台快捷键及焦点 | React 和窗口事件 | 待迁移 |
-| DW-09.4 | 长列表、预览内存限制、取消与过期隔离 | 有界读入、虚拟化、无头用例 | 待迁移 |
-| DW-09.5 | CSP、最小 capabilities、无通用 shell/fs/network 桥 | Tauri 配置及命令边界用例 | 待迁移 |
-| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 待迁移 |
+| DW-09.1 | 旧截图密度、深浅主题和语言 | 统一 React 布局与控件 | 部分。深浅/系统主题和中英界面，GUI 未验。 |
+| DW-09.2 | 应用内设置、选择、另存、确认、错误与上下文菜单 | 有界 Rust 授权 + 主题化控件 | 部分。应用内选择目录、设置、写入确认和错误。另存为与全部上下文菜单待迁移。 |
+| DW-09.3 | F5/F7/Ctrl+F、平台快捷键及焦点 | React 和窗口事件 | 部分。F5、F7、Ctrl/Cmd+F。其余平台键盘流程待验。 |
+| DW-09.4 | 长列表、预览内存限制、取消与过期隔离 | 有界读入、虚拟化、无头用例 | 部分。差异 DOM 窗口化、部分列表分批及 CLI 限制；内存实测和取消待做。 |
+| DW-09.5 | CSP、最小 capabilities、无通用 shell/fs/network 桥 | Tauri 配置及命令边界用例 | 部分。仅注册的应用命令、每窗 capabilities 与 CSP。外部 CLI 并发目录替换等仍需加固。 |
+| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 部分。Windows 锁定还原、前端 3 个测试、Rust 5 个测试、带无签名选项的 Release 无安装包均通过。三平台交叉集成、无头 UI 未验。 |

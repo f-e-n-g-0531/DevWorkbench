@@ -1,0 +1,1177 @@
+use std::{
+    ffi::OsString,
+    fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::workspace::{
+    Kind, Result, ScopedRepository, Workbench, canonical_unlinked, display_path, is_link,
+};
+
+const MAX_TEXT: usize = 2 * 1024 * 1024;
+const MAX_STATUS: usize = 6 * 1024 * 1024;
+const MAX_SELECTION: usize = 256;
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub path: String,
+    pub index: String,
+    pub worktree: String,
+    pub untracked: bool,
+    pub conflicted: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeSet {
+    pub changes: Vec<Change>,
+    pub version: String,
+    pub branch: String,
+}
+
+#[derive(Serialize)]
+pub struct HistoryItem {
+    pub id: String,
+    pub author: String,
+    pub date: String,
+    pub message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum DiffSource {
+    Index {
+        path: String,
+    },
+    Worktree {
+        path: String,
+    },
+    Compare {
+        base: String,
+        target: String,
+        path: Option<String>,
+    },
+}
+
+#[derive(Serialize)]
+pub struct Diff {
+    pub text: String,
+    pub encoding: &'static str,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum WriteAction {
+    Stage { paths: Vec<String> },
+    Unstage { paths: Vec<String> },
+    Add { paths: Vec<String> },
+    Revert { paths: Vec<String> },
+    Commit { paths: Vec<String>, message: String },
+}
+
+impl WriteAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Stage { .. } => "stage",
+            Self::Unstage { .. } => "unstage",
+            Self::Add { .. } => "add",
+            Self::Revert { .. } => "revert",
+            Self::Commit { .. } => "commit",
+        }
+    }
+
+    fn paths(&self) -> &[String] {
+        match self {
+            Self::Stage { paths }
+            | Self::Unstage { paths }
+            | Self::Add { paths }
+            | Self::Revert { paths }
+            | Self::Commit { paths, .. } => paths,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteApproval {
+    pub id: String,
+    pub repository: String,
+    pub action: WriteAction,
+    pub version: String,
+}
+
+pub(crate) struct ApprovedWrite {
+    repository_id: String,
+    fingerprint: [u8; 32],
+    action: WriteAction,
+    created: Instant,
+}
+
+impl Workbench {
+    pub fn status(&self, id: &str) -> Result<ChangeSet> {
+        self.read_status(&self.repository(id)?)
+    }
+
+    fn read_status(&self, repo: &ScopedRepository) -> Result<ChangeSet> {
+        match repo.item.kind {
+            Kind::Git => {
+                let raw = self.git(
+                    repo,
+                    &[
+                        "status",
+                        "--porcelain=v1",
+                        "-z",
+                        "--untracked-files=all",
+                        "--ignore-submodules=all",
+                        "--no-renames",
+                    ],
+                    MAX_STATUS,
+                )?;
+                let version = self
+                    .git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"], 256)
+                    .map(|bytes| utf8(&bytes).map(str::trim).map(str::to_owned))
+                    .unwrap_or_else(|_| Ok(String::new()))?;
+                let branch = self
+                    .git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"], 4096)
+                    .map(|bytes| utf8(&bytes).map(str::trim).map(str::to_owned))
+                    .unwrap_or_else(|_| Ok(String::new()))?;
+                Ok(ChangeSet {
+                    changes: git_changes(&raw)?,
+                    version,
+                    branch,
+                })
+            }
+            Kind::Svn => {
+                let raw = self.svn(
+                    repo,
+                    &["status", "--xml", "--ignore-externals", "."],
+                    MAX_STATUS,
+                )?;
+                let version = self.svn(repo, &["info", "--show-item", "revision", "."], 256)?;
+                let branch = self.svn(repo, &["info", "--show-item", "relative-url", "."], 8192)?;
+                Ok(ChangeSet {
+                    changes: svn_changes(utf8(&raw)?)?,
+                    version: utf8(&version)?.trim().into(),
+                    branch: utf8(&branch)?.trim().into(),
+                })
+            }
+        }
+    }
+
+    pub fn history(&self, id: &str, offset: usize) -> Result<Vec<HistoryItem>> {
+        let repo = self.repository(id)?;
+        if offset >= 1_000 || !offset.is_multiple_of(100) {
+            return Err("History page is out of range".into());
+        }
+        match repo.item.kind {
+            Kind::Git => {
+                let skip = format!("--skip={offset}");
+                let raw = self.git(
+                    &repo,
+                    &[
+                        "log",
+                        "--all",
+                        "--no-show-signature",
+                        "-z",
+                        "-n",
+                        "100",
+                        &skip,
+                        "--format=%H%x00%an%x00%aI%x00%B",
+                    ],
+                    MAX_STATUS,
+                )?;
+                let mut fields: Vec<_> = utf8(&raw)?.split('\0').collect();
+                if fields.last() == Some(&"") {
+                    fields.pop();
+                }
+                let (groups, remainder) = fields.as_chunks::<4>();
+                if !remainder.is_empty() {
+                    return Err("Unexpected Git history format".into());
+                }
+                Ok(groups
+                    .iter()
+                    .map(|parts| HistoryItem {
+                        id: parts[0].into(),
+                        author: parts[1].into(),
+                        date: parts[2].into(),
+                        message: parts[3].trim_end().into(),
+                    })
+                    .collect())
+            }
+            Kind::Svn => {
+                let limit = (offset + 100).to_string();
+                let raw = self.svn(&repo, &["log", "--xml", "-l", &limit, ".@HEAD"], MAX_STATUS)?;
+                let log: SvnLog = quick_xml::de::from_str(utf8(&raw)?)
+                    .map_err(|_| "Unexpected SVN history format")?;
+                Ok(log
+                    .entries
+                    .into_iter()
+                    .skip(offset)
+                    .take(100)
+                    .map(|item| HistoryItem {
+                        id: item.revision,
+                        author: item.author.unwrap_or_default(),
+                        date: item.date.unwrap_or_default(),
+                        message: item.msg.unwrap_or_default(),
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    pub fn diff(&self, id: &str, source: &DiffSource) -> Result<Diff> {
+        Ok(decode(&self.diff_bytes(id, source)?))
+    }
+
+    pub(crate) fn diff_bytes(&self, id: &str, source: &DiffSource) -> Result<Vec<u8>> {
+        let repo = self.repository(id)?;
+        let bytes = match (repo.item.kind, source) {
+            (Kind::Git, DiffSource::Index { path }) => {
+                selected_path(&repo, path)?;
+                self.git(
+                    &repo,
+                    &[
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--cached",
+                        "--",
+                        path,
+                    ],
+                    MAX_TEXT,
+                )?
+            }
+            (Kind::Git, DiffSource::Worktree { path }) => {
+                let selected = selected_path(&repo, path)?;
+                let changes = self.read_status(&repo)?;
+                if changes
+                    .changes
+                    .iter()
+                    .any(|item| item.path == *path && item.untracked)
+                {
+                    read_file(&selected, MAX_TEXT)?
+                } else {
+                    self.git(
+                        &repo,
+                        &["diff", "--no-ext-diff", "--no-textconv", "--", path],
+                        MAX_TEXT,
+                    )?
+                }
+            }
+            (Kind::Git, DiffSource::Compare { base, target, path }) => {
+                validate_git_revision(base)?;
+                validate_git_revision(target)?;
+                let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", base, target, "--"];
+                if let Some(path) = path {
+                    relative_path(path)?;
+                    args.push(path);
+                }
+                self.git(&repo, &args, MAX_TEXT)?
+            }
+            (Kind::Svn, DiffSource::Worktree { path }) => {
+                let selected = selected_path(&repo, path)?;
+                let changes = self.read_status(&repo)?;
+                if changes
+                    .changes
+                    .iter()
+                    .any(|item| item.path == *path && item.untracked)
+                {
+                    read_file(&selected, MAX_TEXT)?
+                } else {
+                    self.svn(
+                        &repo,
+                        &["diff", "--internal-diff", "--", &format!("./{path}")],
+                        MAX_TEXT,
+                    )?
+                }
+            }
+            (Kind::Svn, DiffSource::Compare { base, target, path }) => {
+                validate_svn_revision(base)?;
+                validate_svn_revision(target)?;
+                let revisions = format!("{base}:{target}");
+                let location = match path {
+                    Some(path) => {
+                        selected_path(&repo, path)?;
+                        svn_path(path)
+                    }
+                    None => ".".into(),
+                };
+                self.svn(
+                    &repo,
+                    &["diff", "--internal-diff", "-r", &revisions, "--", &location],
+                    MAX_TEXT,
+                )?
+            }
+            _ => return Err("This repository does not have an index".into()),
+        };
+        Ok(bytes)
+    }
+
+    pub fn prepare_write(&self, id: &str, action: WriteAction) -> Result<WriteApproval> {
+        let _guard = self
+            .mutations
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?;
+        let repo = self.repository(id)?;
+        let status = self.read_status(&repo)?;
+        let fingerprint = self.fingerprint(&repo, &status, &action)?;
+        let approval_id = Uuid::new_v4().to_string();
+        let approval = WriteApproval {
+            id: approval_id.clone(),
+            repository: repo.item.path,
+            action: action.clone(),
+            version: status.version,
+        };
+        let mut pending = self
+            .approvals
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?;
+        pending.clear();
+        pending.insert(
+            approval_id,
+            ApprovedWrite {
+                repository_id: id.into(),
+                fingerprint,
+                action,
+                created: Instant::now(),
+            },
+        );
+        Ok(approval)
+    }
+
+    pub fn execute_write(&self, approval_id: &str) -> Result<()> {
+        let _guard = self
+            .mutations
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?;
+        let approved = self
+            .approvals
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?
+            .remove(approval_id)
+            .ok_or("Confirmation has expired")?;
+        if approved.created.elapsed() > Duration::from_secs(120) {
+            return Err("Confirmation has expired".into());
+        }
+        let repo = self.repository(&approved.repository_id)?;
+        let status = self.read_status(&repo)?;
+        if self.fingerprint(&repo, &status, &approved.action)? != approved.fingerprint {
+            return Err("The repository changed. Review the selection again".into());
+        }
+        let result = self.apply_write(&repo, &status, &approved.action);
+        self.record(repo.item.kind, approved.action.label(), result.is_ok())?;
+        result
+    }
+
+    fn fingerprint(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        action: &WriteAction,
+    ) -> Result<[u8; 32]> {
+        let paths = action.paths();
+        if paths.is_empty() || paths.len() > MAX_SELECTION {
+            return Err("Select between 1 and 256 changed files".into());
+        }
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(action).map_err(|_| "Invalid write request")?);
+        hash.update(
+            serde_json::to_vec(&(&status.version, &status.branch, &status.changes))
+                .map_err(|_| "Invalid repository state")?,
+        );
+        if repo.item.kind == Kind::Git {
+            let index = repo.directory.join(".git").join("index");
+            if index.exists() {
+                hash.update(read_file(&index, MAX_STATUS)?);
+            }
+        }
+        let mut total = 0;
+        let mut unique = std::collections::HashSet::new();
+        for path in paths {
+            let selected = selected_path(repo, path)?;
+            if !unique.insert(path) {
+                return Err("Duplicate path selection".into());
+            }
+            let change = status
+                .changes
+                .iter()
+                .find(|change| change.path == *path)
+                .ok_or("The selected path is no longer changed")?;
+            let valid = match (repo.item.kind, action) {
+                (Kind::Git, WriteAction::Stage { .. }) => {
+                    change.worktree != " " || change.untracked
+                }
+                (Kind::Git, WriteAction::Unstage { .. }) => {
+                    !change.untracked && change.index != " " && !change.conflicted
+                }
+                (Kind::Git, WriteAction::Commit { .. }) => {
+                    !change.untracked && change.index != " " && !change.conflicted
+                }
+                (Kind::Svn, WriteAction::Add { .. }) => change.untracked,
+                (Kind::Svn, WriteAction::Revert { .. } | WriteAction::Commit { .. }) => {
+                    !change.untracked && !change.conflicted
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err("This operation is unavailable for the selection".into());
+            }
+            if selected.exists() {
+                let bytes = read_file(&selected, 16 * MAX_TEXT)?;
+                total += bytes.len();
+                if total > 32 * MAX_TEXT {
+                    return Err("Selected file contents exceed the confirmation limit".into());
+                }
+                hash.update(Sha256::digest(&bytes));
+            } else {
+                hash.update(b"missing");
+            }
+        }
+        if let WriteAction::Commit { message, .. } = action {
+            if message.trim().is_empty() || message.len() > 16_384 || message.contains('\0') {
+                return Err("Enter a commit message of at most 16 KiB".into());
+            }
+            if repo.item.kind == Kind::Git
+                && status.changes.iter().any(|item| {
+                    !item.untracked && item.index != " " && !unique.contains(&item.path)
+                })
+            {
+                return Err("Select every staged file before committing".into());
+            }
+        }
+        Ok(hash.finalize().into())
+    }
+
+    fn apply_write(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        action: &WriteAction,
+    ) -> Result<()> {
+        if repo.item.kind == Kind::Git {
+            let mut args = match action {
+                WriteAction::Stage { .. } => vec!["add", "--"],
+                WriteAction::Unstage { .. } if status.version.is_empty() => {
+                    vec!["rm", "--cached", "--"]
+                }
+                WriteAction::Unstage { .. } => vec!["restore", "--staged", "--"],
+                WriteAction::Commit { message, .. } => {
+                    vec!["commit", "--no-gpg-sign", "-m", message.as_str()]
+                }
+                _ => return Err("Unsupported Git operation".into()),
+            };
+            if !matches!(action, WriteAction::Commit { .. }) {
+                args.extend(action.paths().iter().map(String::as_str));
+            }
+            self.git(repo, &args, MAX_TEXT)?;
+        } else {
+            let mut args = match action {
+                WriteAction::Add { .. } => vec!["add", "--depth", "empty", "--"],
+                WriteAction::Revert { .. } => vec!["revert", "--depth", "empty", "--"],
+                WriteAction::Commit { message, .. } => {
+                    vec!["commit", "--depth", "empty", "-m", message.as_str(), "--"]
+                }
+                _ => return Err("Unsupported SVN operation".into()),
+            };
+            let paths: Vec<_> = action.paths().iter().map(|path| svn_path(path)).collect();
+            args.extend(paths.iter().map(String::as_str));
+            self.svn(repo, &args, MAX_TEXT)?;
+        }
+        Ok(())
+    }
+
+    fn git(&self, repo: &ScopedRepository, arguments: &[&str], maximum: usize) -> Result<Vec<u8>> {
+        let metadata = repo.directory.join(".git");
+        let mut command = local_command("git", &self.root)?;
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.root.join("disabled-global-git"))
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        if metadata.join("config.worktree").exists()
+            || metadata.join("objects/info/alternates").exists()
+        {
+            return Err(
+                "Git worktree configuration and alternate object stores are unavailable".into(),
+            );
+        }
+        for item in ["config", "objects", "refs", "HEAD", "index", "packed-refs"] {
+            let path = metadata.join(item);
+            if fs::symlink_metadata(&path).is_ok() {
+                canonical_unlinked(&path)?;
+            }
+        }
+        let config = metadata.join("config");
+        let _ = read_file(&config, 128 * 1024)?;
+        command
+            .current_dir(&self.root)
+            .args(["config", "--no-includes", "--null", "--list", "--file"])
+            .arg(display_path(&config));
+        let config = output(command, 128 * 1024)?;
+        for entry in utf8(&config)?.split('\0').filter(|entry| !entry.is_empty()) {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            if !safe_git_config(key, value) {
+                return Err(format!(
+                    "Unsupported repository Git setting: {}",
+                    safe_config_label(key)
+                ));
+            }
+        }
+        let mut command = local_command("git", &repo.directory)?;
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.root.join("disabled-global-git"))
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_DIR", display_path(&metadata))
+            .env("GIT_WORK_TREE", display_path(&repo.directory))
+            .args([
+                "--no-pager",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .arg("-c")
+            .arg(git_hook_override(&self.root))
+            .args(arguments);
+        output(command, maximum)
+    }
+
+    fn svn(&self, repo: &ScopedRepository, arguments: &[&str], maximum: usize) -> Result<Vec<u8>> {
+        let mut command = local_command("svn", &repo.directory)?;
+        if fs::symlink_metadata(repo.directory.join(".svn/wc.db")).is_ok() {
+            canonical_unlinked(&repo.directory.join(".svn/wc.db"))?;
+        }
+        command
+            .args(["--non-interactive", "--no-auth-cache", "--config-dir"])
+            .arg(self.root.join("svn-config"))
+            .args(arguments);
+        output(command, maximum)
+    }
+}
+
+fn git_hook_override(root: &Path) -> OsString {
+    let mut value = OsString::from("core.hooksPath=");
+    value.push(display_path(&root.join("disabled-hooks")));
+    value
+}
+
+fn safe_config_label(key: &str) -> &str {
+    if key.starts_with("remote.") {
+        return "remote.*";
+    }
+    if key.starts_with("branch.") {
+        return "branch.*";
+    }
+    key.split('.')
+        .next()
+        .filter(|value| value.len() <= 32 && value.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .unwrap_or("unknown")
+}
+
+fn safe_git_config(key: &str, value: &str) -> bool {
+    match key {
+        "core.repositoryformatversion" => matches!(value, "0" | "1"),
+        "extensions.objectformat" => matches!(value, "sha1" | "sha256"),
+        "core.bare" => value == "false",
+        "core.filemode"
+        | "core.logallrefupdates"
+        | "core.symlinks"
+        | "core.ignorecase"
+        | "core.precomposeunicode"
+        | "core.autocrlf"
+        | "core.eol"
+        | "user.name"
+        | "user.email"
+        | "core.safecrlf"
+        | "core.protectntfs"
+        | "core.protecthfs" => true,
+        key if key.starts_with("remote.") => key.ends_with(".url") || key.ends_with(".fetch"),
+        key if key.starts_with("branch.") => key.ends_with(".remote") || key.ends_with(".merge"),
+        _ => false,
+    }
+}
+
+fn local_command(program: &str, directory: &Path) -> Result<Command> {
+    let path = std::env::var_os("PATH").ok_or("Executable search path is unavailable")?;
+    let name = if cfg!(windows) {
+        format!("{program}.exe")
+    } else {
+        program.into()
+    };
+    let executable = std::env::split_paths(&path)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(&name))
+        .find(|file| file.is_file())
+        .ok_or_else(|| format!("{program} is unavailable"))?;
+    let mut command = Command::new(executable);
+    command
+        .current_dir(directory)
+        .env_clear()
+        .env("PATH", path)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for key in ["SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    Ok(command)
+}
+
+fn output(mut command: Command, limit: usize) -> Result<Vec<u8>> {
+    let mut child = command
+        .spawn()
+        .map_err(|_| "Cannot start the version control tool")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Version control output is unavailable")?;
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(bytes)
+    });
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(8)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Version control operation timed out".into());
+            }
+        }
+    };
+    while !reader.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(8));
+    }
+    if !reader.is_finished() {
+        return Err("Version control output timed out".into());
+    }
+    let bytes = reader
+        .join()
+        .map_err(|_| "Cannot collect version control output")?
+        .map_err(|_| "Cannot read version control output")?;
+    if bytes.len() > limit {
+        return Err("Version control output exceeds the size limit".into());
+    }
+    if !status.success() {
+        return Err(format!(
+            "Version control command failed (exit {})",
+            status.code().unwrap_or(-1)
+        ));
+    }
+    Ok(bytes)
+}
+
+fn utf8(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|_| "Non-Unicode command output is unavailable".into())
+}
+
+fn git_changes(bytes: &[u8]) -> Result<Vec<Change>> {
+    utf8(bytes)?
+        .split_terminator('\0')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let flags = entry.get(..2).ok_or("Unexpected Git status format")?;
+            let path = entry.get(3..).ok_or("Unexpected Git status format")?;
+            relative_path(path)?;
+            Ok(Change {
+                path: path.into(),
+                index: flags[..1].into(),
+                worktree: flags[1..].into(),
+                untracked: flags == "??",
+                conflicted: matches!(flags, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"),
+            })
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct SvnStatus {
+    #[serde(rename = "target", default)]
+    targets: Vec<SvnTarget>,
+    #[serde(rename = "changelist", default)]
+    changelists: Vec<SvnTarget>,
+}
+
+#[derive(Deserialize)]
+struct SvnTarget {
+    #[serde(rename = "entry", default)]
+    entries: Vec<SvnEntry>,
+}
+
+#[derive(Deserialize)]
+struct SvnEntry {
+    #[serde(rename = "@path")]
+    path: String,
+    #[serde(rename = "wc-status")]
+    status: SvnWorkingStatus,
+}
+
+#[derive(Deserialize)]
+struct SvnWorkingStatus {
+    #[serde(rename = "@item")]
+    item: String,
+    #[serde(rename = "@props")]
+    properties: String,
+    #[serde(rename = "@tree-conflicted", default)]
+    tree_conflicted: bool,
+}
+
+fn svn_changes(raw: &str) -> Result<Vec<Change>> {
+    let status: SvnStatus =
+        quick_xml::de::from_str(raw).map_err(|_| "Unexpected SVN status format")?;
+    let mut changes = Vec::new();
+    for entry in status
+        .targets
+        .into_iter()
+        .chain(status.changelists)
+        .flat_map(|entry| entry.entries)
+    {
+        let path = if cfg!(windows) {
+            entry.path.replace('\\', "/")
+        } else {
+            entry.path
+        };
+        if path == "." || matches!(entry.status.item.as_str(), "external" | "ignored") {
+            continue;
+        }
+        relative_path(&path)?;
+        changes.push(Change {
+            path,
+            index: " ".into(),
+            worktree: if entry.status.item == "normal" {
+                entry.status.properties.clone()
+            } else {
+                entry.status.item.clone()
+            },
+            untracked: entry.status.item == "unversioned",
+            conflicted: entry.status.tree_conflicted
+                || entry.status.item == "conflicted"
+                || entry.status.properties == "conflicted",
+        });
+    }
+    Ok(changes)
+}
+
+#[derive(Deserialize)]
+struct SvnLog {
+    #[serde(rename = "logentry", default)]
+    entries: Vec<SvnLogEntry>,
+}
+
+#[derive(Deserialize)]
+struct SvnLogEntry {
+    #[serde(rename = "@revision")]
+    revision: String,
+    author: Option<String>,
+    date: Option<String>,
+    msg: Option<String>,
+}
+
+fn svn_path(path: &str) -> String {
+    format!("./{path}@")
+}
+
+fn relative_path(path: &str) -> Result<&Path> {
+    if path.is_empty()
+        || path.len() > 8_192
+        || path.split('/').any(|part| {
+            matches!(
+                part.to_ascii_lowercase().as_str(),
+                "" | "." | ".." | ".git" | ".svn" | ".devworkbench"
+            ) || (cfg!(windows) && (part.ends_with([' ', '.']) || part.contains(':')))
+        })
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
+        return Err("Expected a repository-relative file path".into());
+    }
+    let path = Path::new(path);
+    if path
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err("Expected a repository-relative file path".into());
+    }
+    Ok(path)
+}
+
+fn selected_path(repo: &ScopedRepository, path: &str) -> Result<PathBuf> {
+    let relative = relative_path(path)?;
+    let mut full = repo.directory.clone();
+    for part in relative {
+        full.push(part);
+        match fs::symlink_metadata(&full) {
+            Ok(metadata) if is_link(&metadata) => return Err("Linked files are unavailable".into()),
+            Ok(metadata) if full == repo.directory.join(relative) && !metadata.is_file() => {
+                return Err("Select an individual regular file".into());
+            }
+            Ok(metadata) if !metadata.is_file() && !metadata.is_dir() => {
+                return Err("Unsupported filesystem entry".into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("The selected path cannot be read".into()),
+        }
+        if full != repo.directory.join(relative)
+            && [".git", ".svn"]
+                .iter()
+                .any(|name| fs::symlink_metadata(full.join(name)).is_ok())
+        {
+            return Err("The path belongs to another repository".into());
+        }
+    }
+    Ok(full)
+}
+
+fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+    let path = canonical_unlinked(path)?;
+    let link = fs::symlink_metadata(&path).map_err(|_| "Cannot read the selected file")?;
+    if !link.is_file() || is_link(&link) || link.len() > maximum as u64 {
+        return Err("The selected file is unavailable or exceeds the size limit".into());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000);
+    }
+    let handle = options
+        .open(&path)
+        .map_err(|_| "Cannot read the selected file")?;
+    let metadata = handle
+        .metadata()
+        .map_err(|_| "Cannot inspect the selected file")?;
+    if !metadata.is_file() || is_link(&metadata) || crate::workspace::is_shared_file(&metadata) {
+        return Err("The selected file is unavailable".into());
+    }
+    let mut bytes = Vec::new();
+    handle
+        .take((maximum + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read the selected file")?;
+    if bytes.len() > maximum {
+        return Err("The selected file exceeds the size limit".into());
+    }
+    Ok(bytes)
+}
+
+fn validate_git_revision(value: &str) -> Result<()> {
+    if !matches!(value.len(), 40 | 64) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Select a full Git commit ID".into());
+    }
+    Ok(())
+}
+
+fn validate_svn_revision(value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.parse::<u64>().is_err()
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err("Select a numeric SVN revision".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Diff {
+    let mut encoding = "UTF-8";
+    let utf32 = if bytes.starts_with(&[0xff, 0xfe, 0, 0]) {
+        Some(true)
+    } else if bytes.starts_with(&[0, 0, 0xfe, 0xff]) {
+        Some(false)
+    } else {
+        None
+    };
+    let text = if let Some(little_endian) = utf32 {
+        encoding = if little_endian {
+            "UTF-32LE"
+        } else {
+            "UTF-32BE"
+        };
+        bytes[4..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&unit| {
+                let code = if little_endian {
+                    u32::from_le_bytes(unit)
+                } else {
+                    u32::from_be_bytes(unit)
+                };
+                char::from_u32(code).unwrap_or('\u{fffd}')
+            })
+            .collect()
+    } else if let Some((decoder, _)) = encoding_rs::Encoding::for_bom(bytes) {
+        encoding = decoder.name();
+        decoder.decode(bytes).0.into_owned()
+    } else if let Ok(text) = std::str::from_utf8(bytes)
+        && !text.contains('\0')
+    {
+        text.into()
+    } else {
+        let text = encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes);
+        if let Some(text) = text.filter(|text| !text.contains('\0')) {
+            encoding = "GB18030";
+            text.into_owned()
+        } else {
+            encoding = "Binary";
+            let preview: String = bytes
+                .chunks(16)
+                .take(256)
+                .enumerate()
+                .map(|(index, chunk)| {
+                    let encoded: String = chunk.iter().map(|byte| format!("{byte:02x} ")).collect();
+                    format!("{:08x}  {encoded}\n", index * 16)
+                })
+                .collect();
+            format!("SHA-256 {:x}\n\n{preview}", Sha256::digest(bytes))
+        }
+    };
+    Diff { text, encoding }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_bom_gbk_and_bounded_binary_output() {
+        assert_eq!(decode(&[0xff, 0xfe, 0, 0, 0x2d, 0x4e, 0, 0]).text, "中");
+        assert_eq!(decode(&[0xfe, 0xff, 0x4e, 0x2d]).text, "中");
+        assert_eq!(decode(&[0xd6, 0xd0]).text, "中");
+        let output = decode(&vec![0; 5000]);
+        assert_eq!(output.encoding, "Binary");
+        assert!(output.text.contains("00000ff0"));
+        assert!(!output.text.contains("00001000"));
+    }
+
+    #[test]
+    fn accepts_literal_pathspecs_and_rejects_traversal() {
+        assert!(relative_path("nested/abc[123].txt").is_ok());
+        assert!(relative_path("../file").is_err());
+        assert!(relative_path("nested/.Git/config").is_err());
+        assert!(relative_path("nested\\file").is_err());
+        assert!(validate_git_revision("HEAD").is_err());
+        assert!(validate_svn_revision("-1").is_err());
+    }
+
+    fn run_fixture(program: &str, directory: &Path, arguments: &[&str]) {
+        let command = local_command(program, directory).expect("fixture CLI available");
+        let mut command = command;
+        command.args(arguments);
+        assert!(output(command, MAX_TEXT).is_ok(), "{program} {arguments:?}");
+    }
+
+    fn stage_or_commit(workbench: &Workbench, repository: &str, action: WriteAction) {
+        let approved = workbench
+            .prepare_write(repository, action)
+            .expect("approved write");
+        workbench
+            .execute_write(&approved.id)
+            .expect("write completed");
+        assert!(
+            workbench.execute_write(&approved.id).is_err(),
+            "approval may be consumed once"
+        );
+    }
+
+    #[test]
+    fn git_fixture_stages_and_commits_only_confirmed_files_then_recovers_workspace() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_root = fixture.path().join("data");
+        let repository = fixture.path().join("workspace").join("nested");
+        fs::create_dir_all(&repository).unwrap();
+        run_fixture("git", &repository, &["init"]);
+        run_fixture(
+            "git",
+            &repository,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        run_fixture(
+            "git",
+            &repository,
+            &["config", "user.name", "DevWorkbench Fixture"],
+        );
+        fs::write(repository.join("alpha.txt"), "first\n").unwrap();
+        fs::write(repository.join("other.txt"), "other\n").unwrap();
+
+        let workbench = Workbench::open(&data_root).unwrap();
+        let opened = workbench
+            .open_workspace(repository.parent().unwrap())
+            .unwrap();
+        let repo = &opened.repositories[0].id;
+        let workspace = opened.current.unwrap();
+        let stale = workbench
+            .prepare_write(
+                repo,
+                WriteAction::Stage {
+                    paths: vec!["alpha.txt".into()],
+                },
+            )
+            .unwrap();
+        fs::write(repository.join("alpha.txt"), "second\n").unwrap();
+        assert!(workbench.execute_write(&stale.id).is_err());
+        assert!(
+            workbench
+                .prepare_write(
+                    repo,
+                    WriteAction::Stage {
+                        paths: vec!["../alpha.txt".into()]
+                    }
+                )
+                .is_err()
+        );
+
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::Stage {
+                paths: vec!["alpha.txt".into()],
+            },
+        );
+        let status = workbench.status(repo).unwrap();
+        assert!(
+            status
+                .changes
+                .iter()
+                .any(|item| item.path == "other.txt" && item.untracked)
+        );
+        assert!(
+            workbench
+                .diff(
+                    repo,
+                    &DiffSource::Index {
+                        path: "alpha.txt".into()
+                    }
+                )
+                .unwrap()
+                .text
+                .contains("+second")
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::Commit {
+                paths: vec!["alpha.txt".into()],
+                message: "fixture commit".into(),
+            },
+        );
+        let history = workbench.history(repo, 0).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].message, "fixture commit");
+
+        let initial = workbench.set_depth(&workspace.id, 0).unwrap();
+        assert!(initial.repositories.is_empty());
+        assert!(Workbench::open(&data_root).is_err());
+        drop(workbench);
+        let restarted = Workbench::open(&data_root).unwrap();
+        let restored = restarted.state(false).unwrap().current.unwrap();
+        assert_eq!(restored.id, workspace.id);
+        assert_eq!(restored.depth, 0);
+        assert_eq!(restarted.operations().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn svn_fixture_adds_commits_reads_and_reverts_selected_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repository = fixture.path().join("repository");
+        let workspace = fixture.path().join("workspace");
+        let url = url::Url::from_directory_path(&repository)
+            .unwrap()
+            .to_string();
+        run_fixture("svnadmin", fixture.path(), &["create", "repository"]);
+        run_fixture(
+            "svn",
+            fixture.path(),
+            &["checkout", "--non-interactive", &url, "workspace"],
+        );
+        fs::write(workspace.join("alpha.txt"), "first\n").unwrap();
+        fs::write(workspace.join("keep.txt"), "unversioned\n").unwrap();
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = workbench.open_workspace(&workspace).unwrap();
+        let repo = &opened.repositories[0].id;
+        assert_eq!(workbench.status(repo).unwrap().changes.len(), 2);
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::Add {
+                paths: vec!["alpha.txt".into()],
+            },
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::Commit {
+                paths: vec!["alpha.txt".into()],
+                message: "SVN fixture".into(),
+            },
+        );
+        assert_eq!(
+            workbench.history(repo, 0).unwrap()[0].message,
+            "SVN fixture"
+        );
+        fs::write(workspace.join("alpha.txt"), "updated\n").unwrap();
+        assert!(
+            workbench
+                .diff(
+                    repo,
+                    &DiffSource::Worktree {
+                        path: "alpha.txt".into()
+                    }
+                )
+                .unwrap()
+                .text
+                .contains("+updated")
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::Revert {
+                paths: vec!["alpha.txt".into()],
+            },
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("alpha.txt")).unwrap(),
+            "first\n"
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("keep.txt")).unwrap(),
+            "unversioned\n"
+        );
+    }
+}
