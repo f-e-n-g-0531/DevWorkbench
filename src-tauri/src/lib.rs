@@ -33,7 +33,7 @@ async fn run_local<T: Send + 'static>(
 
 #[tauri::command]
 async fn workspace_state(state: State<'_, Arc<Workbench>>) -> Result<WorkspaceState> {
-    run_local(state, |workbench| workbench.state(false)).await
+    run_local(state, Workbench::state).await
 }
 
 #[tauri::command]

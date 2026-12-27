@@ -22,9 +22,9 @@ Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build 
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-01.1 | 工作区 / 打开、最近、刷新（F5） | select_directory, open_workspace, reopen_workspace, workspace_state | 部分。Rust 目录分页和重开、F5、最近记录。临时 Git 回归覆盖选区和重启。缺失目录仍列出。 |
-| DW-01.2 | 快速切换 / 仓库标签、重名、变更点 | workspace_state + 状态摘要 | 部分。仓库标签、多目录层次消歧。快速选择对话和远端变更提示待迁移。 |
-| DW-01.3 | 设置 / 按工作区扫描深度 0/1/2 | set_scan_depth | 已实现。临时 Git 回归验证深度写入与重启恢复。深度 2 与重名待补回归。 |
+| DW-01.1 | 工作区 / 打开、最近、刷新（F5） | select_directory, open_workspace, reopen_workspace, workspace_state | 已实现所列入口。Rust 目录分页和重开、F5、最近记录。缺失目录从菜单隐藏。临时 Git 回归覆盖重启、目录移走后变为缺失及重新选择后保持同一工作区 ID。 |
+| DW-01.2 | 快速切换 / 仓库标签、重名、变更点 | workspace_state + 状态摘要 | 部分。仓库标签、多目录层次消歧，快速切换按名称和路径过滤，当前仓库显示未提交变更。未选仓库及远端变更提示待迁移。 |
+| DW-01.3 | 设置 / 按工作区扫描深度 0/1/2 | set_scan_depth | 已实现。临时 Git 验证深度 0/1/2、对多个工作区分别保存和重启恢复、重名仓库按父路径消歧，以及不会扫描超深仓库。 |
 | DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。桌面可读性未验。 |
 | DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | `operation_log`、`launch_repository_tool` | 部分。仓库根可交给系统文件管理器或终端，Rust 复验当前仓库身份、固定工具并记录结果。Windows 测试确认含空格和符号的路径只作为工作目录传入。桌面启动、外部 Diff 和自定义工具待验或迁移。 |
 | DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | credential_status, save_credential + CLI 取用 | 待迁移 |

@@ -2731,7 +2731,7 @@ pub(crate) mod tests {
         assert!(Workbench::open(&data_root).is_err());
         drop(workbench);
         let restarted = Workbench::open(&data_root).unwrap();
-        let restored = restarted.state(false).unwrap().current.unwrap();
+        let restored = restarted.state().unwrap().current.unwrap();
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
         assert_eq!(restarted.operations().unwrap().len(), 7);

@@ -121,6 +121,10 @@ code, pre, kbd { font-family: 'IBM Plex Mono', Consolas, monospace; }
 .folder-row { color: var(--muted); }
 .folder-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .folder-actions > button:last-child { font-size: 0.8rem; padding: 2px 6px; }
+.repository-choice { display: grid; gap: 2px; width: 100%; text-align: left; margin-bottom: 4px; }
+.repository-choice small { color: var(--muted); overflow-wrap: anywhere; }
+.repository-choice[aria-current="true"] { border-color: var(--accent); }
+.dirty-dot { font-size: 0.65em; margin-inline-start: 0.6em; }
 .marker { color: var(--accent); min-width: 27px; display: inline-block; font-family: monospace; }
 .marker.conflict, .error-text { color: var(--error); }
 .warning { color: var(--warning); }

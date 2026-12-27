@@ -13,7 +13,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -77,6 +77,33 @@ function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFol
 
 function toggle(items: string[], value: string) {
   return items.includes(value) ? items.filter(item => item !== value) : [...items, value]
+}
+
+function RepositoryChooser({ repositories, current, t, onChoose }: {
+  repositories: Repository[]; current: string; t: Translate; onChoose: (repository: Repository) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(100)
+  const normalized = query.trim().toLowerCase()
+  const matches = repositories.filter(repo =>
+    [repo.name, repo.path, repo.kind].some(value => value.toLowerCase().includes(normalized)))
+  return <form className="repository-panel" onSubmit={event => {
+    event.preventDefault()
+    if (matches.length === 1) onChoose(matches[0])
+  }}>
+    <label className="field">{t('按名称或路径搜索仓库', 'Search repositories by name or path')}
+      <input autoFocus type="search" value={query} onChange={event => { setQuery(event.target.value); setLimit(100) }}/>
+    </label>
+    <div className="scroll-list">
+      {matches.slice(0, limit).map(repo => <button type="button" className="repository-choice" key={repo.id}
+        onClick={() => onChoose(repo)} aria-current={repo.id === current}>
+        <span>{repo.name} · {repo.kind.toUpperCase()}</span><small>{repo.path}</small>
+      </button>)}
+      {matches.length === 0 && <p role="status">{t('没有匹配的仓库', 'No matching repositories')}</p>}
+      {matches.length > limit && <button type="button" onClick={() => setLimit(limit + 100)}>
+        {t('加载更多', 'Load more')}</button>}
+    </div>
+  </form>
 }
 
 export function App() {
@@ -384,6 +411,7 @@ export function App() {
 
   const close = () => setModal(null)
   const cancelLabel = t('关闭', 'Close')
+  const recent = workspace.recent.filter(item => item.availability !== 'missing')
   const working = status.changes.filter(change => repo?.kind === 'svn' || change.untracked || change.worktree !== ' ')
   const staged = status.changes.filter(change => !change.untracked && change.index !== ' ')
   const trackedWorking = working.filter(change => !change.untracked)
@@ -435,8 +463,10 @@ export function App() {
           {menu === 'workspace' && <div className="dropdown">
             <button onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>
             <button onClick={() => { setMenu(''); void updateWorkspace(api.refresh) }}>{t('刷新工作区', 'Refresh workspace')} <kbd>F5</kbd></button>
-            {workspace.recent.length > 0 && <small>{t('最近工作区', 'Recent workspaces')}</small>}
-            {workspace.recent.map(item => <button key={item.id} title={item.path} onClick={() => {
+            {workspace.repositories.length > 1 && <button onClick={() => { setMenu(''); setModal('repositories') }}>
+              {t('快速切换仓库…', 'Switch repository…')}</button>}
+            {recent.length > 0 && <small>{t('最近工作区', 'Recent workspaces')}</small>}
+            {recent.map(item => <button key={item.id} title={item.path} onClick={() => {
               setMenu(''); void updateWorkspace(() => api.reopen(item.id))
             }}>{item.path}</button>)}
           </div>}
@@ -500,7 +530,10 @@ export function App() {
     {repo ? <>
       <div className="repository-tabs" role="group" aria-label={t('仓库', 'Repositories')}>
         {workspace.repositories.map(item => <button key={item.id} title={item.path}
-          aria-pressed={item.id === repoId} onClick={() => chooseRepository(item)}><small>{item.kind}</small>{item.name}</button>)}
+          aria-pressed={item.id === repoId} onClick={() => chooseRepository(item)}><small>{item.kind}</small>{item.name}
+          {item.id === repoId && status.changes.length > 0 && <span className="dirty-dot" role="img"
+            aria-label={t('有未提交变更', 'Has uncommitted changes')}>●</span>}
+        </button>)}
       </div>
       <div className="toolbar">
         <button aria-pressed={pane === 'changes'} onClick={() => setPane('changes')}>{t('版本变更', 'Changes')}</button>
@@ -811,6 +844,10 @@ export function App() {
       </div>
       <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
         <button className="primary" disabled={busy} onClick={() => void execute()}>{t('确认执行', 'Confirm operation')}</button></div>
+    </Dialog>}
+    {modal === 'repositories' && <Dialog title={t('快速切换仓库', 'Switch repository')} onClose={close} closeLabel={cancelLabel}>
+      <RepositoryChooser repositories={workspace.repositories} current={repoId} t={t}
+        onChoose={item => { chooseRepository(item); close() }}/>
     </Dialog>}
     {modal === 'updates' && <Dialog title={t('应用更新', 'Application updates')} onClose={close} closeLabel={cancelLabel}>
       <UpdatePanel t={t} onError={report}/>
