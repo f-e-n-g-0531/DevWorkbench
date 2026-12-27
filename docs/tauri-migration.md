@@ -16,6 +16,8 @@ AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、C
 
 历史、SVN 变更列表和采集快照里程碑通过临时 Git/SVN 回归。比较队列使用提交时的工作区和仓库身份，切换当前工作区后仍能完成原任务。测试覆盖快照长度篡改、相同 UUID 重提、不同参数冲突、工作区间证据隔离以及 SVN 文件变更列表的过期批准和分配/移出。
 
+Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build --no-bundle --ci --no-sign --config <本地覆盖文件> -- --locked`，再将生成的 exe 复制到独立目标目录，以 `pnpm tauri bundle --ci --no-sign --bundles 'nsis,msi' --config <本地覆盖文件>` 打包。覆盖文件关闭 `createUpdaterArtifacts` 并设置 `useLocalToolsDir`，两个命令退出 0。使用 7-Zip 及只读 Windows Installer 数据库接口核验包内容，两个包中 `LICENSE`、`THIRD-PARTY-NOTICES.md` 和 `licenses/` 下 13 个文件的 SHA-256 均与工作树一致，MSI 的 `ProductVersion` 为 `0.2.11`。未运行安装器。
+
 ## DW-01 工作区、设置及认证
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
@@ -97,7 +99,7 @@ AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、C
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
 | DW-07.1 | 多项目 A/B、排除规则、采集并查看证据 | 跨仓库固定版本、明确路径范围及已采集证据 | 部分。多个仓库固定 A/B、按文件排除、选取已采集证据及确认页审阅原文。Git 夹具证实排除未选正文，SVN 夹具验证修订文件枚举。 |
-| DW-07.2 | 复用验证、批次令牌预算及续跑 | 经确认报告、证据长度及 SHA-256、批次持久化 | 部分。证据复用校验长度和摘要，真实采集再复用与摘要损坏拒绝用例通过。成功批次入库，相同范围与配置重新批准可续跑，多批失败场景待验。 |
+| DW-07.2 | 复用验证、批次令牌预算及续跑 | 经确认报告、证据长度及 SHA-256、批次持久化 | 已实现所支持范围。证据复用校验长度和摘要，临时仓库验证真实采集再复用与摘要损坏拒绝。loopback mock 让第二批返回 503，验证重启后旧批准失效、重新批准同一正文后仅发送未成功批次，已完成结果和历史 ID 持久。 |
 | DW-07.3 | 比较范围/改动内容/QA、历史、Markdown 另存 | 本地文本记录及 `save_export` | 部分。按三部分提示生成文本、查询历史及 Markdown 另存。结构合并待迁移。 |
 
 ## DW-08 更新及打包
@@ -106,7 +108,7 @@ AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、C
 | --- | --- | --- | --- |
 | DW-08.1 | 检查更新 / 正式与预览渠道、回退保护 | latest.json / preview.json + 平台架构校验 | 部分。Release/Preview 持久化，离线测试覆盖包型、渠道、拒降级和来源。 |
 | DW-08.2 | 签名下载/安装、旧 Windows ZIP/校验清单边界 | Tauri v2 更新验证、缺信任材料关闭安装 | 阻塞。使用 Tauri updater 签名、可信签名版本校验及固定资产来源。缺受信公钥，检查、下载、安装禁用；签名安装未验。 |
-| DW-08.3 | Windows NSIS/MSI，macOS DMG，Linux AppImage/DEB | 应用配置、锁、分发分支及真机验收 | 部分。三平台目标及许可证资源映射，Windows Release 无安装包构建已通过。跨分支安装格式集成、安装包和 macOS/Linux 未验。 |
+| DW-08.3 | Windows NSIS/MSI，macOS DMG，Linux AppImage/DEB | 应用配置、锁、分发分支及真机验收 | 部分。三平台目标及许可证资源映射，Windows Release、无签名 NSIS/MSI 产出及两个包的全部许可证资源离线验证通过。跨分支流水线、安装与 macOS/Linux 未验。 |
 
 ## DW-09 界面、性能与验证
 

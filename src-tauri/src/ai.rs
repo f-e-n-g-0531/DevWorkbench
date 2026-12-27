@@ -801,6 +801,26 @@ mod tests {
         (head, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
+    fn accept_request(listener: &TcpListener) -> TcpStream {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    return stream;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "No approved request reached the test server"
+                    );
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Err(error) => panic!("Cannot receive test request: {error}"),
+            }
+        }
+    }
+
     #[test]
     fn local_mock_observes_only_approved_immutable_diff_and_model() {
         let temp = tempfile::tempdir().unwrap();
@@ -854,18 +874,7 @@ mod tests {
         );
         std::fs::write(repository.join("chosen.txt"), "unapproved edit\n").unwrap();
         let server = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut stream = loop {
-                if let Ok((stream, _)) = listener.accept() {
-                    break stream;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "test service did not receive an approved request"
-                );
-                thread::sleep(Duration::from_millis(15));
-            };
-            stream.set_nonblocking(false).unwrap();
+            let mut stream = accept_request(&listener);
             let (head, body) = request(&mut stream);
             assert!(head.starts_with("POST /v1/chat/completions "));
             assert_eq!(body["model"], "mock-model");
@@ -883,6 +892,111 @@ mod tests {
         assert_eq!(
             workbench.read_ai_result(&workspace_id, &result.id).unwrap(),
             result.parts
+        );
+    }
+
+    #[test]
+    fn report_resumes_unfinished_batches_after_a_failure_and_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("workspace");
+        std::fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        std::fs::write(repo.join("report.txt"), "before\n").unwrap();
+        run_fixture("git", &repo, &["add", "report.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "base"]);
+        let root = temp.path().join("data");
+        let workbench = Workbench::open(&root).unwrap();
+        let opened = workbench.open_workspace(&repo).unwrap();
+        let workspace_id = opened.current.unwrap().id;
+        let repository_id = opened.repositories[0].id.clone();
+        let base = workbench.status(&repository_id).unwrap().version;
+        let changed: String = (0..80)
+            .map(|index| format!("report fixture line {index}\n"))
+            .collect();
+        std::fs::write(repo.join("report.txt"), changed).unwrap();
+        run_fixture("git", &repo, &["add", "report.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "target"]);
+        let target = workbench.status(&repository_id).unwrap().version;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        workbench
+            .save_ai_settings(
+                AiSettings {
+                    endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
+                    model: "mock-report".into(),
+                    protocol: Protocol::ChatCompletions,
+                    context_tokens: 1536,
+                    output_tokens: 256,
+                },
+                None,
+            )
+            .unwrap();
+        let scope = || AiScope::Report {
+            projects: vec![Comparison {
+                repository_id: repository_id.clone(),
+                base: base.clone(),
+                target: target.clone(),
+            }],
+        };
+        let approval = workbench
+            .prepare_ai(workspace_id.clone(), scope(), vec![])
+            .unwrap();
+        assert!(approval.batches >= 3);
+        assert!(listener.accept().is_err());
+        let payloads = approval.payloads.clone();
+        let server = thread::spawn(move || {
+            let attempts = std::iter::once((0, true))
+                .chain(std::iter::once((1, false)))
+                .chain((1..payloads.len()).map(|index| (index, true)));
+            for (index, success) in attempts {
+                let mut stream = accept_request(&listener);
+                let (head, body) = request(&mut stream);
+                assert!(head.starts_with("POST /v1/chat/completions "));
+                assert_eq!(body["model"], "mock-report");
+                assert_eq!(body["messages"][0]["content"], payloads[index]);
+                let (status, response) = if success {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "choices": [{"message":{"content":format!("part {index}")}}]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    ("503 Service Unavailable", "{}".into())
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            }
+        });
+
+        let partial = workbench.execute_ai(&approval.id).unwrap();
+        assert!(partial.incomplete);
+        assert_eq!(partial.parts, ["part 0"]);
+        drop(workbench);
+        let restarted = Workbench::open(&root).unwrap();
+        restarted.open_workspace(&repo).unwrap();
+        assert!(restarted.execute_ai(&approval.id).is_err());
+        let confirmed = restarted
+            .prepare_ai(workspace_id.clone(), scope(), vec![])
+            .unwrap();
+        assert_eq!(confirmed.completed_batches, 1);
+        assert_eq!(confirmed.payloads, approval.payloads);
+        let completed = restarted.execute_ai(&confirmed.id).unwrap();
+        server.join().unwrap();
+        assert!(!completed.incomplete);
+        assert_eq!(completed.id, partial.id);
+        assert_eq!(completed.completed_batches, confirmed.batches);
+        assert_eq!(
+            restarted
+                .read_ai_result(&workspace_id, &completed.id)
+                .unwrap(),
+            completed.parts
         );
     }
 
