@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    repository::read_file,
+    repository::{read_file, read_open_file},
     updates::Channel,
     workspace::{Language, Preferences, Result, Theme, Workbench, database_error},
 };
@@ -24,6 +24,21 @@ pub enum ImportMode {
     AiCredentials,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LegacyFilterScope {
+    Review,
+    Report,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct LegacyFilters {
+    enabled: bool,
+    extensions: Vec<String>,
+    directories: Vec<String>,
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSummary {
@@ -35,6 +50,58 @@ pub struct ImportSummary {
 }
 
 impl Workbench {
+    pub fn legacy_exclusions(&self, id: &str, scope: LegacyFilterScope) -> Result<Vec<String>> {
+        let workspace = self.open_current_directory(id)?.into_std_file();
+        let directory =
+            cap_primitives::fs::open_dir_nofollow(&workspace, Path::new(".devworkbench"))
+                .map_err(|_| "No legacy exclusion directory is available in this workspace")?;
+        let metadata = directory
+            .metadata()
+            .map_err(|_| "Cannot inspect the legacy exclusion directory")?;
+        if !metadata.is_dir() || crate::workspace::is_link(&metadata) {
+            return Err("The legacy exclusion directory is not a regular directory".into());
+        }
+        let directory = cap_std::fs::Dir::from_std_file(directory);
+        let filename = match scope {
+            LegacyFilterScope::Review => "ai-review-filters.json",
+            LegacyFilterScope::Report => "code-report-filters.json",
+        };
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true);
+        use cap_std::fs::OpenOptionsExt;
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        #[cfg(windows)]
+        options.custom_flags(0x00200000);
+        let file = directory
+            .open_with(filename, &options)
+            .map_err(|_| "No readable legacy exclusion file for this scope")?;
+        let data = read_open_file(file.into_std(), MAX_SETTING)?;
+        let json = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&data);
+        let filters: LegacyFilters =
+            serde_json::from_slice(json).map_err(|_| "Invalid legacy exclusion file")?;
+        self.require_current(id)?;
+        if !filters.enabled {
+            return Ok(Vec::new());
+        }
+        let extensions = filters.extensions.iter().map(|value| {
+            let extension = value
+                .strip_prefix("*.")
+                .unwrap_or(value)
+                .trim_start_matches('.');
+            format!("extension:{extension}")
+        });
+        let directories = filters.directories.iter().map(|value| {
+            format!(
+                "directory:{}",
+                value.replace('\\', "/").trim_end_matches('/')
+            )
+        });
+        let rules: Vec<_> = extensions.chain(directories).collect();
+        crate::ai::validate_exclusions(&rules)?;
+        Ok(rules)
+    }
+
     pub fn import_legacy(&self, page_id: &str, mode: ImportMode) -> Result<ImportSummary> {
         let directory = self.take_directory(page_id)?;
         let source = directory.verified()?;

@@ -258,13 +258,7 @@ impl Workbench {
         excludes: Vec<String>,
     ) -> Result<AiApproval> {
         self.require_current(&workspace_id)?;
-        if excludes.len() > 128
-            || excludes.iter().any(|value| {
-                value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
-            })
-        {
-            return Err("Invalid exclusion rules".into());
-        }
+        validate_exclusions(&excludes)?;
         let _guard = self
             .ai_gate
             .lock()
@@ -592,8 +586,49 @@ fn append_evidence(
     Ok(())
 }
 
+pub(crate) fn validate_exclusions(rules: &[String]) -> Result<()> {
+    if rules.len() > 128
+        || rules.iter().any(|rule| {
+            rule.is_empty()
+                || rule.len() > 256
+                || rule.chars().any(char::is_control)
+                || rule
+                    .strip_prefix("extension:")
+                    .is_some_and(|value| value.is_empty() || value.contains(['/', '\\', '*', '?']))
+                || rule.strip_prefix("directory:").is_some_and(|value| {
+                    value.contains('\\')
+                        || value.split('/').any(|part| matches!(part, "" | "." | ".."))
+                })
+        })
+    {
+        return Err("Invalid exclusion rules".into());
+    }
+    Ok(())
+}
+
 fn excluded(path: &str, rules: &[String]) -> bool {
     rules.iter().any(|rule| {
+        if let Some(extension) = rule.strip_prefix("extension:") {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            return name
+                .match_indices('.')
+                .any(|(index, _)| name[index + 1..].to_lowercase() == extension.to_lowercase());
+        }
+        if let Some(directory) = rule.strip_prefix("directory:") {
+            let Some((parent, _)) = path.rsplit_once('/') else {
+                return false;
+            };
+            let directory = directory.to_lowercase();
+            let parent = parent.to_lowercase();
+            return if directory.contains('/') {
+                parent == directory
+                    || parent
+                        .strip_prefix(&directory)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            } else {
+                parent.split('/').any(|name| name == directory)
+            };
+        }
         if rule.contains('/') {
             path == rule
                 || path
@@ -771,7 +806,7 @@ fn send_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::tests::run_fixture;
+    use crate::{migration::LegacyFilterScope, repository::tests::run_fixture};
     use std::{
         io::{BufRead, BufReader, Write},
         net::{TcpListener, TcpStream},
@@ -819,6 +854,93 @@ mod tests {
                 Err(error) => panic!("Cannot receive test request: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn legacy_workspace_exclusions_apply_to_review_without_modifying_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        let filters = checkout.join(".devworkbench");
+        std::fs::create_dir_all(&filters).unwrap();
+        run_fixture("git", &checkout, &["init"]);
+        let old_review = filters.join("ai-review-filters.json");
+        let old_report = filters.join("code-report-filters.json");
+        let review =
+            "\u{feff}{\"Enabled\":true,\"Extensions\":[\"*.tar.gz\"],\"Directories\":[\"Test\"]}";
+        let report = br#"{"Enabled":false,"Extensions":["txt"],"Directories":[]}"#;
+        std::fs::write(&old_review, review).unwrap();
+        std::fs::write(&old_report, report).unwrap();
+        for directory in ["src/assets", "src/TEST", "src/Testing"] {
+            std::fs::create_dir_all(checkout.join(directory)).unwrap();
+        }
+        let paths = [
+            ("src/assets/data.TAR.GZ", "excluded extension\n"),
+            ("src/TEST/check.txt", "excluded directory\n"),
+            ("src/Testing/keep.txt", "retained content\n"),
+        ];
+        for (path, text) in paths {
+            std::fs::write(checkout.join(path), text).unwrap();
+        }
+        let data = temp.path().join("data");
+        let workbench = Workbench::open(&data).unwrap();
+        let opened = workbench.open_workspace(&checkout).unwrap();
+        let workspace_id = opened.current.unwrap().id;
+        let rules = workbench
+            .legacy_exclusions(&workspace_id, LegacyFilterScope::Review)
+            .unwrap();
+        assert_eq!(rules, ["extension:tar.gz", "directory:Test"]);
+        assert!(
+            workbench
+                .legacy_exclusions(&workspace_id, LegacyFilterScope::Report)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            workbench
+                .legacy_exclusions("obsolete", LegacyFilterScope::Review)
+                .is_err()
+        );
+        workbench
+            .save_ai_settings(
+                AiSettings {
+                    endpoint: "https://example.invalid/v1".into(),
+                    model: "fixture".into(),
+                    protocol: Protocol::ChatCompletions,
+                    context_tokens: 4096,
+                    output_tokens: 256,
+                },
+                None,
+            )
+            .unwrap();
+        let approval = workbench
+            .prepare_ai(
+                workspace_id.clone(),
+                AiScope::Review {
+                    repository_id: opened.repositories[0].id.clone(),
+                    paths: paths
+                        .into_iter()
+                        .map(|(path, _)| ReviewPath {
+                            path: path.into(),
+                            staged: false,
+                        })
+                        .collect(),
+                },
+                rules,
+            )
+            .unwrap();
+        assert!(approval.payloads[0].contains("retained content"));
+        assert!(!approval.payloads[0].contains("excluded"));
+        assert_eq!(std::fs::read_to_string(&old_review).unwrap(), review);
+        assert_eq!(std::fs::read(&old_report).unwrap(), report);
+        let shared = temp.path().join("shared.json");
+        std::fs::remove_file(&old_report).unwrap();
+        std::fs::write(&shared, report).unwrap();
+        std::fs::hard_link(&shared, &old_report).unwrap();
+        assert!(
+            workbench
+                .legacy_exclusions(&workspace_id, LegacyFilterScope::Report)
+                .is_err()
+        );
     }
 
     #[test]

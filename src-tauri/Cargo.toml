@@ -26,6 +26,7 @@ semver = "1"
 zeroize = "1"
 tempfile = "3"
 cap-std = "4"
+cap-primitives = "4"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "gif", "jpeg", "png", "webp"] }
 zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

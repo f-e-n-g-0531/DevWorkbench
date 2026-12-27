@@ -12,6 +12,7 @@ fn main() {
         "operation_log",
         "save_export",
         "import_legacy",
+        "legacy_exclusions",
         "repository_status",
         "launch_repository_tool",
         "git_references",

@@ -2021,24 +2021,33 @@ pub(crate) fn utf8(bytes: &[u8]) -> Result<&str> {
 }
 
 fn git_changes(bytes: &[u8]) -> Result<Vec<Change>> {
-    utf8(bytes)?
+    let mut changes = Vec::new();
+    for entry in utf8(bytes)?
         .split_terminator('\0')
         .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let flags = entry.get(..2).ok_or("Unexpected Git status format")?;
-            let path = entry.get(3..).ok_or("Unexpected Git status format")?;
-            relative_path(path)?;
-            Ok(Change {
-                path: path.into(),
-                index: flags[..1].into(),
-                worktree: flags[1..].into(),
-                untracked: flags == "??",
-                conflicted: matches!(flags, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"),
-                changelist: None,
-                revision: None,
-            })
-        })
-        .collect()
+    {
+        let flags = entry.get(..2).ok_or("Unexpected Git status format")?;
+        let path = entry.get(3..).ok_or("Unexpected Git status format")?;
+        if flags == "??" && legacy_private_path(path) {
+            continue;
+        }
+        relative_path(path)?;
+        changes.push(Change {
+            path: path.into(),
+            index: flags[..1].into(),
+            worktree: flags[1..].into(),
+            untracked: flags == "??",
+            conflicted: matches!(flags, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"),
+            changelist: None,
+            revision: None,
+        });
+    }
+    Ok(changes)
+}
+
+fn legacy_private_path(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.eq_ignore_ascii_case(".devworkbench"))
 }
 
 #[derive(Deserialize)]
@@ -2131,7 +2140,10 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
             entry.path
         };
         let path = path.strip_prefix("./").map(str::to_owned).unwrap_or(path);
-        if path == "." || matches!(entry.status.item.as_str(), "external" | "ignored") {
+        if path == "."
+            || matches!(entry.status.item.as_str(), "external" | "ignored")
+            || (entry.status.item == "unversioned" && legacy_private_path(&path))
+        {
             continue;
         }
         relative_path(&path)?;
@@ -2282,10 +2294,18 @@ pub(crate) fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     let handle = options
         .open(&path)
         .map_err(|_| "Cannot read the selected file")?;
+    read_open_file(handle, maximum)
+}
+
+pub(crate) fn read_open_file(handle: fs::File, maximum: usize) -> Result<Vec<u8>> {
     let metadata = handle
         .metadata()
         .map_err(|_| "Cannot inspect the selected file")?;
-    if !metadata.is_file() || is_link(&metadata) || crate::workspace::is_shared_file(&metadata) {
+    if !metadata.is_file()
+        || metadata.len() > maximum as u64
+        || is_link(&metadata)
+        || crate::workspace::is_shared_file(&metadata)
+    {
         return Err("The selected file is unavailable".into());
     }
     #[cfg(windows)]

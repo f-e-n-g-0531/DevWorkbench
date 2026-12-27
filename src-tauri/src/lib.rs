@@ -120,6 +120,18 @@ async fn repository_status(state: State<'_, Arc<Workbench>>, id: String) -> Resu
 }
 
 #[tauri::command]
+async fn legacy_exclusions(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+    scope: migration::LegacyFilterScope,
+) -> Result<Vec<String>> {
+    run_local(state, move |workbench| {
+        workbench.legacy_exclusions(&workspace_id, scope)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn launch_repository_tool(
     state: State<'_, Arc<Workbench>>,
     id: String,
@@ -467,6 +479,7 @@ pub fn run() {
             operation_log,
             save_export,
             import_legacy,
+            legacy_exclusions,
             repository_status,
             launch_repository_tool,
             git_references,

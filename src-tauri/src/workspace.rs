@@ -150,7 +150,7 @@ impl SelectedDirectory {
         Ok(&self.path)
     }
 
-    pub(crate) fn open_for_export(&self) -> Result<cap_std::fs::Dir> {
+    pub(crate) fn open_verified(&self) -> Result<cap_std::fs::Dir> {
         let dir =
             cap_std::fs::Dir::open_ambient_dir(self.verified()?, cap_std::ambient_authority())
                 .map_err(|_| "Cannot open the selected directory")?;
@@ -217,6 +217,21 @@ fn lock<T>(value: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
 }
 
 impl Workbench {
+    pub(crate) fn open_current_directory(&self, id: &str) -> Result<cap_std::fs::Dir> {
+        let selected = {
+            let active = lock(&self.active)?;
+            let workspace = active
+                .as_ref()
+                .filter(|active| active.item.id == id)
+                .ok_or("Workspace selection has expired")?;
+            SelectedDirectory {
+                path: canonical_unlinked(&workspace.directory)?,
+                identity: workspace.identity.clone(),
+            }
+        };
+        selected.open_verified()
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         if !root.is_absolute() {
             return Err("The data root must be absolute".into());

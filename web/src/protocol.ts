@@ -130,6 +130,8 @@ export const api = {
   browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
   selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
   importLegacy: (pageId: string, mode: ImportMode) => invoke<ImportSummary>('import_legacy', { pageId, mode }),
+  legacyExclusions: (workspaceId: string, scope: 'review' | 'report') =>
+    invoke<string[]>('legacy_exclusions', { workspaceId, scope }),
   saveExport: (pageId: string, name: string, source: ExportSource) => invoke<void>('save_export', { pageId, name, source }),
   reopen: (id: string) => invoke<WorkspaceState>('reopen_workspace', { id }),
   refresh: () => invoke<WorkspaceState>('refresh_workspace'),

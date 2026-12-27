@@ -99,7 +99,7 @@ impl Workbench {
         if contents.len() > MAX_EXPORT {
             return Err("The export exceeds the size limit".into());
         }
-        let directory = selected.open_for_export()?;
+        let directory = selected.open_verified()?;
         save_new(&directory, name, &contents)
     }
 }

@@ -19,7 +19,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   const [outputId, setOutputId] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const [excludes, setExcludes] = useState('')
+  const [exclusions, setExclusions] = useState({ review: '', report: '' })
   const [projects, setProjects] = useState([{ repositoryId: repositoryId ?? '', base: '', target: '' }])
   const [savedCaptures, setSavedCaptures] = useState<Task[]>([])
   const [selectedCaptures, setSelectedCaptures] = useState<string[]>([])
@@ -73,9 +73,28 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     setOutput([])
     setOutputId('')
     void run(async () => {
-      const rules = scope.type === 'evidenceReport' ? [] : excludes.split('\n').map(line => line.trim()).filter(Boolean)
+      const rules = scope.type === 'evidenceReport' ? [] :
+        exclusions[scope.type].split('\n').map(line => line.trim()).filter(Boolean)
       setApproval(await api.prepareAi(workspaceId, scope, rules))
     })
+  }
+
+  function exclusionField(scope: 'review' | 'report') {
+    return <>
+      <label className="field">{t('排除规则（每行一项）', 'Exclusions (one per line)')}
+        <textarea rows={3} value={exclusions[scope]} onChange={event =>
+          setExclusions(previous => ({ ...previous, [scope]: event.target.value }))}/>
+      </label>
+      <button type="button" disabled={busy} onClick={() => void run(async () => {
+        const rules = await api.legacyExclusions(workspaceId, scope)
+        setExclusions(previous => ({
+          ...previous,
+          [scope]: [...new Set([...previous[scope].split('\n').map(line => line.trim()).filter(Boolean), ...rules])].join('\n'),
+        }))
+        setMessage(rules.length ? t('已添加旧版排除规则', 'Legacy exclusions added') :
+          t('旧版配置未启用排除规则', 'The legacy configuration has no active exclusions'))
+      })}>{t('读取此工作区的旧版排除规则', 'Load legacy exclusions from this workspace')}</button>
+    </>
   }
 
   function confirm() {
@@ -125,8 +144,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     </div>
     {tab === 'review' && <>
       <p>{reviewPaths.length} {t('个所选文件', 'selected files')}</p>
-      <label className="field">{t('排除规则（每行一项）', 'Exclusions (one per line)')}
-        <textarea rows={3} value={excludes} onChange={event => setExcludes(event.target.value)}/></label>
+      {exclusionField('review')}
       <button disabled={!repositoryId || !reviewPaths.length || busy} onClick={() => {
         if (repositoryId) prepare({ type: 'review', repositoryId, paths: reviewPaths })
       }}>{t('预览审查范围', 'Preview review scope')}</button>
@@ -149,8 +167,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
       <button type="button" disabled={projects.length >= 12} onClick={() => setProjects(previous => [...previous, {
         repositoryId: '', base: '', target: '',
       }])}>{t('添加项目', 'Add project')}</button>
-      <label className="field">{t('排除规则（每行一项）', 'Exclusions (one per line)')}
-        <textarea rows={3} value={excludes} onChange={event => setExcludes(event.target.value)}/></label>
+      {exclusionField('report')}
       <button className="primary" disabled={busy}>{t('采集并核对差异', 'Capture and review scope')}</button>
       </form>
       {savedCaptures.length > 0 && <fieldset><legend>{t('复用已采集证据', 'Reuse captured evidence')}</legend>
