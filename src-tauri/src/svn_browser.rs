@@ -14,6 +14,7 @@ use crate::{
 const MAX_LIST: usize = 2 * 1024 * 1024;
 const MAX_ROWS: usize = 4096;
 const MAX_UPDATE_FILE: usize = 16 * 1024 * 1024;
+const MAX_REVERSE_PATCH: usize = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct SvnInfo {
@@ -97,6 +98,121 @@ struct SvnListEntry {
 }
 
 impl Workbench {
+    pub(crate) fn svn_reverse_fingerprint(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        change: &str,
+    ) -> Result<[u8; 32]> {
+        let (_, uuid, key) = self.svn_remote_origin(repo)?;
+        let root = self.svn_info(repo, ".@", None)?;
+        let target = format!("./{path}@");
+        let body = read_file(&selected_path(repo, path)?, MAX_REVERSE_PATCH)?;
+        let file = self.svn_info(repo, &target, None)?;
+        let url = svn_remote_url(
+            Url::parse(&root.url).map_err(|_| "Invalid SVN working copy URL")?,
+            &key,
+            &SvnRemotePath {
+                repository_key: key.clone(),
+                revision: change.into(),
+                path: path.into(),
+            },
+        )?;
+        if file.kind != "file"
+            || !same_svn_url(&file.url, &url)
+            || uuid::Uuid::parse_str(&file.repository.uuid).ok() != Some(uuid)
+            || !file.commit.is_some_and(|commit| commit.revision == change)
+        {
+            return Err(
+                "Choose a tracked file whose last content revision is the selected revision".into(),
+            );
+        }
+        let status = self.svn(
+            repo,
+            &[
+                "status",
+                "--depth",
+                "empty",
+                "--ignore-externals",
+                "--",
+                &target,
+            ],
+            MAX_LIST,
+        )?;
+        if !status.is_empty() {
+            return Err("Choose an unmodified SVN working file".into());
+        }
+        let state = serde_json::to_vec(&(key, url.as_str(), path, change, file.revision))
+            .map_err(|_| "Invalid SVN reverse merge state")?;
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(state);
+        fingerprint.update(Sha256::digest(body));
+        Ok(fingerprint.finalize().into())
+    }
+
+    pub(crate) fn svn_reverse_preview(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        change: &str,
+    ) -> Result<Vec<u8>> {
+        let previous = change
+            .parse::<u64>()
+            .ok()
+            .and_then(|rev| rev.checked_sub(1))
+            .ok_or("Choose a positive SVN revision")?;
+        let file = self.svn_info(repo, &format!("./{path}@"), None)?;
+        let target = format!("{}@{change}", file.url);
+        let range = format!("{change}:{previous}");
+        let patch = self.svn(
+            repo,
+            &["diff", "--internal-diff", "-r", &range, "--", &target],
+            MAX_REVERSE_PATCH,
+        )?;
+        let text = utf8(&patch)?;
+        if !text.lines().any(|line| line.starts_with("@@ -"))
+            || text
+                .lines()
+                .any(|line| line.starts_with("Property changes on:"))
+        {
+            return Err(
+                "Reverse merge supports text modifications without property changes".into(),
+            );
+        }
+        let dry_run = self.svn_reverse_merge(repo, path, change, true)?;
+        let mut preview = dry_run;
+        preview.push(b'\n');
+        preview.extend(patch);
+        Ok(preview)
+    }
+
+    pub(crate) fn svn_reverse_merge(
+        &self,
+        repo: &ScopedRepository,
+        path: &str,
+        change: &str,
+        dry_run: bool,
+    ) -> Result<Vec<u8>> {
+        selected_path(repo, path)?;
+        let revision = format!("-{change}");
+        // With one working-file operand SVN selects that same file as its merge target.
+        let target = format!("./{path}@{change}");
+        let mut args = vec!["merge", "--ignore-ancestry", "--depth", "empty"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        args.extend(["-c", &revision, "--", &target]);
+        let output = self.svn(repo, &args, MAX_LIST)?;
+        let lines: Vec<_> = utf8(&output)?.lines().take(3).collect();
+        if !matches!(lines.as_slice(), [header, result]
+            if header.starts_with("--- Reverse-merging ")
+                && result.strip_prefix("U    ").is_some_and(|updated| updated.replace('\\', "/") == path))
+        {
+            return Err("The SVN reverse merge did not report a single clean file update".into());
+        }
+        Ok(output)
+    }
+
     pub(crate) fn svn_lock_fingerprint(
         &self,
         repo: &ScopedRepository,
@@ -644,5 +760,34 @@ mod tests {
             fs::read_to_string(copy.join("other.txt")).unwrap(),
             "other at one\n"
         );
+
+        let reverse = |path: &str, change: &str| WriteAction::SvnReverseFile {
+            path: path.into(),
+            change: change.into(),
+        };
+        assert!(workbench.prepare_write(id, reverse(path, "1")).is_err());
+        assert!(
+            workbench
+                .prepare_write(id, reverse("other.txt", "2"))
+                .is_err()
+        );
+        let approval = workbench.prepare_write(id, reverse(path, "2")).unwrap();
+        let patch = approval.patch.unwrap();
+        assert!(patch.contains("Reverse-merging r2"));
+        assert!(patch.contains("-version two") && patch.contains("+version one"));
+        assert_eq!(fs::read(copy.join(path)).unwrap(), b"version two\n");
+        fs::write(copy.join(path), "new local edit\n").unwrap();
+        assert!(workbench.execute_write(&approval.id).is_err());
+        assert_eq!(fs::read(copy.join(path)).unwrap(), b"new local edit\n");
+        run_fixture("svn", &copy, &["revert", "--", &format!("{path}@")]);
+        let approval = workbench.prepare_write(id, reverse(path, "2")).unwrap();
+        workbench.execute_write(&approval.id).unwrap();
+        assert_eq!(fs::read(copy.join(path)).unwrap(), b"version one\n");
+        assert_eq!(fs::read(copy.join("other.txt")).unwrap(), b"other at one\n");
+        assert_eq!(
+            fs::read(copy.join("untracked.txt")).unwrap(),
+            b"keep this file\n"
+        );
+        assert_eq!(workbench.svn_list(id, None).unwrap().location.revision, "2");
     }
 }

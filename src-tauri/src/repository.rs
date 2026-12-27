@@ -281,6 +281,10 @@ pub enum WriteAction {
         paths: Vec<String>,
         target: String,
     },
+    SvnReverseFile {
+        path: String,
+        change: String,
+    },
     SvnCleanup,
     #[serde(rename_all = "camelCase")]
     SvnLock {
@@ -361,6 +365,7 @@ impl WriteAction {
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
             Self::SvnUpdate { .. } => "svnUpdate",
+            Self::SvnReverseFile { .. } => "svnReverseFile",
             Self::SvnCleanup => "svnCleanup",
             Self::SvnLock { unlock: false, .. } => "svnLock",
             Self::SvnLock { unlock: true, .. } => "svnUnlock",
@@ -386,9 +391,9 @@ impl WriteAction {
             | Self::SvnUpdate { paths, .. }
             | Self::SvnLock { paths, .. }
             | Self::Amend { paths, .. } => paths,
-            Self::RestoreHistoricalFile { path, .. } | Self::ChooseConflictSide { path, .. } => {
-                std::slice::from_ref(path)
-            }
+            Self::RestoreHistoricalFile { path, .. }
+            | Self::ChooseConflictSide { path, .. }
+            | Self::SvnReverseFile { path, .. } => std::slice::from_ref(path),
             Self::CreateReference { .. }
             | Self::DeleteReference { .. }
             | Self::SwitchBranch { .. }
@@ -1774,7 +1779,9 @@ impl Workbench {
             if self.selection_patch(&repo, &approved.action)?.as_ref() != Some(&patch) {
                 return Err("The selected diff hunks changed".into());
             }
-            if root_property_commit(&approved.action) {
+            if root_property_commit(&approved.action)
+                || matches!(approved.action, WriteAction::SvnReverseFile { .. })
+            {
                 self.apply_write(&repo, &status, &approved.action)
             } else {
                 self.apply_selection_patch(&repo, &approved.action, &patch)
@@ -1877,6 +1884,20 @@ impl Workbench {
         }
         if let WriteAction::SvnUpdate { paths, target } = action {
             return self.svn_update_fingerprint(repo, paths, target);
+        }
+        if let WriteAction::SvnReverseFile { path, change } = action {
+            if repo.item.kind != Kind::Svn {
+                return Err("Choose an SVN working copy".into());
+            }
+            let details = self.revision_details(&repo.item.id, change, None)?;
+            if !details
+                .files
+                .iter()
+                .any(|file| file.path == *path && file.action == "M")
+            {
+                return Err("Choose a file modified in this SVN revision".into());
+            }
+            return self.svn_reverse_fingerprint(repo, path, change);
         }
         if matches!(action, WriteAction::SvnCleanup) {
             if repo.item.kind != Kind::Svn {
@@ -2121,6 +2142,9 @@ impl Workbench {
         if root_property_commit(action) {
             return Ok(Some(self.svn_root_property_patch(repo)?));
         }
+        if let WriteAction::SvnReverseFile { path, change } = action {
+            return self.svn_reverse_preview(repo, path, change).map(Some);
+        }
         let (paths, staged) = match action {
             WriteAction::StageHunks { paths, .. } | WriteAction::RestoreHunks { paths, .. } => {
                 (paths, false)
@@ -2207,6 +2231,11 @@ impl Workbench {
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<()> {
+        if let WriteAction::SvnReverseFile { path, change } = action {
+            return self
+                .svn_reverse_merge(repo, path, change, false)
+                .map(|_| ());
+        }
         if let Some(reference) = self.checked_git_ref(repo, status, action)? {
             match action {
                 WriteAction::CreateReference { revision, .. } => {

@@ -85,6 +85,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnIgnore'; value: string | null }
   | { type: 'svnChangelist'; paths: string[]; name: string | null }
   | { type: 'svnUpdate'; paths: string[]; target: string }
+  | { type: 'svnReverseFile'; path: string; change: string }
   | { type: 'svnCleanup' }
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
