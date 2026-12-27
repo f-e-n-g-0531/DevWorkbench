@@ -47,6 +47,49 @@ pub struct HistoryItem {
     pub message: String,
 }
 
+#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum RefKind {
+    Branch,
+    Tag,
+}
+
+impl RefKind {
+    fn namespace(self) -> &'static str {
+        match self {
+            Self::Branch => "refs/heads/",
+            Self::Tag => "refs/tags/",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct GitReference {
+    pub name: String,
+    pub revision: String,
+    pub upstream: String,
+    pub symbolic: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SvnProperty {
+    #[serde(rename(deserialize = "@name"))]
+    pub name: String,
+    #[serde(rename(deserialize = "@encoding"), default)]
+    pub encoding: Option<String>,
+    #[serde(rename(deserialize = "$text"), default)]
+    pub value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnPathInfo {
+    revision: String,
+    relative_url: String,
+    kind: String,
+    properties: Vec<SvnProperty>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum DiffSource {
@@ -108,6 +151,19 @@ pub enum WriteAction {
         paths: Vec<String>,
         message: String,
     },
+    CreateReference {
+        kind: RefKind,
+        name: String,
+        revision: String,
+    },
+    DeleteReference {
+        kind: RefKind,
+        name: String,
+        revision: String,
+    },
+    SvnIgnore {
+        value: Option<String>,
+    },
 }
 
 impl WriteAction {
@@ -123,6 +179,9 @@ impl WriteAction {
             Self::Resolve { .. } => "resolve",
             Self::Commit { .. } => "commit",
             Self::Amend { .. } => "amend",
+            Self::CreateReference { .. } => "createReference",
+            Self::DeleteReference { .. } => "deleteReference",
+            Self::SvnIgnore { .. } => "svnIgnore",
         }
     }
 
@@ -138,6 +197,9 @@ impl WriteAction {
             | Self::Resolve { paths }
             | Self::Commit { paths, .. }
             | Self::Amend { paths, .. } => paths,
+            Self::CreateReference { .. }
+            | Self::DeleteReference { .. }
+            | Self::SvnIgnore { .. } => &[],
         }
     }
 
@@ -168,6 +230,171 @@ pub(crate) struct ApprovedWrite {
 }
 
 impl Workbench {
+    pub fn svn_path_info(&self, id: &str, path: &str) -> Result<SvnPathInfo> {
+        let repo = self.repository(id)?;
+        self.read_svn_path_info(&repo, path)
+    }
+
+    fn read_svn_path_info(&self, repo: &ScopedRepository, path: &str) -> Result<SvnPathInfo> {
+        if repo.item.kind != Kind::Svn {
+            return Err("Choose an SVN working copy".into());
+        }
+        let target = if path == "." {
+            ".@".into()
+        } else {
+            selected_path(repo, path)?;
+            svn_path(path)
+        };
+        let info = self.svn(
+            repo,
+            &["info", "--xml", "--depth", "empty", "--", &target],
+            MAX_TEXT,
+        )?;
+        let info: SvnInfo = quick_xml::de::from_str(utf8(&info)?)
+            .map_err(|_| "Unexpected SVN information format")?;
+        let properties = self.svn(
+            repo,
+            &[
+                "proplist",
+                "--verbose",
+                "--xml",
+                "--depth",
+                "empty",
+                "--",
+                &target,
+            ],
+            MAX_TEXT,
+        )?;
+        let properties: SvnProperties = quick_xml::de::from_str(utf8(&properties)?)
+            .map_err(|_| "Unexpected SVN properties format")?;
+        Ok(SvnPathInfo {
+            revision: info.entry.revision,
+            relative_url: info.entry.relative_url,
+            kind: info.entry.kind,
+            properties: properties
+                .targets
+                .into_iter()
+                .flat_map(|item| item.properties)
+                .collect(),
+        })
+    }
+
+    pub fn git_references(&self, id: &str) -> Result<Vec<GitReference>> {
+        let repo = self.repository(id)?;
+        self.read_git_refs(&repo, &["refs/heads", "refs/remotes", "refs/tags"])
+    }
+
+    fn read_git_refs(
+        &self,
+        repo: &ScopedRepository,
+        prefixes: &[&str],
+    ) -> Result<Vec<GitReference>> {
+        if repo.item.kind != Kind::Git {
+            return Err("This repository does not have Git references".into());
+        }
+        let mut arguments = vec![
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
+        ];
+        arguments.extend_from_slice(prefixes);
+        let bytes = self.git(repo, &arguments, MAX_STATUS)?;
+        utf8(&bytes)?
+            .lines()
+            .map(|line| {
+                let fields: Vec<_> = line.split('\0').collect();
+                let [name, revision, upstream, symbolic] = fields.as_slice() else {
+                    return Err("Unexpected Git reference format".into());
+                };
+                Ok(GitReference {
+                    name: (*name).into(),
+                    revision: (*revision).into(),
+                    upstream: (*upstream).into(),
+                    symbolic: !symbolic.is_empty(),
+                })
+            })
+            .collect()
+    }
+
+    fn checked_git_ref(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        action: &WriteAction,
+    ) -> Result<Option<String>> {
+        let (kind, name, revision, create) = match action {
+            WriteAction::CreateReference {
+                kind,
+                name,
+                revision,
+            } => (*kind, name, revision, true),
+            WriteAction::DeleteReference {
+                kind,
+                name,
+                revision,
+            } => (*kind, name, revision, false),
+            _ => return Ok(None),
+        };
+        if repo.item.kind != Kind::Git
+            || name.is_empty()
+            || name.len() > 255
+            || name.starts_with('-')
+            || validate_git_revision(revision).is_err()
+        {
+            return Err("Choose a valid Git reference name and full object ID".into());
+        }
+        let reference = format!("{}{name}", kind.namespace());
+        self.git(repo, &["check-ref-format", &reference], 256)
+            .map_err(|_| "Invalid Git reference name")?;
+        let mut path = repo.directory.join(".git");
+        for part in reference.split('/') {
+            path.push(part);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if is_link(&metadata) => {
+                    return Err("Linked Git references are unavailable".into());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => return Err("Cannot inspect the Git reference".into()),
+            }
+        }
+        let entries = self.read_git_refs(repo, &[&reference])?;
+        let existing = entries.iter().find(|entry| entry.name == reference);
+        if create {
+            if existing.is_some() || !entries.is_empty() {
+                return Err(
+                    "This Git reference already exists or conflicts with an existing name".into(),
+                );
+            }
+            let target = format!("{revision}^{{commit}}");
+            let commit = self.git(
+                repo,
+                &["rev-parse", "--verify", "--end-of-options", &target],
+                256,
+            )?;
+            if !utf8(&commit)?.trim().eq_ignore_ascii_case(revision) {
+                return Err("Choose the full ID of a Git commit".into());
+            }
+        } else {
+            let entry = existing
+                .filter(|entry| entry.revision == *revision && !entry.symbolic)
+                .ok_or("The Git reference changed or is symbolic")?;
+            if matches!(kind, RefKind::Branch) {
+                if name == &status.branch || repo.directory.join(".git/worktrees").exists() {
+                    return Err(
+                        "Cannot delete an active branch or a branch in a shared worktree".into(),
+                    );
+                }
+                self.git(
+                    repo,
+                    &["merge-base", "--is-ancestor", &entry.revision, "HEAD"],
+                    256,
+                )
+                .map_err(|_| "Merge the branch into the current Git commit before deleting it")?;
+            }
+        }
+        Ok(Some(reference))
+    }
+
     pub fn status(&self, id: &str) -> Result<ChangeSet> {
         self.read_status(&self.repository(id)?)
     }
@@ -638,7 +865,11 @@ impl Workbench {
             if self.selection_patch(&repo, &approved.action)?.as_ref() != Some(&patch) {
                 return Err("The selected diff hunks changed".into());
             }
-            self.apply_selection_patch(&repo, &approved.action, &patch)
+            if root_property_commit(&approved.action) {
+                self.apply_write(&repo, &status, &approved.action)
+            } else {
+                self.apply_selection_patch(&repo, &approved.action, &patch)
+            }
         } else {
             self.apply_write(&repo, &status, &approved.action)
         };
@@ -653,6 +884,43 @@ impl Workbench {
         action: &WriteAction,
     ) -> Result<[u8; 32]> {
         let paths = action.paths();
+        if let Some(reference) = self.checked_git_ref(repo, status, action)? {
+            let state = serde_json::to_vec(&(reference, action, &status.version, &status.branch))
+                .map_err(|_| "Invalid Git reference state")?;
+            return Ok(Sha256::digest(state).into());
+        }
+        if let WriteAction::SvnIgnore { value } = action {
+            if value.as_ref().is_some_and(|text| {
+                text.is_empty() || text.len() > 64 * 1024 || text.contains('\0')
+            }) {
+                return Err("Enter up to 64 KiB of SVN ignore patterns".into());
+            }
+            let info = self.read_svn_path_info(repo, ".")?;
+            if value.is_none()
+                && !info
+                    .properties
+                    .iter()
+                    .any(|property| property.name == "svn:ignore")
+            {
+                return Err("There is no repository-root svn:ignore property".into());
+            }
+            let state =
+                serde_json::to_vec(&(action, info)).map_err(|_| "Invalid SVN property state")?;
+            return Ok(Sha256::digest(state).into());
+        }
+        if root_property_commit(action) {
+            if repo.item.kind != Kind::Svn {
+                return Err("Choose an SVN working copy".into());
+            }
+            check_commit_message(action)?;
+            let patch = self.svn_root_property_patch(repo)?;
+            if patch.is_empty() {
+                return Err("No working copy root properties have changed".into());
+            }
+            let state = serde_json::to_vec(&(action, &status.version, &status.branch, patch))
+                .map_err(|_| "Invalid SVN root property state")?;
+            return Ok(Sha256::digest(state).into());
+        }
         let amend = matches!(action, WriteAction::Amend { .. });
         if amend && (repo.item.kind != Kind::Git || status.version.is_empty()) {
             return Err("Amending requires a current Git commit".into());
@@ -735,10 +1003,8 @@ impl Workbench {
                 hash.update(b"missing");
             }
         }
-        if let Some(message) = action.commit_message() {
-            if message.trim().is_empty() || message.len() > 16_384 || message.contains('\0') {
-                return Err("Enter a commit message of at most 16 KiB".into());
-            }
+        if action.commit_message().is_some() {
+            check_commit_message(action)?;
             if repo.item.kind == Kind::Git
                 && status.changes.iter().any(|item| {
                     !item.untracked && item.index != " " && !unique.contains(&item.path)
@@ -750,11 +1016,22 @@ impl Workbench {
         Ok(hash.finalize().into())
     }
 
+    fn svn_root_property_patch(&self, repo: &ScopedRepository) -> Result<Vec<u8>> {
+        self.svn(
+            repo,
+            &["diff", "--internal-diff", "--depth", "empty", "--", "."],
+            MAX_TEXT,
+        )
+    }
+
     fn selection_patch(
         &self,
         repo: &ScopedRepository,
         action: &WriteAction,
     ) -> Result<Option<Vec<u8>>> {
+        if root_property_commit(action) {
+            return Ok(Some(self.svn_root_property_patch(repo)?));
+        }
         let (paths, hunks, staged) = match action {
             WriteAction::StageHunks { paths, hunks } => (paths, hunks, false),
             WriteAction::UnstageHunks { paths, hunks } => (paths, hunks, true),
@@ -798,6 +1075,57 @@ impl Workbench {
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<()> {
+        if let Some(reference) = self.checked_git_ref(repo, status, action)? {
+            match action {
+                WriteAction::CreateReference { revision, .. } => {
+                    let absent = "0".repeat(revision.len());
+                    self.git(
+                        repo,
+                        &["update-ref", "--no-deref", &reference, revision, &absent],
+                        256,
+                    )?;
+                }
+                WriteAction::DeleteReference { revision, .. } => {
+                    self.git(
+                        repo,
+                        &["update-ref", "--no-deref", "-d", &reference, revision],
+                        256,
+                    )?;
+                }
+                _ => return Err("Unsupported Git reference operation".into()),
+            }
+            return Ok(());
+        }
+        if let WriteAction::SvnIgnore { value } = action {
+            if let Some(value) = value {
+                let mut file = tempfile::NamedTempFile::new_in(&self.root)
+                    .map_err(|_| "Cannot allocate SVN property storage")?;
+                file.write_all(value.as_bytes())
+                    .map_err(|_| "Cannot save the approved property")?;
+                let filename = display_path(file.path());
+                self.svn(
+                    repo,
+                    &[
+                        "propset",
+                        "--depth",
+                        "empty",
+                        "--file",
+                        &filename,
+                        "svn:ignore",
+                        "--",
+                        ".@",
+                    ],
+                    MAX_TEXT,
+                )?;
+            } else {
+                self.svn(
+                    repo,
+                    &["propdel", "--depth", "empty", "svn:ignore", "--", ".@"],
+                    MAX_TEXT,
+                )?;
+            }
+            return Ok(());
+        }
         if repo.item.kind == Kind::Git {
             let mut args = match action {
                 WriteAction::Stage { .. } => vec!["add", "--"],
@@ -830,7 +1158,17 @@ impl Workbench {
                 }
                 _ => return Err("Unsupported SVN operation".into()),
             };
-            let paths: Vec<_> = action.paths().iter().map(|path| svn_path(path)).collect();
+            let paths: Vec<_> = action
+                .paths()
+                .iter()
+                .map(|path| {
+                    if root_property_commit(action) {
+                        ".@".into()
+                    } else {
+                        svn_path(path)
+                    }
+                })
+                .collect();
             args.extend(paths.iter().map(String::as_str));
             self.svn(repo, &args, MAX_TEXT)?;
         }
@@ -917,6 +1255,19 @@ fn git_hook_override(root: &Path) -> OsString {
     let mut value = OsString::from("core.hooksPath=");
     value.push(display_path(&root.join("disabled-hooks")));
     value
+}
+
+fn root_property_commit(action: &WriteAction) -> bool {
+    matches!(action, WriteAction::Commit { paths, .. } if paths.as_slice() == ["."])
+}
+
+fn check_commit_message(action: &WriteAction) -> Result<()> {
+    if action.commit_message().is_some_and(|message| {
+        message.trim().is_empty() || message.len() > 16_384 || message.contains('\0')
+    }) {
+        return Err("Enter a commit message of at most 16 KiB".into());
+    }
+    Ok(())
 }
 
 fn select_patch_hunks(raw: &[u8], selected: &[usize]) -> Result<Vec<u8>> {
@@ -1111,6 +1462,33 @@ struct SvnStatus {
     targets: Vec<SvnTarget>,
     #[serde(rename = "changelist", default)]
     changelists: Vec<SvnTarget>,
+}
+
+#[derive(Deserialize)]
+struct SvnInfo {
+    entry: SvnInfoEntry,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct SvnInfoEntry {
+    #[serde(rename = "@revision")]
+    revision: String,
+    #[serde(rename = "@kind")]
+    kind: String,
+    relative_url: String,
+}
+
+#[derive(Deserialize)]
+struct SvnProperties {
+    #[serde(rename = "target", default)]
+    targets: Vec<SvnPropertyTarget>,
+}
+
+#[derive(Deserialize)]
+struct SvnPropertyTarget {
+    #[serde(rename = "property", default)]
+    properties: Vec<SvnProperty>,
 }
 
 #[derive(Deserialize)]
@@ -1575,6 +1953,78 @@ pub(crate) mod tests {
         assert_ne!(amended[0].id, history[0].id);
         assert_eq!(amended[0].message, "revised fixture commit");
 
+        let created = WriteAction::CreateReference {
+            kind: RefKind::Branch,
+            name: "fixture/review".into(),
+            revision: amended[0].id.clone(),
+        };
+        let stale = workbench.prepare_write(repo, created.clone()).unwrap();
+        run_fixture("git", &repository, &["branch", "fixture/review"]);
+        assert!(workbench.execute_write(&stale.id).is_err());
+        run_fixture("git", &repository, &["branch", "-d", "fixture/review"]);
+        stage_or_commit(&workbench, repo, created);
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::CreateReference {
+                kind: RefKind::Tag,
+                name: "fixture-tag".into(),
+                revision: amended[0].id.clone(),
+            },
+        );
+        let references = workbench.git_references(repo).unwrap();
+        assert!(
+            references
+                .iter()
+                .any(|item| item.name == "refs/heads/fixture/review"
+                    && item.revision == amended[0].id)
+        );
+        assert!(
+            references
+                .iter()
+                .any(|item| item.name == "refs/tags/fixture-tag" && item.revision == amended[0].id)
+        );
+        assert!(
+            workbench
+                .prepare_write(
+                    repo,
+                    WriteAction::DeleteReference {
+                        kind: RefKind::Branch,
+                        name: workbench.status(repo).unwrap().branch,
+                        revision: amended[0].id.clone(),
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            workbench
+                .prepare_write(
+                    repo,
+                    WriteAction::CreateReference {
+                        kind: RefKind::Branch,
+                        name: "../outside".into(),
+                        revision: amended[0].id.clone(),
+                    }
+                )
+                .is_err()
+        );
+        stage_or_commit(
+            &workbench,
+            repo,
+            WriteAction::DeleteReference {
+                kind: RefKind::Branch,
+                name: "fixture/review".into(),
+                revision: amended[0].id.clone(),
+            },
+        );
+        assert!(
+            !workbench
+                .git_references(repo)
+                .unwrap()
+                .iter()
+                .any(|item| item.name == "refs/heads/fixture/review")
+        );
+
         let initial = workbench.set_depth(&workspace.id, 0).unwrap();
         assert!(initial.repositories.is_empty());
         assert!(Workbench::open(&data_root).is_err());
@@ -1583,7 +2033,7 @@ pub(crate) mod tests {
         let restored = restarted.state(false).unwrap().current.unwrap();
         assert_eq!(restored.id, workspace.id);
         assert_eq!(restored.depth, 0);
-        assert_eq!(restarted.operations().unwrap().len(), 4);
+        assert_eq!(restarted.operations().unwrap().len(), 7);
     }
 
     #[test]
@@ -1629,7 +2079,80 @@ pub(crate) mod tests {
             workbench.comparison_paths(repo, "0", "1").unwrap(),
             ["alpha.txt"]
         );
+        let info = workbench.svn_path_info(repo, "alpha.txt").unwrap();
+        assert_eq!(info.relative_url, "^/alpha.txt");
+        assert_eq!(info.revision, "1");
+        assert_eq!(info.kind, "file");
+        assert!(workbench.svn_path_info(repo, "../alpha.txt").is_err());
+        run_fixture(
+            "svn",
+            &workspace,
+            &["update", "--non-interactive", "--depth", "empty", "."],
+        );
+        let set_ignore = || WriteAction::SvnIgnore {
+            value: Some("*.tmp\nfixture.out\n".into()),
+        };
+        let stale = workbench.prepare_write(repo, set_ignore()).unwrap();
+        run_fixture(
+            "svn",
+            &workspace,
+            &["propset", "svn:ignore", "outside-change", "."],
+        );
+        assert!(workbench.execute_write(&stale.id).is_err());
+        stage_or_commit(&workbench, repo, set_ignore());
+        let info = workbench.svn_path_info(repo, ".").unwrap();
+        let ignore = info
+            .properties
+            .iter()
+            .find(|item| item.name == "svn:ignore")
+            .unwrap();
+        assert_eq!(
+            ignore.value.lines().collect::<Vec<_>>(),
+            ["*.tmp", "fixture.out"]
+        );
+        fs::write(workspace.join("ignore.tmp"), "ignored\n").unwrap();
+        assert!(
+            !workbench
+                .status(repo)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|item| item.path == "ignore.tmp")
+        );
         fs::write(workspace.join("alpha.txt"), "updated\n").unwrap();
+        let root_commit = workbench
+            .prepare_write(
+                repo,
+                WriteAction::Commit {
+                    paths: vec![".".into()],
+                    message: "Commit only the root ignore property".into(),
+                },
+            )
+            .unwrap();
+        let patch = root_commit.patch.unwrap();
+        assert!(patch.contains("svn:ignore"));
+        assert!(!patch.contains("alpha.txt"));
+        workbench.execute_write(&root_commit.id).unwrap();
+        assert_eq!(
+            workbench.history(repo, 0).unwrap()[0].message,
+            "Commit only the root ignore property"
+        );
+        assert!(
+            workbench
+                .status(repo)
+                .unwrap()
+                .changes
+                .iter()
+                .any(|item| item.path == "alpha.txt")
+        );
+        stage_or_commit(&workbench, repo, WriteAction::SvnIgnore { value: None });
+        assert!(
+            workbench
+                .svn_path_info(repo, ".")
+                .unwrap()
+                .properties
+                .is_empty()
+        );
         let mut sides = Vec::new();
         workbench
             .preview_contents(

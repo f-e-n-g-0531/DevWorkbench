@@ -9,7 +9,9 @@ mod workspace;
 
 use std::{path::PathBuf, sync::Arc};
 
-use repository::{ChangeSet, Diff, DiffSource, HistoryItem, WriteAction, WriteApproval};
+use repository::{
+    ChangeSet, Diff, DiffSource, GitReference, HistoryItem, SvnPathInfo, WriteAction, WriteApproval,
+};
 use tauri::{Manager, State, WindowEvent};
 use workspace::{
     Navigate, Operation, PickerPage, Preferences, Result, WindowGeometry, Workbench, WorkspaceState,
@@ -111,6 +113,20 @@ async fn import_legacy(
 #[tauri::command]
 async fn repository_status(state: State<'_, Arc<Workbench>>, id: String) -> Result<ChangeSet> {
     run_local(state, move |workbench| workbench.status(&id)).await
+}
+
+#[tauri::command]
+async fn git_references(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitReference>> {
+    run_local(state, move |workbench| workbench.git_references(&id)).await
+}
+
+#[tauri::command]
+async fn svn_path_info(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    path: String,
+) -> Result<SvnPathInfo> {
+    run_local(state, move |workbench| workbench.svn_path_info(&id, &path)).await
 }
 
 #[tauri::command]
@@ -384,6 +400,8 @@ pub fn run() {
             save_export,
             import_legacy,
             repository_status,
+            git_references,
+            svn_path_info,
             repository_history,
             repository_diff,
             repository_preview,

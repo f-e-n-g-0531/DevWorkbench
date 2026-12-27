@@ -13,6 +13,8 @@ fn main() {
         "save_export",
         "import_legacy",
         "repository_status",
+        "git_references",
+        "svn_path_info",
         "repository_history",
         "repository_diff",
         "repository_preview",

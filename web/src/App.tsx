@@ -6,13 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
+import { GitReferences, SvnProperties } from './RepositoryPanel'
 import type { DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'compare' | 'tasks' | 'ai' | 'updates' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -85,6 +86,7 @@ export function App() {
   const [exportSource, setExportSource] = useState<ExportSource | null>(null)
   const [exportName, setExportName] = useState('')
   const [savedFile, setSavedFile] = useState('')
+  const [svnPropertyPath, setSvnPropertyPath] = useState('.')
   const [log, setLog] = useState<Operation[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [status, setStatus] = useState(none)
@@ -364,6 +366,9 @@ export function App() {
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
+    createReference: t('新建 Git 引用', 'Create Git reference'),
+    deleteReference: t('删除 Git 引用', 'Delete Git reference'),
+    svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
   }
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
   const hunkAction = source?.type === 'index' ? 'unstageHunks' : 'stageHunks'
@@ -395,6 +400,16 @@ export function App() {
             <button onClick={() => { setMenu(''); setPane('changes') }}>{t('查看工作区变更', 'Show changes')}</button>
             <button onClick={() => { setMenu(''); setPane('history') }}>{t('查看提交历史', 'Show history')}</button>
             <button onClick={() => { setMenu(''); setModal('compare') }}>{t('比较版本…', 'Compare revisions…')}</button>
+            {repo.kind === 'git' && <button onClick={() => { setMenu(''); setModal('gitRefs') }}>
+              {t('分支、远端引用与标签…', 'Branches, remote references and tags…')}</button>}
+            {repo.kind === 'svn' && <>
+              <button onClick={() => { setMenu(''); setSvnPropertyPath('.'); setModal('svnProperties') }}>
+                {t('工作副本信息与属性…', 'Working copy information and properties…')}</button>
+              {source?.path && <button onClick={() => {
+                if (!source.path) return
+                setMenu(''); setSvnPropertyPath(source.path); setModal('svnProperties')
+              }}>{t('当前文件信息与属性…', 'Current file information and properties…')}</button>}
+            </>}
             {repo.kind === 'git' && <>
               <button disabled={busy || !working.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: working.map(change => change.path) }) }}>{t('暂存全部待暂存文件…', 'Stage all working changes…')}</button>
               <button disabled={busy || !trackedWorking.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: trackedWorking.map(change => change.path) }) }}>{t('仅暂存已跟踪文件…', 'Stage tracked files only…')}</button>
@@ -630,11 +645,23 @@ export function App() {
           <button className="primary" type="submit">{t('核对提交范围', 'Review commit scope')}</button></div>
       </form>
     </Dialog>}
+    {modal === 'gitRefs' && repo?.kind === 'git' && <Dialog title={t('Git 引用', 'Git references')} onClose={close} closeLabel={cancelLabel}>
+      <GitReferences id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
+        branch={status.branch} version={status.version}/>
+    </Dialog>}
+    {modal === 'svnProperties' && repo?.kind === 'svn' && <Dialog title={t('SVN 信息与属性', 'SVN information and properties')} onClose={close} closeLabel={cancelLabel}>
+      <SvnProperties id={repo.id} path={svnPropertyPath} t={t} onError={report} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
     {approval && <Dialog title={actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
       <div className="confirmation">
         <p>{approval.repository}</p>
         <code>{approval.version || t('尚无提交', 'No commits yet')}</code>
-        <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>
+        {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
+        {'revision' in approval.action && <p><code>{approval.action.kind === 'branch' ? 'refs/heads/' : 'refs/tags/'}{approval.action.name} · {approval.action.revision}</code></p>}
+        {approval.action.type === 'svnIgnore' && <>
+          <p><code>./ · svn:ignore</code></p>
+          {approval.action.value === null ? <p>{t('删除此属性', 'Remove this property')}</p> : <pre>{approval.action.value}</pre>}
+        </>}
         {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
         {approval.patch && <pre className="approved-patch">{approval.patch}</pre>}
       </div>

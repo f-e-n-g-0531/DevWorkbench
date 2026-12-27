@@ -33,6 +33,12 @@ export interface Change {
 }
 export interface ChangeSet { changes: Change[]; version: string; branch: string }
 export interface HistoryItem { id: string; author: string; date: string; message: string }
+export type RefKind = 'branch' | 'tag'
+export interface GitReference { name: string; revision: string; upstream: string; symbolic: boolean }
+export interface SvnPathInfo {
+  revision: string; relativeUrl: string; kind: string
+  properties: { name: string; value: string; encoding: string | null }[]
+}
 export type DiffSource = { type: 'index' | 'worktree'; path: string }
   | { type: 'compare'; base: string; target: string; path?: string }
 export interface Diff { text: string; encoding: string; sha256?: string }
@@ -48,6 +54,8 @@ export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
+  | { type: 'createReference' | 'deleteReference'; kind: RefKind; name: string; revision: string }
+  | { type: 'svnIgnore'; value: string | null }
 export interface WriteApproval { id: string; repository: string; action: WriteAction; version: string; patch: string | null }
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
@@ -111,6 +119,8 @@ export const api = {
   savePreferences: (value: Preferences) => invoke<void>('save_preferences', { value }),
   log: () => invoke<Operation[]>('operation_log'),
   status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
+  gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
+  svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),
   history: (id: string, offset: number) => invoke<HistoryItem[]>('repository_history', { id, offset }),
   diff: (id: string, source: DiffSource) => invoke<Diff>('repository_diff', { id, source }),
   preview: (id: string, source: DiffSource, encoding: TextEncoding) =>
