@@ -60,6 +60,13 @@ pub struct Evidence {
     pub body: String,
 }
 
+#[derive(Serialize)]
+pub struct SnapshotInfo {
+    definition: Capture,
+    length: usize,
+    sha256: String,
+}
+
 pub(crate) fn recover(database: &rusqlite::Connection) -> Result<()> {
     database.execute_batch(
         "CREATE TABLE IF NOT EXISTS task(
@@ -223,6 +230,17 @@ impl Workbench {
         })
     }
 
+    pub fn read_capture_snapshot(&self, workspace: &str, id: &str) -> Result<SnapshotInfo> {
+        self.require_current(workspace)?;
+        validate_uuid(id)?;
+        let (snapshot, length, sha256) = self.verified_capture_snapshot(workspace, id)?;
+        Ok(SnapshotInfo {
+            definition: snapshot.definition,
+            length,
+            sha256,
+        })
+    }
+
     pub(crate) fn verified_evidence(
         &self,
         workspace: &str,
@@ -294,22 +312,44 @@ impl Workbench {
         Ok(next)
     }
 
-    fn capture_body(&self, id: &str, input: &str) -> Result<Vec<u8>> {
-        let capture: Capture = serde_json::from_str(input).map_err(|_| "Invalid capture scope")?;
-        let (length, sha256, snapshot): (i64, String, Vec<u8>) = self.db()?.query_row(
-            "SELECT length,sha256,body FROM capture_snapshot WHERE task=?1 AND length(body)<=?2",
-            params![id, MAX_SNAPSHOT as i64],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional().map_err(database_error)?.ok_or("Capture snapshot is missing or oversized")?;
-        if snapshot.len() as i64 != length || format!("{:x}", Sha256::digest(&snapshot)) != sha256 {
+    fn verified_capture_snapshot(
+        &self,
+        workspace: &str,
+        id: &str,
+    ) -> Result<(CaptureSnapshot, usize, String)> {
+        let (length, sha256, snapshot, input): (i64, String, Vec<u8>, String) = self
+            .db()?
+            .query_row(
+                "SELECT snapshot.length,snapshot.sha256,snapshot.body,task.input
+             FROM capture_snapshot AS snapshot JOIN task ON task.id=snapshot.task
+             WHERE task.id=?1 AND task.workspace=?2 AND length(snapshot.body)<=?3",
+                params![id, workspace, MAX_SNAPSHOT as i64],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(database_error)?
+            .ok_or("Capture snapshot is missing or oversized")?;
+        let bytes = snapshot.len();
+        if bytes as i64 != length || format!("{:x}", Sha256::digest(&snapshot)) != sha256 {
             return Err("Capture snapshot length or digest does not match".into());
         }
+        let capture: Capture = serde_json::from_str(&input).map_err(|_| "Invalid capture scope")?;
         let snapshot: CaptureSnapshot =
             serde_json::from_slice(&snapshot).map_err(|_| "Invalid capture snapshot")?;
         if snapshot.definition != capture
             || snapshot.repository.item.id != capture.repository_id
             || capture.id != id
+            || capture.workspace_id != workspace
         {
+            return Err("The task input does not match its snapshot".into());
+        }
+        Ok((snapshot, bytes, sha256))
+    }
+
+    fn capture_body(&self, id: &str, input: &str) -> Result<Vec<u8>> {
+        let capture: Capture = serde_json::from_str(input).map_err(|_| "Invalid capture scope")?;
+        let (snapshot, _, _) = self.verified_capture_snapshot(&capture.workspace_id, id)?;
+        if snapshot.definition != capture {
             return Err("The task input does not match its snapshot".into());
         }
         let _mutations = self
@@ -467,11 +507,39 @@ mod tests {
                 [&damaged.id],
             )
             .unwrap();
-        application.open_workspace(&other).unwrap();
+        let snapshot = application
+            .read_capture_snapshot(&workspace.id, &good.id)
+            .unwrap();
+        assert!(snapshot.definition == good);
+        assert!(snapshot.length > 0);
+        assert_eq!(snapshot.sha256.len(), 64);
+        assert!(
+            application
+                .read_capture_snapshot(&workspace.id, &damaged.id)
+                .is_err()
+        );
+        let other_workspace = application.open_workspace(&other).unwrap().current.unwrap();
+        assert!(
+            application
+                .read_capture_snapshot(&workspace.id, &good.id)
+                .is_err()
+        );
+        assert!(
+            application
+                .read_capture_snapshot(&other_workspace.id, &good.id)
+                .is_err()
+        );
         drop(worker);
         application.drain_queue().unwrap();
         assert!(application.read_evidence(&workspace.id, &good.id).is_err());
         application.reopen(&workspace.id).unwrap();
+        assert_eq!(
+            application
+                .read_capture_snapshot(&workspace.id, &good.id)
+                .unwrap()
+                .sha256,
+            snapshot.sha256
+        );
         let evidence = application.read_evidence(&workspace.id, &good.id).unwrap();
         assert!(evidence.body.contains("+second"));
         let tasks = application.tasks(&workspace.id).unwrap();

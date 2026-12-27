@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
-  type WriteApproval, type Task, type ExportSource } from './protocol'
+  type WriteApproval, type Task, type ExportSource, type SnapshotInfo } from './protocol'
 import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
@@ -16,6 +16,28 @@ const none: ChangeSet = { changes: [], version: '', branch: '' }
 type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
+
+function CaptureSnapshotView({ workspaceId, id, t }: { workspaceId: string; id: string; t: Translate }) {
+  const [snapshot, setSnapshot] = useState<SnapshotInfo | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let current = true
+    void api.captureSnapshot(workspaceId, id).then(
+      value => { if (current) setSnapshot(value) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [workspaceId, id])
+  if (error) return <p className="error-text" role="alert">{error}</p>
+  if (!snapshot) return <p role="status">{t('正在校验快照…', 'Verifying snapshot…')}</p>
+  return <div className="confirmation">
+    <p>{t('基线 A', 'Base A')} <code>{snapshot.definition.base}</code></p>
+    <p>{t('目标 B', 'Target B')} <code>{snapshot.definition.target}</code></p>
+    <p>{t('路径范围', 'Path scope')} <code>{snapshot.definition.path ?? t('整个仓库', 'Entire repository')}</code></p>
+    <p>{snapshot.length} {t('字节', 'bytes')}</p>
+    <p>SHA-256 <code>{snapshot.sha256}</code></p>
+  </div>
+}
 
 function Dialog({ title, children, onClose, closeLabel }: {
   title: string; children: ReactNode; onClose: () => void; closeLabel: string
@@ -122,6 +144,7 @@ export function App() {
   const [svnPropertyPath, setSvnPropertyPath] = useState('.')
   const [log, setLog] = useState<Operation[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
+  const [snapshotTask, setSnapshotTask] = useState<string | null>(null)
   const [status, setStatus] = useState(none)
   const [selection, setSelection] = useState<string[]>([])
   const [indexSelection, setIndexSelection] = useState<string[]>([])
@@ -225,6 +248,7 @@ export function App() {
   }, [repoId, pane, offset, historyPath])
   useEffect(() => {
     const id = workspace.current?.id
+    setSnapshotTask(null)
     if (!id || modal !== 'tasks') return
     let live = true
     const refresh = () => void api.tasks(id).then(
@@ -724,6 +748,13 @@ export function App() {
           <strong>{task.id.slice(0, 12)} · {task.state} · {task.progress}%</strong>
           {task.resultUnknown && <span>{t('中断前结果未知', 'Outcome before interruption is unknown')}</span>}
           {task.message && <span>{task.message}</span>}
+          {workspace.current && <>
+            <button aria-expanded={snapshotTask === task.id}
+              onClick={() => setSnapshotTask(previous => previous === task.id ? null : task.id)}>
+              {t('校验并查看快照', 'Verify and view snapshot')}</button>
+            {snapshotTask === task.id &&
+              <CaptureSnapshotView key={workspace.current.id + task.id} workspaceId={workspace.current.id} id={task.id} t={t}/>}
+          </>}
           {task.evidenceId && <button onClick={() => task.evidenceId && void viewEvidence(task.evidenceId)}>
             {t('查看已校验的证据', 'View verified evidence')}</button>}
           {workspace.current && ['queued', 'running'].includes(task.state) && <button onClick={() => {

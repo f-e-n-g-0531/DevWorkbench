@@ -31,6 +31,7 @@ fn main() {
         "list_tasks",
         "cancel_capture",
         "read_evidence",
+        "read_capture_snapshot",
         "ai_configuration",
         "save_ai_configuration",
         "list_ai_models",

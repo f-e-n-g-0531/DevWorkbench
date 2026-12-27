@@ -33,6 +33,7 @@
     "allow-list-tasks",
     "allow-cancel-capture",
     "allow-read-evidence",
+    "allow-read-capture-snapshot",
     "allow-ai-configuration",
     "allow-save-ai-configuration",
     "allow-list-ai-models",

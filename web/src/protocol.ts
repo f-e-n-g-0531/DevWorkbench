@@ -97,7 +97,8 @@ export interface Task {
   resultUnknown: boolean
   message?: string
 }
-export interface Evidence { definition: Capture; length: number; sha256: string; body: string }
+export interface SnapshotInfo { definition: Capture; length: number; sha256: string }
+export interface Evidence extends SnapshotInfo { body: string }
 export interface AiSettings {
   endpoint: string
   protocol: 'chatCompletions' | 'responses' | 'messages'
@@ -165,6 +166,7 @@ export const api = {
   tasks: (workspaceId: string) => invoke<Task[]>('list_tasks', { workspaceId }),
   cancelCapture: (workspaceId: string, id: string) => invoke<void>('cancel_capture', { workspaceId, id }),
   evidence: (workspaceId: string, id: string) => invoke<Evidence>('read_evidence', { workspaceId, id }),
+  captureSnapshot: (workspaceId: string, id: string) => invoke<SnapshotInfo>('read_capture_snapshot', { workspaceId, id }),
   aiConfiguration: () => invoke<{ settings: AiSettings | null; hasToken: boolean }>('ai_configuration'),
   saveAiConfiguration: (value: AiSettings, token: string | null) =>
     invoke<void>('save_ai_configuration', { value, token }),

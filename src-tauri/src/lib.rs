@@ -323,6 +323,18 @@ async fn read_evidence(
     .await
 }
 
+#[tauri::command]
+async fn read_capture_snapshot(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+    id: String,
+) -> Result<tasks::SnapshotInfo> {
+    run_local(state, move |workbench| {
+        workbench.read_capture_snapshot(&workspace_id, &id)
+    })
+    .await
+}
+
 fn restore_window(window: &tauri::WebviewWindow, workbench: &Workbench) -> tauri::Result<()> {
     if let Ok(Some(geometry)) = workbench.setting::<WindowGeometry>("window") {
         if let Some(monitor) =
@@ -511,6 +523,7 @@ pub fn run() {
             list_tasks,
             cancel_capture,
             read_evidence,
+            read_capture_snapshot,
             ai_configuration,
             save_ai_configuration,
             list_ai_models,
