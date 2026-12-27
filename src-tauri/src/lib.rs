@@ -183,6 +183,32 @@ async fn git_conflict_preview(
 }
 
 #[tauri::command]
+async fn git_tree(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    revision: String,
+    directory: String,
+) -> Result<repository::GitTreeListing> {
+    run_local(state, move |workbench| {
+        workbench.git_tree(&id, &revision, &directory)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_tree_preview(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    revision: String,
+    path: String,
+) -> Result<preview::PreviewSide> {
+    run_local(state, move |workbench| {
+        workbench.git_tree_preview(&id, &revision, &path)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn git_file_blame(
     state: State<'_, Arc<Workbench>>,
     id: String,
@@ -542,6 +568,8 @@ pub fn run() {
             git_stashes,
             git_head_log,
             git_conflict_preview,
+            git_tree,
+            git_tree_preview,
             git_file_blame,
             svn_path_info,
             svn_list,

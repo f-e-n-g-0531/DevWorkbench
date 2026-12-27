@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, GitReferences, GitStashes, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, GitReferences, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -893,9 +893,14 @@ export function App() {
       </form>
     </Dialog>}
     {modal === 'revision' && revision && repo && <Dialog title={t('版本详情', 'Revision details')} onClose={close} closeLabel={cancelLabel}>
-      <RevisionPanel id={repo.id} item={revision} kind={repo.kind} t={t} onError={report} onCompare={(base, target, path) => {
+      <RevisionPanel id={repo.id} item={revision} kind={repo.kind} t={t} onError={report}
+        onBrowseTree={() => setModal('gitTree')} onCompare={(base, target, path) => {
         setBase(base); setTarget(target); setSource({ type: 'compare', base, target, path }); setFilePreview(false); close()
       }}/>
+    </Dialog>}
+    {modal === 'gitTree' && revision && repo?.kind === 'git' && <Dialog title={t('Git 文件树', 'Git file tree')} onClose={close} closeLabel={cancelLabel}>
+      <GitTree key={repo.id + '/' + revision.id} id={repo.id} revision={revision.id} t={t}
+        onExport={source => void openPicker(null, source)}/>
     </Dialog>}
     {approval && <Dialog title={approval.action.type === 'editLines'
       ? lineActionTitle(approval.action.operation)

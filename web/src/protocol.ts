@@ -38,6 +38,7 @@ export interface HistoryItem { id: string; author: string; date: string; message
 export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
 export type RefKind = 'branch' | 'tag'
 export interface GitReference { name: string; revision: string; upstream: string; symbolic: boolean }
+export interface GitTreeListing { entries: { name: string; kind: 'directory' | 'file' | 'link' | 'submodule' }[]; truncated: boolean }
 export interface SvnPathInfo {
   revision: string; relativeUrl: string; kind: string; hasLock: boolean
   properties: { name: string; value: string; encoding: string | null }[]
@@ -156,6 +157,8 @@ export const api = {
   gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
   gitConflictPreview: (id: string, path: string, side: ConflictSide) =>
     invoke<{ object: string; file: FileSide } | null>('git_conflict_preview', { id, path, side }),
+  gitTree: (id: string, revision: string, directory: string) => invoke<GitTreeListing>('git_tree', { id, revision, directory }),
+  gitTreePreview: (id: string, revision: string, path: string) => invoke<FileSide>('git_tree_preview', { id, revision, path }),
   gitFileBlame: (id: string, revision: string, path: string) =>
     invoke<Diff>('git_file_blame', { id, revision, path }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),

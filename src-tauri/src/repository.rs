@@ -107,6 +107,18 @@ pub struct GitHeadMovement {
     action: String,
 }
 
+#[derive(Serialize)]
+pub struct GitTreeListing {
+    entries: Vec<GitTreeEntry>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct GitTreeEntry {
+    name: String,
+    kind: &'static str,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct SvnProperty {
     #[serde(rename(deserialize = "@name"))]
@@ -529,6 +541,53 @@ impl Workbench {
                 })
             })
             .collect()
+    }
+
+    pub fn git_tree(&self, id: &str, revision: &str, directory: &str) -> Result<GitTreeListing> {
+        const MAX_ENTRIES: usize = 4_096;
+        let repo = self.repository(id)?;
+        self.require_git_commit(&repo, revision)?;
+        let tree = if directory.is_empty() {
+            revision.to_owned()
+        } else {
+            relative_path(directory)?;
+            format!("{revision}:{directory}")
+        };
+        let raw = self.git(
+            &repo,
+            &["ls-tree", "-z", "--full-tree", &tree, "--"],
+            MAX_TEXT,
+        )?;
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        for record in raw
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let Ok(record) = std::str::from_utf8(record) else {
+                continue;
+            };
+            let (metadata, name) = record.split_once('\t').ok_or("Invalid Git tree entry")?;
+            if name.contains('/') || relative_path(name).is_err() {
+                continue;
+            }
+            let kind = match metadata.split_ascii_whitespace().next() {
+                Some("040000") => "directory",
+                Some("100644" | "100755") => "file",
+                Some("120000") => "link",
+                Some("160000") => "submodule",
+                _ => return Err("Unknown Git tree entry mode".into()),
+            };
+            if entries.len() >= MAX_ENTRIES {
+                truncated = true;
+                break;
+            }
+            entries.push(GitTreeEntry {
+                name: name.into(),
+                kind,
+            });
+        }
+        Ok(GitTreeListing { entries, truncated })
     }
 
     fn read_git_refs(
@@ -1266,17 +1325,22 @@ impl Workbench {
         path: &str,
         maximum: usize,
     ) -> Result<Vec<u8>> {
+        relative_path(path)?;
+        self.require_git_commit(repo, revision)?;
+        self.git_file_at(repo, path, Some(revision), maximum)?
+            .ok_or_else(|| "No file exists at the selected Git revision".into())
+    }
+
+    fn require_git_commit(&self, repo: &ScopedRepository, revision: &str) -> Result<()> {
         if repo.item.kind != Kind::Git {
             return Err("Choose a Git repository".into());
         }
-        relative_path(path)?;
         validate_git_revision(revision)?;
         let kind = self.git(repo, &["cat-file", "-t", revision], 64)?;
         if kind != b"commit\n" && kind != b"commit\r\n" {
-            return Err("Choose a Git commit for the file".into());
+            return Err("Choose a Git commit".into());
         }
-        self.git_file_at(repo, path, Some(revision), maximum)?
-            .ok_or_else(|| "No file exists at the selected Git revision".into())
+        Ok(())
     }
 
     pub fn git_file_blame(&self, id: &str, revision: &str, path: &str) -> Result<Diff> {
@@ -2930,6 +2994,64 @@ pub(crate) mod tests {
             workbench.execute_write(&approved.id).is_err(),
             "approval may be consumed once"
         );
+    }
+
+    #[test]
+    fn git_tree_reads_a_fixed_commit_without_using_working_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let directory = "paths [here]";
+        let filename = "example.txt";
+        let path = format!("{directory}/{filename}");
+        fs::create_dir(root.join(directory)).unwrap();
+        fs::write(root.join(&path), "stored file\n").unwrap();
+        run_fixture("git", &root, &["add", "--", &path]);
+        run_fixture("git", &root, &["commit", "-m", "initial"]);
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = wb.open_workspace(&root).unwrap();
+        let id = &opened.repositories[0].id;
+        let first = wb.status(id).unwrap().version;
+        let gitlink = format!("160000,{first},dependency");
+        run_fixture(
+            "git",
+            &root,
+            &["update-index", "--add", "--cacheinfo", &gitlink],
+        );
+        run_fixture("git", &root, &["commit", "-m", "record dependency"]);
+        let version = wb.status(id).unwrap().version;
+        fs::write(root.join(&path), "changed without commit\n").unwrap();
+
+        let listing = wb.git_tree(id, &version, "").unwrap();
+        assert!(
+            listing
+                .entries
+                .iter()
+                .any(|entry| entry.name == directory && entry.kind == "directory")
+        );
+        assert!(
+            listing
+                .entries
+                .iter()
+                .any(|entry| entry.name == "dependency" && entry.kind == "submodule")
+        );
+        assert_eq!(wb.git_tree(id, &first, "").unwrap().entries.len(), 1);
+        let nested = wb.git_tree(id, &version, directory).unwrap();
+        assert_eq!(nested.entries[0].name, filename);
+        assert_eq!(nested.entries[0].kind, "file");
+        let preview =
+            serde_json::to_value(wb.git_tree_preview(id, &version, &path).unwrap()).unwrap();
+        assert_eq!(preview["content"]["text"], "stored file\n");
+        assert!(wb.git_tree_preview(id, &version, "dependency").is_err());
+        assert!(wb.git_tree(id, &version, "../outside").is_err());
+        assert!(wb.git_tree(id, "HEAD", "").is_err());
     }
 
     #[test]

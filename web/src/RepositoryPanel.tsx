@@ -146,9 +146,79 @@ export function GitConflict({ id, path, t, onPrepare }: Pick<Common, 'id' | 't' 
   </div>
 }
 
-export function RevisionPanel({ id, item, kind, t, onError, onCompare }: {
+export function GitTree({ id, revision, t, onExport }: {
+  id: string; revision: string; t: Translate; onExport: (source: ExportSource) => void
+}) {
+  const [directory, setDirectory] = useState('')
+  const [listing, setListing] = useState<Awaited<ReturnType<typeof api.gitTree>>>()
+  const [path, setPath] = useState('')
+  const [file, setFile] = useState<FileSide>()
+  const [error, setError] = useState('')
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(150)
+  useEffect(() => {
+    let current = true
+    void api.gitTree(id, revision, directory).then(
+      data => { if (current) setListing(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id, revision, directory])
+  useEffect(() => {
+    if (!path) return
+    let current = true
+    void api.gitTreePreview(id, revision, path).then(
+      data => { if (current) setFile(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id, revision, path])
+
+  function navigate(next: string) {
+    setDirectory(next); setListing(undefined); setPath(''); setFile(undefined); setError('')
+    setFilter(''); setLimit(150)
+  }
+
+  const matches = listing?.entries.filter(entry => entry.name.toLowerCase().includes(filter.toLowerCase())) ?? []
+  const loading = !error && (!listing || (path !== '' && !file))
+  return <div className="repository-panel">
+    <p><code title={revision}>{revision.slice(0, 12)}</code> · <code>/{directory}</code></p>
+    <button disabled={!directory || loading} onClick={() => navigate(directory.split('/').slice(0, -1).join('/'))}>
+      {t('上一级', 'Parent directory')}
+    </button>
+    {listing && <>
+      <label className="field">{t('筛选目录条目', 'Filter directory entries')}
+        <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
+      </label>
+      <div className="scroll-list">
+        {matches.slice(0, limit).map(entry => <div key={entry.name} className="reference-row">
+          {entry.kind === 'file' || entry.kind === 'directory' ? <button disabled={loading} onClick={() => {
+            const next = directory ? directory + '/' + entry.name : entry.name
+            if (entry.kind === 'directory') navigate(next)
+            else if (next !== path) { setPath(next); setFile(undefined); setError('') }
+          }}>{entry.name}{entry.kind === 'directory' ? '/' : ''}</button> :
+            <span>{entry.name} · {entry.kind === 'link' ? t('符号链接', 'Symbolic link') : t('子模块', 'Submodule')}</span>}
+        </div>)}
+        {!matches.length && <p>{t('没有匹配条目', 'No matching entries')}</p>}
+        {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
+        {listing.truncated && <p>{t('目录超过显示上限。', 'This directory exceeds the display limit.')}</p>}
+      </div>
+    </>}
+    {loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {file && <>
+      <button onClick={() => onExport({ type: 'gitFile', repositoryId: id, revision, path, sha256: file.sha256 })}>
+        {t('另存选中文件…', 'Save selected file as…')}
+      </button>
+      <FilePreviewSide title={path} side={file} t={t}/>
+    </>}
+  </div>
+}
+
+export function RevisionPanel({ id, item, kind, t, onError, onCompare, onBrowseTree }: {
   id: string; item: HistoryItem; kind: Kind; t: Translate
   onError: (reason: unknown) => void; onCompare: (base: string, target: string, path?: string) => void
+  onBrowseTree: () => void
 }) {
   const [data, setData] = useState<RevisionDetails | null>(null)
   const [parent, setParent] = useState<string>()
@@ -167,6 +237,7 @@ export function RevisionPanel({ id, item, kind, t, onError, onCompare }: {
   return <div className="repository-panel">
     <p><code>{item.id}</code> · {item.author} · {item.date}</p>
     <pre>{item.message}</pre>
+    {kind === 'git' && <button onClick={onBrowseTree}>{t('浏览文件树…', 'Browse file tree…')}</button>}
     {data && data.parents.length > 1 && <label className="field">{t('对比父提交', 'Compare parent')}
       <select value={base} onChange={event => { setLoading(true); setLimit(150); setParent(event.target.value) }}>
         {data.parents.map((value, index) => <option key={value} value={value}>{index + 1} · {value}</option>)}

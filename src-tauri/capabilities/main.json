@@ -22,6 +22,8 @@
     "allow-git-stashes",
     "allow-git-head-log",
     "allow-git-conflict-preview",
+    "allow-git-tree",
+    "allow-git-tree-preview",
     "allow-git-file-blame",
     "allow-svn-path-info",
     "allow-svn-list",

@@ -84,6 +84,15 @@ struct ArchiveEntry {
 }
 
 impl Workbench {
+    pub fn git_tree_preview(&self, id: &str, revision: &str, path: &str) -> Result<PreviewSide> {
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
+        let bytes = self.git_revision_file(id, revision, path, MAX_BYTES)?;
+        PreviewSide::read(path, &bytes, TextEncoding::Auto)
+    }
+
     pub fn git_conflict_preview(
         &self,
         id: &str,
