@@ -19,6 +19,7 @@
     "allow-repository-ignored-paths",
     "allow-launch-repository-tool",
     "allow-git-references",
+    "allow-git-stashes",
     "allow-git-file-blame",
     "allow-svn-path-info",
     "allow-svn-list",

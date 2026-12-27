@@ -65,6 +65,7 @@ export interface FileSide { bytes: number; sha256: string; content: FileContent 
 export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'restoreHistoricalFile'; path: string; source: string; sha256: string }
+  | { type: 'stashSelected'; paths: string[]; message: string }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
   | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }
@@ -148,6 +149,7 @@ export const api = {
   ignoredPaths: (id: string) => invoke<{ paths: string[]; truncated: boolean }>('repository_ignored_paths', { id }),
   launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
+  gitStashes: (id: string) => invoke<{ revision: string; base: string; subject: string }[]>('git_stashes', { id }),
   gitFileBlame: (id: string, revision: string, path: string) =>
     invoke<Diff>('git_file_blame', { id, revision, path }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),

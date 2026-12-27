@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitReferences, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnWorkingFile } from './RepositoryPanel'
+import { GitReferences, GitStashes, IgnoredPaths, RevisionPanel, SvnBrowser, SvnProperties, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitStashes' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -459,6 +459,7 @@ export function App() {
     switchBranch: t('切换 Git 分支', 'Switch Git branch'),
     renameBranch: t('重命名 Git 分支', 'Rename Git branch'),
     setUpstream: t('设置 Git 分支上游', 'Configure Git branch upstream'),
+    stashSelected: t('贮藏所选 Git 文件', 'Stash selected Git files'),
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
     svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
     svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
@@ -520,6 +521,7 @@ export function App() {
               }}>{t('查看文件属性与锁…', 'Inspect file properties and lock…')}</button>
             </>}
             {repo.kind === 'git' && <>
+              <button onClick={() => { setMenu(''); setModal('gitStashes') }}>{t('贮藏…', 'Stashes…')}</button>
               <button disabled={busy || !working.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: working.map(change => change.path) }) }}>{t('暂存全部待暂存文件…', 'Stage all working changes…')}</button>
               <button disabled={busy || !trackedWorking.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: trackedWorking.map(change => change.path) }) }}>{t('仅暂存已跟踪文件…', 'Stage tracked files only…')}</button>
               <button disabled={busy || !staged.length} onClick={() => { setMenu(''); void prepare({ type: 'unstage', paths: staged.map(change => change.path) }) }}>{t('取消全部暂存…', 'Unstage all…')}</button>
@@ -807,6 +809,13 @@ export function App() {
     {modal === 'ignoredPaths' && repo && <Dialog title={t('忽略项', 'Ignored paths')} onClose={close} closeLabel={cancelLabel}>
       <IgnoredPaths key={repo.id} id={repo.id} t={t}/>
     </Dialog>}
+    {modal === 'gitStashes' && repo?.kind === 'git' && <Dialog title={t('Git 贮藏', 'Git stashes')} onClose={close} closeLabel={cancelLabel}>
+      <GitStashes key={repo.id} id={repo.id} t={t} paths={!staged.length && !busy && selection.every(path =>
+        trackedWorking.some(change => change.path === path && change.worktree === 'M' && !change.conflicted))
+        ? selection : []} onPrepare={action => void prepare(action)} onCompare={(base, target) => {
+          setBase(base); setTarget(target); setSource({ type: 'compare', base, target }); setFilePreview(false); close()
+        }}/>
+    </Dialog>}
     {modal === 'svnProperties' && repo?.kind === 'svn' && <Dialog title={t('SVN 信息与属性', 'SVN information and properties')} onClose={close} closeLabel={cancelLabel}>
       {svnPropertyPath === '.'
         ? <SvnProperties id={repo.id} path="." t={t} onError={report} onPrepare={action => void prepare(action)}/>
@@ -872,6 +881,10 @@ export function App() {
         </>}
         {approval.action.type === 'stopTracking' && <p>{t('保留磁盘上的文件，并在 Git 暂存区记录删除。',
           'Keep the files on disk and stage their removal from Git.')}</p>}
+        {approval.action.type === 'stashSelected' && <>
+          <p>{t('保存所选文件的改动，并将这些工作文件还原到当前提交。', 'Save the selected edits and restore these working files to the current commit.')}</p>
+          <pre>{approval.action.message}</pre>
+        </>}
         {'revision' in approval.action && <p><code>{
           approval.action.type === 'switchBranch' || approval.action.type === 'renameBranch'
             || approval.action.type === 'setUpstream'

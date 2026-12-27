@@ -17,6 +17,7 @@ fn main() {
         "repository_ignored_paths",
         "launch_repository_tool",
         "git_references",
+        "git_stashes",
         "git_file_blame",
         "svn_path_info",
         "svn_list",

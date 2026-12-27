@@ -93,6 +93,13 @@ pub struct GitReference {
     pub symbolic: bool,
 }
 
+#[derive(Serialize)]
+pub struct GitStash {
+    revision: String,
+    base: String,
+    subject: String,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct SvnProperty {
     #[serde(rename(deserialize = "@name"))]
@@ -175,6 +182,10 @@ pub enum WriteAction {
     },
     StopTracking {
         paths: Vec<String>,
+    },
+    StashSelected {
+        paths: Vec<String>,
+        message: String,
     },
     Add {
         paths: Vec<String>,
@@ -267,6 +278,7 @@ impl WriteAction {
             Self::RestoreWorktree { .. } => "restoreWorktree",
             Self::RestoreHistoricalFile { .. } => "restoreHistoricalFile",
             Self::StopTracking { .. } => "stopTracking",
+            Self::StashSelected { .. } => "stashSelected",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
             Self::Resolve { .. } => "resolve",
@@ -295,6 +307,7 @@ impl WriteAction {
             | Self::EditLines { paths, .. }
             | Self::RestoreWorktree { paths }
             | Self::StopTracking { paths }
+            | Self::StashSelected { paths, .. }
             | Self::Add { paths }
             | Self::Revert { paths }
             | Self::Resolve { paths }
@@ -396,6 +409,39 @@ impl Workbench {
     pub fn git_references(&self, id: &str) -> Result<Vec<GitReference>> {
         let repo = self.repository(id)?;
         self.read_git_refs(&repo, &["refs/heads", "refs/remotes", "refs/tags"])
+    }
+
+    pub fn git_stashes(&self, id: &str) -> Result<Vec<GitStash>> {
+        let repo = self.repository(id)?;
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        normal_git_metadata(&repo.directory, "refs/stash")?;
+        normal_git_metadata(&repo.directory, "logs/refs/stash")?;
+        let raw = self.git(
+            &repo,
+            &["stash", "list", "-n", "100", "--format=%H%x09%P%x09%gs"],
+            MAX_TEXT,
+        )?;
+        utf8(&raw)?
+            .lines()
+            .map(|line| {
+                let mut fields = line.splitn(3, '\t');
+                let revision = fields.next().ok_or("Invalid Git stash object")?;
+                let base = fields
+                    .next()
+                    .and_then(|parents| parents.split_ascii_whitespace().next())
+                    .ok_or("Invalid Git stash base")?;
+                let subject = fields.next().ok_or("Invalid Git stash subject")?;
+                validate_git_revision(revision)?;
+                validate_git_revision(base)?;
+                Ok(GitStash {
+                    revision: revision.into(),
+                    base: base.into(),
+                    subject: subject.into(),
+                })
+            })
+            .collect()
     }
 
     fn read_git_refs(
@@ -1554,6 +1600,22 @@ impl Workbench {
         if (paths.is_empty() && !amend) || paths.len() > MAX_SELECTION {
             return Err("Select between 1 and 256 changed files".into());
         }
+        if let WriteAction::StashSelected { message, .. } = action {
+            if repo.item.kind != Kind::Git
+                || validate_git_revision(&status.version).is_err()
+                || status
+                    .changes
+                    .iter()
+                    .any(|change| !change.untracked && (change.index != " " || change.conflicted))
+            {
+                return Err("Stashing selected files requires a Git commit and an empty, unconflicted index".into());
+            }
+            if message.is_empty() || message.len() > 256 || message.chars().any(char::is_control) {
+                return Err("Enter a stash message of up to 256 bytes on one line".into());
+            }
+            normal_git_metadata(&repo.directory, "refs/stash")?;
+            normal_git_metadata(&repo.directory, "logs/refs/stash")?;
+        }
         if let WriteAction::SvnChangelist { name, .. } = action {
             if repo.item.kind != Kind::Svn
                 || name.as_ref().is_some_and(|name| {
@@ -1669,13 +1731,18 @@ impl Workbench {
                 ) => !change.conflicted && !change.untracked && change.index == "M",
                 (
                     Kind::Git,
-                    WriteAction::RestoreWorktree { .. } | WriteAction::StopTracking { .. },
+                    WriteAction::RestoreWorktree { .. }
+                    | WriteAction::StopTracking { .. }
+                    | WriteAction::StashSelected { .. },
                 ) => {
-                    let stop_tracking = matches!(action, WriteAction::StopTracking { .. });
+                    let requires_unstaged = matches!(
+                        action,
+                        WriteAction::StopTracking { .. } | WriteAction::StashSelected { .. }
+                    );
                     if change.untracked
                         || !matches!(change.worktree.as_str(), "M" | "D")
                         || change.conflicted
-                        || (stop_tracking
+                        || (requires_unstaged
                             && (change.index != " "
                                 || change.worktree != "M"
                                 || !selected.is_file()))
@@ -1915,6 +1982,9 @@ impl Workbench {
                     vec!["restore", "--source", source, "--worktree", "--"]
                 }
                 WriteAction::StopTracking { .. } => vec!["rm", "--cached", "--"],
+                WriteAction::StashSelected { message, .. } => {
+                    vec!["stash", "push", "-m", message, "--"]
+                }
                 WriteAction::Commit { message, .. } => {
                     vec!["commit", "--no-gpg-sign", "-m", message.as_str()]
                 }
@@ -2998,6 +3068,76 @@ pub(crate) mod tests {
                     .any(|change| change.path == "visible.txt")
             );
         }
+    }
+
+    #[test]
+    fn git_stash_saves_only_the_reviewed_modified_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init", "-b", "initial"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let path = "edit[1].txt";
+        let unrelated = "edit1.txt";
+        for file in [path, unrelated] {
+            fs::write(repo.join(file), "base\n").unwrap();
+        }
+        run_fixture("git", &repo, &["add", "."]);
+        run_fixture("git", &repo, &["commit", "-m", "base"]);
+        fs::write(repo.join(path), "selected\n").unwrap();
+        fs::write(repo.join(unrelated), "unrelated\n").unwrap();
+        fs::write(repo.join("extra.txt"), "untracked\n").unwrap();
+        let workbench = Workbench::open(&fixture.path().join("data")).unwrap();
+        let workspace = workbench.open_workspace(&repo).unwrap();
+        let id = &workspace.repositories[0].id;
+        let action = || WriteAction::StashSelected {
+            paths: vec![path.into()],
+            message: "-reviewed selection".into(),
+        };
+        run_fixture("git", &repo, &["add", unrelated]);
+        assert!(workbench.prepare_write(id, action()).is_err());
+        run_fixture("git", &repo, &["restore", "--staged", unrelated]);
+        let stale = workbench.prepare_write(id, action()).unwrap();
+        fs::write(repo.join(path), "updated selected\n").unwrap();
+        assert!(workbench.execute_write(&stale.id).is_err());
+        assert!(workbench.git_stashes(id).unwrap().is_empty());
+        stage_or_commit(&workbench, id, action());
+        assert!(matches!(
+            fs::read_to_string(repo.join(path)).unwrap().trim_end(),
+            "base"
+        ));
+        assert_eq!(
+            fs::read_to_string(repo.join(unrelated)).unwrap(),
+            "unrelated\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("extra.txt")).unwrap(),
+            "untracked\n"
+        );
+        let stashes = workbench.git_stashes(id).unwrap();
+        let [stash] = stashes.as_slice() else {
+            panic!("expected one stash")
+        };
+        assert!(stash.subject.contains("-reviewed selection"));
+        let raw = workbench
+            .diff_bytes(
+                id,
+                &DiffSource::Compare {
+                    base: stash.base.clone(),
+                    target: stash.revision.clone(),
+                    path: None,
+                },
+            )
+            .unwrap();
+        let diff = utf8(&raw).unwrap();
+        assert!(diff.contains("+updated selected"));
+        assert!(!diff.contains("unrelated"));
+        assert!(!diff.contains("untracked"));
     }
 
     #[test]

@@ -36,6 +36,43 @@ export function IgnoredPaths({ id, t }: { id: string; t: Translate }) {
   </div>
 }
 
+export function GitStashes({ id, t, paths, onPrepare, onCompare }: {
+  id: string; t: Translate; paths: string[]; onPrepare: (action: WriteAction) => void
+  onCompare: (base: string, target: string) => void
+}) {
+  const [items, setItems] = useState<Awaited<ReturnType<typeof api.gitStashes>> | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let current = true
+    void api.gitStashes(id).then(
+      data => { if (current) setItems(data) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [id])
+  return <div className="repository-panel">
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {!error && !items && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {items && !items.length && <p>{t('没有贮藏', 'No stashes')}</p>}
+    {items && items.length > 0 && <div className="scroll-list">
+      {items.map((item, index) => <div className="reference-row" key={item.revision + '/' + index}>
+        <code title={item.revision}>{item.revision.slice(0, 12)}</code>
+        <span>{item.subject}</span>
+        <button onClick={() => onCompare(item.base, item.revision)}>{t('查看差异', 'View diff')}</button>
+      </div>)}
+    </div>}
+    {paths.length > 0 && <form onSubmit={event => {
+      event.preventDefault()
+      const message = String(new FormData(event.currentTarget).get('message'))
+      onPrepare({ type: 'stashSelected', paths, message })
+    }}>
+      <p>{t('贮藏所选未暂存文件', 'Stash selected unstaged files')} · {paths.length}</p>
+      <label className="field">{t('贮藏说明', 'Stash message')}<input name="message" required maxLength={256}/></label>
+      <div className="dialog-actions"><button type="submit">{t('核对贮藏范围…', 'Review stash scope…')}</button></div>
+    </form>}
+  </div>
+}
+
 export function RevisionPanel({ id, item, kind, t, onError, onCompare }: {
   id: string; item: HistoryItem; kind: Kind; t: Translate
   onError: (reason: unknown) => void; onCompare: (base: string, target: string, path?: string) => void

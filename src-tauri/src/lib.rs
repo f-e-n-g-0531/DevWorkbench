@@ -13,8 +13,8 @@ mod workspace;
 use std::{path::PathBuf, sync::Arc};
 
 use repository::{
-    ChangeSet, Diff, DiffSource, GitReference, HistoryItem, IgnoredPaths, RevisionDetails,
-    SvnPathInfo, WriteAction, WriteApproval,
+    ChangeSet, Diff, DiffSource, GitReference, GitStash, HistoryItem, IgnoredPaths,
+    RevisionDetails, SvnPathInfo, WriteAction, WriteApproval,
 };
 use tauri::{Manager, State, WindowEvent};
 use workspace::{
@@ -154,6 +154,11 @@ async fn launch_repository_tool(
 #[tauri::command]
 async fn git_references(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitReference>> {
     run_local(state, move |workbench| workbench.git_references(&id)).await
+}
+
+#[tauri::command]
+async fn git_stashes(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitStash>> {
+    run_local(state, move |workbench| workbench.git_stashes(&id)).await
 }
 
 #[tauri::command]
@@ -509,6 +514,7 @@ pub fn run() {
             repository_ignored_paths,
             launch_repository_tool,
             git_references,
+            git_stashes,
             git_file_blame,
             svn_path_info,
             svn_list,
