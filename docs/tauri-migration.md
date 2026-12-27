@@ -135,6 +135,6 @@ Windows 最终验证中，`pnpm install --frozen-lockfile`、`pnpm typecheck`、
 | DW-09.3 | F5/F7/Ctrl+F、平台快捷键及焦点 | React 和窗口事件 | 部分。F5、F7、Ctrl/Cmd+F。其余平台键盘流程待验。 |
 | DW-09.4 | 长列表、预览内存限制、取消与过期隔离 | 有界读入、虚拟化、无头用例 | 部分。差异 DOM 窗口化、部分列表分批及 CLI 限制；内存实测和取消待做。 |
 | DW-09.5 | CSP、最小 capabilities、无通用 shell/fs/network 桥 | Tauri 配置及命令边界用例 | 部分。仅注册的应用命令、每窗 capabilities 与 CSP。冲突编辑命令只接受仓库内相对路径，拒绝链接和特殊文件，并以一次性确认快照隔离并发或过期状态。外部 CLI 并发目录替换等仍需加固。 |
-| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 部分。本分支通过 `pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo test --locked`（66 项）及 Windows x64 `pnpm tauri build -- --ci --no-sign --no-bundle`，Rust 使用临时 Git/SVN 与 Mock 数据。当前工具链缺少 rustfmt/clippy 组件，无法在本机执行 `cargo fmt --check` 与 `cargo clippy -D warnings`。Mock UI 脚本在 Edge 扩展背景页环境超时，真实 WebView2 冒烟、CI 矩阵和安装器验证待完成。 |
+| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 部分。本分支通过 `pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo test --locked`（66 项）、绝对路径 `D:\Scoop\apps\rust\1.100.1\bin\cargo-fmt.exe --all -- --check`、`D:\Scoop\apps\rust\1.100.1\bin\cargo-clippy.exe --locked --all-targets -- -D warnings` 及 Windows x64 `pnpm tauri build -- --ci --no-sign --no-bundle`。Rust 使用临时 Git/SVN 与 Mock 数据。隔离 Edge Mock UI 在禁用扩展的测试副本中通过中英文深浅主题确认流程。真实 WebView2 冒烟、CI 矩阵和安装器验证待完成。 |
 
 在仓库根目录运行 `pnpm build` 后，使用 `node scripts/tests/stash_ui_smoke.mjs "<Chromium 可执行文件>"` 复验贮藏确认界面。脚本只在回环地址提供页面和 Mock IPC，并使用 `artifacts/stash-ui-smoke` 下的独立浏览器配置。
