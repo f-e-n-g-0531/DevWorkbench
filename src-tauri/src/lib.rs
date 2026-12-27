@@ -1,17 +1,20 @@
 mod ai;
 mod export;
+mod git_patch;
 mod migration;
 mod preview;
 mod repository;
+mod svn_browser;
 mod tasks;
+mod tools;
 mod updates;
 mod workspace;
 
 use std::{path::PathBuf, sync::Arc};
 
 use repository::{
-    ChangeSet, Diff, DiffSource, GitReference, HistoryItem, RevisionDetails, SvnPathInfo,
-    WriteAction, WriteApproval,
+    ChangeSet, ConflictSide, Diff, DiffSource, GitHeadMovement, GitReference, GitStash,
+    HistoryItem, IgnoredPaths, RevisionDetails, SvnPathInfo, WriteAction, WriteApproval,
 };
 use tauri::{Manager, State, WindowEvent};
 use workspace::{
@@ -30,7 +33,7 @@ async fn run_local<T: Send + 'static>(
 
 #[tauri::command]
 async fn workspace_state(state: State<'_, Arc<Workbench>>) -> Result<WorkspaceState> {
-    run_local(state, |workbench| workbench.state(false)).await
+    run_local(state, Workbench::state).await
 }
 
 #[tauri::command]
@@ -117,8 +120,105 @@ async fn repository_status(state: State<'_, Arc<Workbench>>, id: String) -> Resu
 }
 
 #[tauri::command]
+async fn repository_ignored_paths(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+) -> Result<IgnoredPaths> {
+    run_local(state, move |workbench| workbench.ignored_paths(&id)).await
+}
+
+#[tauri::command]
+async fn legacy_exclusions(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+    scope: migration::LegacyFilterScope,
+) -> Result<Vec<String>> {
+    run_local(state, move |workbench| {
+        workbench.legacy_exclusions(&workspace_id, scope)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn launch_repository_tool(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    tool: tools::DesktopTool,
+) -> Result<()> {
+    run_local(state, move |workbench| {
+        workbench.launch_repository_tool(&id, tool)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn git_references(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitReference>> {
     run_local(state, move |workbench| workbench.git_references(&id)).await
+}
+
+#[tauri::command]
+async fn git_stashes(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitStash>> {
+    run_local(state, move |workbench| workbench.git_stashes(&id)).await
+}
+
+#[tauri::command]
+async fn git_head_log(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+) -> Result<Vec<GitHeadMovement>> {
+    run_local(state, move |workbench| workbench.git_head_log(&id)).await
+}
+
+#[tauri::command]
+async fn git_conflict_preview(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    path: String,
+    side: ConflictSide,
+) -> Result<Option<preview::GitConflictPreview>> {
+    run_local(state, move |workbench| {
+        workbench.git_conflict_preview(&id, &path, side)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_tree(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    revision: String,
+    directory: String,
+) -> Result<repository::GitTreeListing> {
+    run_local(state, move |workbench| {
+        workbench.git_tree(&id, &revision, &directory)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_tree_preview(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    revision: String,
+    path: String,
+) -> Result<preview::PreviewSide> {
+    run_local(state, move |workbench| {
+        workbench.git_tree_preview(&id, &revision, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_file_blame(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    revision: String,
+    path: String,
+) -> Result<Diff> {
+    run_local(state, move |workbench| {
+        workbench.git_file_blame(&id, &revision, &path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -128,6 +228,28 @@ async fn svn_path_info(
     path: String,
 ) -> Result<SvnPathInfo> {
     run_local(state, move |workbench| workbench.svn_path_info(&id, &path)).await
+}
+
+#[tauri::command]
+async fn svn_list(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    location: Option<svn_browser::SvnRemotePath>,
+) -> Result<svn_browser::SvnListing> {
+    run_local(state, move |wb| wb.svn_list(&id, location)).await
+}
+
+#[tauri::command]
+async fn svn_file_preview(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    location: svn_browser::SvnRemotePath,
+    encoding: preview::TextEncoding,
+) -> Result<preview::Preview> {
+    run_local(state, move |wb| {
+        wb.svn_remote_preview(&id, &location, encoding)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -225,8 +347,12 @@ async fn submit_capture(
 async fn list_tasks(
     state: State<'_, Arc<Workbench>>,
     workspace_id: String,
-) -> Result<Vec<tasks::Task>> {
-    run_local(state, move |workbench| workbench.tasks(&workspace_id)).await
+    before: Option<String>,
+) -> Result<tasks::TaskPage> {
+    run_local(state, move |workbench| {
+        workbench.tasks(&workspace_id, before.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -249,6 +375,18 @@ async fn read_evidence(
 ) -> Result<tasks::Evidence> {
     run_local(state, move |workbench| {
         workbench.read_evidence(&workspace_id, &id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_capture_snapshot(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+    id: String,
+) -> Result<tasks::SnapshotInfo> {
+    run_local(state, move |workbench| {
+        workbench.read_capture_snapshot(&workspace_id, &id)
     })
     .await
 }
@@ -338,6 +476,11 @@ async fn execute_ai(state: State<'_, Arc<Workbench>>, id: String) -> Result<ai::
 }
 
 #[tauri::command]
+async fn pause_ai(state: State<'_, Arc<Workbench>>, id: String) -> Result<bool> {
+    run_local(state, move |wb| wb.pause_ai(&id)).await
+}
+
+#[tauri::command]
 async fn ai_history(
     state: State<'_, Arc<Workbench>>,
     workspace_id: String,
@@ -417,9 +560,20 @@ pub fn run() {
             operation_log,
             save_export,
             import_legacy,
+            legacy_exclusions,
             repository_status,
+            repository_ignored_paths,
+            launch_repository_tool,
             git_references,
+            git_stashes,
+            git_head_log,
+            git_conflict_preview,
+            git_tree,
+            git_tree_preview,
+            git_file_blame,
             svn_path_info,
+            svn_list,
+            svn_file_preview,
             repository_history,
             revision_details,
             repository_diff,
@@ -430,11 +584,13 @@ pub fn run() {
             list_tasks,
             cancel_capture,
             read_evidence,
+            read_capture_snapshot,
             ai_configuration,
             save_ai_configuration,
             list_ai_models,
             prepare_ai,
             execute_ai,
+            pause_ai,
             ai_history,
             read_ai_result,
             update_settings,

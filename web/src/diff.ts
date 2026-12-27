@@ -2,6 +2,20 @@ export type DiffLayout = 'unified' | 'split' | 'raw'
 export type RowKind = 'plain' | 'context' | 'added' | 'removed' | 'header'
 export interface Row { kind: RowKind; left: string; right: string; raw: string }
 
+export function patchChoices(text: string, lines: boolean): { id: number; label: string }[] {
+  const choices: { id: number; label: string }[] = []
+  let hunk = 0
+  for (const [index, label] of text.split('\n').entries()) {
+    if (label.startsWith('@@ -')) {
+      hunk += 1
+      if (!lines) choices.push({ id: hunk, label })
+    } else if (hunk && lines && /^[+-]/.test(label)) {
+      choices.push({ id: index + 1, label })
+    }
+  }
+  return choices
+}
+
 export function diffRows(text: string, layout: DiffLayout): Row[] {
   const lines = text.split('\n')
   const rows: Row[] = []

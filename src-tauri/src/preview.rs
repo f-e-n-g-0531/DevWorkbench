@@ -1,14 +1,15 @@
-use std::io::{Cursor, Read};
+use std::io::{self, Cursor, Read};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
 use quick_xml::{Reader, events::Event};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zip::ZipArchive;
+use zip::{ZipReadOptions, unstable::read::ZipIterable};
 
 use crate::{
-    repository::{DiffSource, decode},
+    repository::{ConflictSide, DiffSource, decode},
+    svn_browser::SvnRemotePath,
     workspace::{Result, Workbench},
 };
 
@@ -18,6 +19,7 @@ const MAX_HEX: usize = 4 * 1024;
 const MAX_ARCHIVE_ROWS: usize = 1024;
 const MAX_XML: u64 = 512 * 1024;
 const MAX_OUTPUT: usize = 128 * 1024;
+const MAX_EXPANDED: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +43,12 @@ pub struct PreviewSide {
     bytes: usize,
     sha256: String,
     content: Content,
+}
+
+#[derive(Serialize)]
+pub struct GitConflictPreview {
+    object: String,
+    file: PreviewSide,
 }
 
 #[derive(Serialize)]
@@ -70,11 +78,39 @@ enum Content {
 struct ArchiveEntry {
     name: String,
     bytes: u64,
-    packed: u64,
-    crc: String,
+    packed: Option<u64>,
+    crc: Option<String>,
+    sha256: Option<String>,
 }
 
 impl Workbench {
+    pub fn git_tree_preview(&self, id: &str, revision: &str, path: &str) -> Result<PreviewSide> {
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
+        let bytes = self.git_revision_file(id, revision, path, MAX_BYTES)?;
+        PreviewSide::read(path, &bytes, TextEncoding::Auto)
+    }
+
+    pub fn git_conflict_preview(
+        &self,
+        id: &str,
+        path: &str,
+        side: ConflictSide,
+    ) -> Result<Option<GitConflictPreview>> {
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
+        self.git_conflict_file(id, path, side, MAX_BYTES)?
+            .map(|(object, data)| {
+                let file = PreviewSide::read(path, &data, TextEncoding::Auto)?;
+                Ok(GitConflictPreview { object, file })
+            })
+            .transpose()
+    }
+
     pub fn preview(
         &self,
         id: &str,
@@ -87,18 +123,40 @@ impl Workbench {
             .map_err(|_| "Another file preview is being read")?;
         let mut sides = [None, None];
         self.preview_contents(id, source, MAX_BYTES, |index, path, data| {
-            let content = preview_data(path, data, encoding)?;
-            sides[index] = Some(PreviewSide {
-                bytes: data.len(),
-                sha256: format!("{:x}", Sha256::digest(data)),
-                content,
-            });
+            sides[index] = Some(PreviewSide::read(path, data, encoding)?);
             Ok(())
         })?;
         if sides.iter().all(Option::is_none) {
             return Err("Neither side contains this file".into());
         }
         Ok(Preview { sides })
+    }
+
+    pub fn svn_remote_preview(
+        &self,
+        id: &str,
+        location: &SvnRemotePath,
+        encoding: TextEncoding,
+    ) -> Result<Preview> {
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
+        let data = self.svn_remote_file(id, location, MAX_BYTES)?;
+        let side = PreviewSide::read(&location.path, &data, encoding)?;
+        Ok(Preview {
+            sides: [None, Some(side)],
+        })
+    }
+}
+
+impl PreviewSide {
+    fn read(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Self> {
+        Ok(Self {
+            bytes: data.len(),
+            sha256: format!("{:x}", Sha256::digest(data)),
+            content: preview_data(path, data, encoding)?,
+        })
     }
 }
 
@@ -119,20 +177,32 @@ fn preview_data(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Conte
     if let Some(format) = image_format {
         // LFS pointers have text content even when their filename is an image.
         if !data.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
-            return image_preview(data, format);
+            return Ok(image_preview(data, format).unwrap_or_else(|_| binary_preview(data)));
         }
     }
     if matches!(
         extension,
-        "zip" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "jar" | "apk" | "epub"
+        "zip" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "jar" | "apk" | "epub" | "nupkg"
     ) {
-        return archive_preview(data, extension);
+        return Ok(archive_preview(data, extension).unwrap_or_else(|_| binary_preview(data)));
+    }
+    if matches!(
+        extension,
+        "tar" | "tgz" | "gz" | "tbz" | "tbz2" | "bz2" | "txz" | "xz"
+    ) {
+        return Ok(
+            stream_archive_preview(path, extension, data).unwrap_or_else(|_| binary_preview(data))
+        );
     }
     if data.len() <= MAX_TEXT
         && let Some((text, encoding)) = text(data, encoding)
     {
         return Ok(Content::Text { text, encoding });
     }
+    Ok(binary_preview(data))
+}
+
+fn binary_preview(data: &[u8]) -> Content {
     let mut hex = String::new();
     use std::fmt::Write;
     for (index, chunk) in data[..data.len().min(MAX_HEX)].chunks(16).enumerate() {
@@ -142,10 +212,10 @@ fn preview_data(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Conte
         }
         hex.push('\n');
     }
-    Ok(Content::Binary {
+    Content::Binary {
         hex,
         truncated: data.len() > MAX_HEX,
-    })
+    }
 }
 
 fn text(data: &[u8], encoding: TextEncoding) -> Option<(String, &'static str)> {
@@ -260,16 +330,21 @@ fn image_preview(data: &[u8], format: ImageFormat) -> Result<Content> {
 }
 
 fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
-    let mut archive =
-        ZipArchive::new(Cursor::new(data)).map_err(|_| "Cannot read the ZIP directory")?;
+    let mut archive = ZipIterable::try_new(Cursor::new(data), zip::read::Config::default())
+        .map_err(|_| "Cannot read the ZIP directory")?
+        .enforce_header_consistency(true);
+    let truncated = archive.len() > MAX_ARCHIVE_ROWS;
     let mut entries = Vec::new();
     let mut document = String::new();
     let mut remaining_xml = MAX_TEXT as u64;
-    for index in 0..archive.len().min(MAX_ARCHIVE_ROWS) {
+    let mut content_reader = Cursor::new(data);
+    for entry in archive
+        .files()
+        .map_err(|_| "Cannot read the ZIP entries")?
+        .take(MAX_ARCHIVE_ROWS)
+    {
+        let entry = entry.map_err(|_| "Cannot read the ZIP entry")?;
         let (name, size) = {
-            let entry = archive
-                .by_index_raw(index)
-                .map_err(|_| "Cannot read the ZIP entry")?;
             let name: String = entry
                 .name()
                 .map_err(|_| "Invalid ZIP entry name")?
@@ -279,8 +354,9 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
             entries.push(ArchiveEntry {
                 name: name.clone(),
                 bytes: entry.size(),
-                packed: entry.compressed_size(),
-                crc: format!("{:08x}", entry.crc32()),
+                packed: Some(entry.compressed_size()),
+                crc: Some(format!("{:08x}", entry.crc32())),
+                sha256: None,
             });
             (name, entry.size())
         };
@@ -289,8 +365,8 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
             && document.len() < MAX_OUTPUT
             && document_entry(extension, &name)
         {
-            let entry = archive
-                .by_index(index)
+            let entry = entry
+                .with_reader(&mut content_reader, ZipReadOptions::default())
                 .map_err(|_| "Cannot open the document section")?;
             let mut xml = Vec::new();
             entry
@@ -311,9 +387,148 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
     }
     Ok(Content::Archive {
         entries,
-        truncated: archive.len() > MAX_ARCHIVE_ROWS,
+        truncated,
         document,
     })
+}
+
+fn stream_archive_preview(path: &str, extension: &str, data: &[u8]) -> Result<Content> {
+    let reader: Box<dyn Read> = match extension {
+        "tar" => Box::new(data),
+        "gz" | "tgz" => Box::new(flate2::bufread::GzDecoder::new(data)),
+        "bz2" | "tbz" | "tbz2" => Box::new(bzip2::bufread::BzDecoder::new(data)),
+        "xz" | "txz" => {
+            let stream = xz2::stream::Stream::new_stream_decoder(16 * 1024 * 1024, 0)
+                .map_err(|_| "Cannot initialize the bounded XZ decoder")?;
+            Box::new(xz2::bufread::XzDecoder::new_stream(data, stream))
+        }
+        _ => return Err("Unsupported archive format".into()),
+    };
+    let mut reader = reader.take(MAX_EXPANDED + 1);
+    let nested_tar = path
+        .rsplit_once('.')
+        .is_some_and(|(name, _)| name.to_ascii_lowercase().ends_with(".tar"));
+    let tar = nested_tar || matches!(extension, "tar" | "tgz" | "tbz" | "tbz2" | "txz");
+    let (entries, truncated) = if tar {
+        tar_entries(&mut reader, extension == "tar")?
+    } else {
+        let name = path
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.rsplit_once('.'))
+            .map_or("data", |(stem, _)| stem);
+        let (bytes, sha256) = stream_sha256(&mut reader)?;
+        (
+            vec![ArchiveEntry {
+                name: name.chars().take(768).collect(),
+                bytes,
+                packed: Some(data.len() as u64),
+                crc: None,
+                sha256: Some(sha256),
+            }],
+            false,
+        )
+    };
+    if reader.limit() == 0 {
+        return Err("Expanded archive exceeds the 32 MiB preview limit".into());
+    }
+    Ok(Content::Archive {
+        entries,
+        truncated,
+        document: String::new(),
+    })
+}
+
+fn tar_entries(mut reader: impl Read, uncompressed: bool) -> Result<(Vec<ArchiveEntry>, bool)> {
+    let mut archive = tar::Archive::new(&mut reader);
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let mut long_name = None;
+    let mut iter = archive
+        .entries()
+        .map_err(|_| "Cannot read TAR entries")?
+        .raw(true);
+    for (offset, entry) in (&mut iter).enumerate() {
+        let mut entry = entry.map_err(|_| "Invalid TAR entry")?;
+        if entries.len() == MAX_ARCHIVE_ROWS || offset >= 4096 {
+            truncated = true;
+            break;
+        }
+        let kind = entry.header().entry_type();
+        if kind.is_gnu_longname() {
+            let mut bytes = Vec::new();
+            (&mut entry)
+                .take(4097)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "Cannot read TAR entry name")?;
+            if bytes.len() > 4096 {
+                return Err("TAR entry name exceeds the size limit".into());
+            }
+            let name = bytes.split(|byte| *byte == 0).next().unwrap_or_default();
+            long_name = Some(String::from_utf8_lossy(name).chars().take(768).collect());
+            continue;
+        }
+        if kind.is_pax_local_extensions() {
+            if entry.size() > 4096 {
+                return Err("TAR extended metadata exceeds the size limit".into());
+            }
+            if let Some(properties) = entry
+                .pax_extensions()
+                .map_err(|_| "Invalid TAR extended metadata")?
+            {
+                for property in properties {
+                    let property = property.map_err(|_| "Invalid TAR extended metadata")?;
+                    if property.key_bytes() == b"path" {
+                        long_name = Some(
+                            String::from_utf8_lossy(property.value_bytes())
+                                .chars()
+                                .take(768)
+                                .collect(),
+                        );
+                    }
+                }
+            }
+            continue;
+        }
+        if kind.is_gnu_longlink() || kind.is_pax_global_extensions() {
+            continue;
+        }
+        let bytes = entry.size();
+        let sha256 = if kind.is_file() {
+            let (read, digest) = stream_sha256(&mut entry)?;
+            if read != bytes {
+                return Err("TAR entry is truncated".into());
+            }
+            Some(digest)
+        } else {
+            None
+        };
+        let name = long_name.take().unwrap_or_else(|| {
+            String::from_utf8_lossy(&entry.path_bytes())
+                .chars()
+                .take(768)
+                .collect()
+        });
+        entries.push(ArchiveEntry {
+            name,
+            bytes,
+            packed: uncompressed.then_some(bytes),
+            crc: None,
+            sha256,
+        });
+    }
+    if !truncated {
+        // Consume archive padding so the compressed-stream checksum and output limit apply to the full stream.
+        io::copy(&mut reader, &mut io::sink()).map_err(|_| "Cannot read the archive trailer")?;
+    }
+    Ok((entries, truncated))
+}
+
+fn stream_sha256(reader: &mut impl Read) -> Result<(u64, String)> {
+    let mut hash = Sha256::new();
+    let bytes =
+        io::copy(reader, &mut hash).map_err(|_| "Cannot read compressed archive contents")?;
+    Ok((bytes, format!("{:x}", hash.finalize())))
 }
 
 fn document_entry(extension: &str, name: &str) -> bool {
@@ -398,6 +613,61 @@ mod tests {
         assert!(
             collect_xml_text(b"<!DOCTYPE d SYSTEM 'external'><d></d>", &mut String::new()).is_err()
         );
+    }
+
+    #[test]
+    fn streams_tar_gzip_bzip_and_xz_entries_under_expansion_limits() {
+        use std::io::Write;
+        let body = b"sample archive text\n";
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(body.len() as u64);
+        archive
+            .append_data(&mut header, "nested/sample.txt", &body[..])
+            .unwrap();
+        let tar = archive.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar).unwrap();
+        let tgz = gz.finish().unwrap();
+        let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        bz.write_all(&tar).unwrap();
+        let tbz = bz.finish().unwrap();
+        let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
+        xz.write_all(&tar).unwrap();
+        let txz = xz.finish().unwrap();
+        for (name, data) in [
+            ("archive.tar", tar),
+            ("archive.tgz", tgz),
+            ("archive.tar.bz2", tbz),
+            ("archive.txz", txz),
+        ] {
+            let Content::Archive {
+                entries, truncated, ..
+            } = preview_data(name, &data, TextEncoding::Auto).unwrap()
+            else {
+                panic!("{name} should produce an archive preview");
+            };
+            assert!(!truncated);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "nested/sample.txt");
+            assert_eq!(entries[0].bytes, body.len() as u64);
+            assert_eq!(
+                entries[0].sha256,
+                Some(format!("{:x}", Sha256::digest(body)))
+            );
+        }
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        io::copy(&mut io::repeat(b'0').take(MAX_EXPANDED + 1), &mut gz).unwrap();
+        let gz = gz.finish().unwrap();
+        assert!(matches!(
+            preview_data("large.gz", &gz, TextEncoding::Auto).unwrap(),
+            Content::Binary { .. }
+        ));
+        assert!(matches!(
+            preview_data("invalid.tar.gz", b"invalid", TextEncoding::Auto).unwrap(),
+            Content::Binary { .. }
+        ));
     }
 
     #[test]

@@ -1,6 +1,10 @@
 use std::{
     io::Read,
     net::IpAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -105,6 +109,22 @@ pub(crate) struct PendingAi {
     workspace_id: String,
     payloads: Vec<String>,
     report: bool,
+    cancelled: bool,
+}
+
+pub(crate) enum AiRequest {
+    Pending(PendingAi),
+    Running(Arc<AtomicBool>),
+}
+
+struct RunningAi<'a>(&'a Mutex<Option<(String, AiRequest)>>);
+
+impl Drop for RunningAi<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut request) = self.0.lock() {
+            request.take();
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -117,6 +137,7 @@ pub struct AiResult {
     pub batches: usize,
     pub parts: Vec<String>,
     pub incomplete: bool,
+    pub paused: bool,
 }
 
 pub(crate) fn initialize(database: &rusqlite::Connection) -> Result<()> {
@@ -180,7 +201,7 @@ impl Workbench {
         if import && self.ai_settings()?.settings.is_some() {
             return Err("AI is already configured in this data directory".into());
         }
-        self.ai_pending
+        self.ai_request
             .lock()
             .map_err(|_| "AI approval is unavailable")?
             .take();
@@ -258,13 +279,7 @@ impl Workbench {
         excludes: Vec<String>,
     ) -> Result<AiApproval> {
         self.require_current(&workspace_id)?;
-        if excludes.len() > 128
-            || excludes.iter().any(|value| {
-                value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
-            })
-        {
-            return Err("Invalid exclusion rules".into());
-        }
+        validate_exclusions(&excludes)?;
         let _guard = self
             .ai_gate
             .lock()
@@ -417,20 +432,36 @@ impl Workbench {
             payloads: payloads.clone(),
         };
         *self
-            .ai_pending
+            .ai_request
             .lock()
             .map_err(|_| "AI approval is unavailable")? = Some((
             id,
-            PendingAi {
+            AiRequest::Pending(PendingAi {
                 created: Instant::now(),
                 settings,
                 fingerprint,
                 workspace_id,
                 payloads,
                 report,
-            },
+                cancelled: false,
+            }),
         ));
         Ok(approval)
+    }
+
+    pub fn pause_ai(&self, approval_id: &str) -> Result<bool> {
+        let mut request = self
+            .ai_request
+            .lock()
+            .map_err(|_| "AI approval is unavailable")?;
+        let Some((_, state)) = request.as_mut().filter(|(id, _)| id == approval_id) else {
+            return Ok(false);
+        };
+        match state {
+            AiRequest::Pending(pending) => pending.cancelled = true,
+            AiRequest::Running(stop) => stop.store(true, Ordering::Release),
+        }
+        Ok(true)
     }
 
     pub fn execute_ai(&self, approval_id: &str) -> Result<AiResult> {
@@ -438,15 +469,25 @@ impl Workbench {
             .ai_gate
             .lock()
             .map_err(|_| "AI settings are unavailable")?;
-        let (id, pending) = self
-            .ai_pending
-            .lock()
-            .map_err(|_| "AI approval is unavailable")?
-            .take()
-            .ok_or("AI approval has expired")?;
-        if id != approval_id || pending.created.elapsed() > APPROVAL_TTL {
-            return Err("AI approval has expired".into());
-        }
+        let (pending, stop) = {
+            let mut request = self
+                .ai_request
+                .lock()
+                .map_err(|_| "AI approval is unavailable")?;
+            if !request.as_ref().is_some_and(|(id, _)| id == approval_id) {
+                return Err("AI approval has expired".into());
+            }
+            let Some((id, AiRequest::Pending(pending))) = request.take() else {
+                return Err("AI approval has expired".into());
+            };
+            if pending.created.elapsed() > APPROVAL_TTL {
+                return Err("AI approval has expired".into());
+            }
+            let stop = Arc::new(AtomicBool::new(pending.cancelled));
+            *request = Some((id, AiRequest::Running(stop.clone())));
+            (pending, stop)
+        };
+        let _running = RunningAi(&self.ai_request);
         self.require_current(&pending.workspace_id)?;
         let client = client()?;
         let token = self.ai_token()?;
@@ -455,19 +496,17 @@ impl Workbench {
             "INSERT OR IGNORE INTO ai_result(id,workspace,report,model,batches) VALUES(?1,?2,?3,?4,?5)",
             params![pending.fingerprint, pending.workspace_id, pending.report, pending.settings.model, pending.payloads.len() as i64],
         ).map_err(database_error)?;
+        let mut paused = false;
         for (index, payload) in pending.payloads.iter().enumerate().skip(parts.len()) {
             self.require_current(&pending.workspace_id)?;
+            if stop.load(Ordering::Acquire) {
+                paused = true;
+                break;
+            }
             let result = send_batch(&client, &pending.settings, token.as_deref(), payload);
             let Ok(text) = result else {
-                return Ok(AiResult {
-                    id: pending.fingerprint,
-                    report: pending.report,
-                    model: pending.settings.model,
-                    completed_batches: parts.len(),
-                    batches: pending.payloads.len(),
-                    parts,
-                    incomplete: true,
-                });
+                paused = stop.load(Ordering::Acquire);
+                break;
             };
             let mut database = self.db()?;
             let transaction = database.transaction().map_err(database_error)?;
@@ -492,8 +531,9 @@ impl Workbench {
             model: pending.settings.model,
             completed_batches: parts.len(),
             batches: pending.payloads.len(),
+            incomplete: parts.len() != pending.payloads.len(),
             parts,
-            incomplete: false,
+            paused,
         })
     }
 
@@ -536,6 +576,7 @@ impl Workbench {
                     batches: batches as usize,
                     parts: Vec::new(),
                     incomplete: completed != batches,
+                    paused: false,
                 })
             })
             .collect()
@@ -592,8 +633,49 @@ fn append_evidence(
     Ok(())
 }
 
+pub(crate) fn validate_exclusions(rules: &[String]) -> Result<()> {
+    if rules.len() > 128
+        || rules.iter().any(|rule| {
+            rule.is_empty()
+                || rule.len() > 256
+                || rule.chars().any(char::is_control)
+                || rule
+                    .strip_prefix("extension:")
+                    .is_some_and(|value| value.is_empty() || value.contains(['/', '\\', '*', '?']))
+                || rule.strip_prefix("directory:").is_some_and(|value| {
+                    value.contains('\\')
+                        || value.split('/').any(|part| matches!(part, "" | "." | ".."))
+                })
+        })
+    {
+        return Err("Invalid exclusion rules".into());
+    }
+    Ok(())
+}
+
 fn excluded(path: &str, rules: &[String]) -> bool {
     rules.iter().any(|rule| {
+        if let Some(extension) = rule.strip_prefix("extension:") {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            return name
+                .match_indices('.')
+                .any(|(index, _)| name[index + 1..].to_lowercase() == extension.to_lowercase());
+        }
+        if let Some(directory) = rule.strip_prefix("directory:") {
+            let Some((parent, _)) = path.rsplit_once('/') else {
+                return false;
+            };
+            let directory = directory.to_lowercase();
+            let parent = parent.to_lowercase();
+            return if directory.contains('/') {
+                parent == directory
+                    || parent
+                        .strip_prefix(&directory)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            } else {
+                parent.split('/').any(|name| name == directory)
+            };
+        }
         if rule.contains('/') {
             path == rule
                 || path
@@ -771,7 +853,7 @@ fn send_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::tests::run_fixture;
+    use crate::{migration::LegacyFilterScope, repository::tests::run_fixture};
     use std::{
         io::{BufRead, BufReader, Write},
         net::{TcpListener, TcpStream},
@@ -799,6 +881,113 @@ mod tests {
         let mut bytes = vec![0; length];
         reader.read_exact(&mut bytes).unwrap();
         (head, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    fn accept_request(listener: &TcpListener) -> TcpStream {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    return stream;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "No approved request reached the test server"
+                    );
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Err(error) => panic!("Cannot receive test request: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_workspace_exclusions_apply_to_review_without_modifying_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        let filters = checkout.join(".devworkbench");
+        std::fs::create_dir_all(&filters).unwrap();
+        run_fixture("git", &checkout, &["init"]);
+        let old_review = filters.join("ai-review-filters.json");
+        let old_report = filters.join("code-report-filters.json");
+        let review =
+            "\u{feff}{\"Enabled\":true,\"Extensions\":[\"*.tar.gz\"],\"Directories\":[\"Test\"]}";
+        let report = br#"{"Enabled":false,"Extensions":["txt"],"Directories":[]}"#;
+        std::fs::write(&old_review, review).unwrap();
+        std::fs::write(&old_report, report).unwrap();
+        for directory in ["src/assets", "src/TEST", "src/Testing"] {
+            std::fs::create_dir_all(checkout.join(directory)).unwrap();
+        }
+        let paths = [
+            ("src/assets/data.TAR.GZ", "excluded extension\n"),
+            ("src/TEST/check.txt", "excluded directory\n"),
+            ("src/Testing/keep.txt", "retained content\n"),
+        ];
+        for (path, text) in paths {
+            std::fs::write(checkout.join(path), text).unwrap();
+        }
+        let data = temp.path().join("data");
+        let workbench = Workbench::open(&data).unwrap();
+        let opened = workbench.open_workspace(&checkout).unwrap();
+        let workspace_id = opened.current.unwrap().id;
+        let rules = workbench
+            .legacy_exclusions(&workspace_id, LegacyFilterScope::Review)
+            .unwrap();
+        assert_eq!(rules, ["extension:tar.gz", "directory:Test"]);
+        assert!(
+            workbench
+                .legacy_exclusions(&workspace_id, LegacyFilterScope::Report)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            workbench
+                .legacy_exclusions("obsolete", LegacyFilterScope::Review)
+                .is_err()
+        );
+        workbench
+            .save_ai_settings(
+                AiSettings {
+                    endpoint: "https://example.invalid/v1".into(),
+                    model: "fixture".into(),
+                    protocol: Protocol::ChatCompletions,
+                    context_tokens: 4096,
+                    output_tokens: 256,
+                },
+                None,
+            )
+            .unwrap();
+        let approval = workbench
+            .prepare_ai(
+                workspace_id.clone(),
+                AiScope::Review {
+                    repository_id: opened.repositories[0].id.clone(),
+                    paths: paths
+                        .into_iter()
+                        .map(|(path, _)| ReviewPath {
+                            path: path.into(),
+                            staged: false,
+                        })
+                        .collect(),
+                },
+                rules,
+            )
+            .unwrap();
+        assert!(approval.payloads[0].contains("retained content"));
+        assert!(!approval.payloads[0].contains("excluded"));
+        assert_eq!(std::fs::read_to_string(&old_review).unwrap(), review);
+        assert_eq!(std::fs::read(&old_report).unwrap(), report);
+        let shared = temp.path().join("shared.json");
+        std::fs::remove_file(&old_report).unwrap();
+        std::fs::write(&shared, report).unwrap();
+        std::fs::hard_link(&shared, &old_report).unwrap();
+        assert!(
+            workbench
+                .legacy_exclusions(&workspace_id, LegacyFilterScope::Report)
+                .is_err()
+        );
     }
 
     #[test]
@@ -854,18 +1043,7 @@ mod tests {
         );
         std::fs::write(repository.join("chosen.txt"), "unapproved edit\n").unwrap();
         let server = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut stream = loop {
-                if let Ok((stream, _)) = listener.accept() {
-                    break stream;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "test service did not receive an approved request"
-                );
-                thread::sleep(Duration::from_millis(15));
-            };
-            stream.set_nonblocking(false).unwrap();
+            let mut stream = accept_request(&listener);
             let (head, body) = request(&mut stream);
             assert!(head.starts_with("POST /v1/chat/completions "));
             assert_eq!(body["model"], "mock-model");
@@ -883,6 +1061,162 @@ mod tests {
         assert_eq!(
             workbench.read_ai_result(&workspace_id, &result.id).unwrap(),
             result.parts
+        );
+    }
+
+    #[test]
+    fn report_pause_keeps_the_current_batch_and_blocks_later_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let wb = Arc::new(Workbench::open(&temp.path().join("data")).unwrap());
+        let workspace_id = wb.open_workspace(&workspace).unwrap().current.unwrap().id;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let pending = PendingAi {
+            created: Instant::now(),
+            settings: AiSettings {
+                endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
+                model: "fixture".into(),
+                protocol: Protocol::ChatCompletions,
+                context_tokens: 4096,
+                output_tokens: 256,
+            },
+            fingerprint: "pause-fixture".into(),
+            workspace_id,
+            payloads: vec!["first approved batch".into(), "later approved batch".into()],
+            report: true,
+            cancelled: false,
+        };
+        *wb.ai_request.lock().unwrap() = Some((id.clone(), AiRequest::Pending(pending)));
+        assert!(!wb.pause_ai("unknown").unwrap());
+        assert!(wb.execute_ai("unknown").is_err());
+        let client = wb.clone();
+        let approval = id.clone();
+        let worker = thread::spawn(move || client.execute_ai(&approval).unwrap());
+        let mut stream = accept_request(&listener);
+        let (_, body) = request(&mut stream);
+        assert!(body.to_string().contains("first approved batch"));
+        assert!(wb.pause_ai(&id).unwrap());
+        let response = r#"{"choices":[{"message":{"content":"saved first batch"}}]}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+            response.len(),
+        )
+        .unwrap();
+        let paused = worker.join().unwrap();
+        assert!(paused.paused && paused.incomplete);
+        assert_eq!(paused.parts, ["saved first batch"]);
+        assert_eq!(wb.ai_parts(&paused.id).unwrap(), paused.parts);
+        assert!(listener.accept().is_err());
+        assert!(!wb.pause_ai(&id).unwrap());
+        assert!(wb.execute_ai(&id).is_err());
+    }
+
+    #[test]
+    fn report_resumes_unfinished_batches_after_a_failure_and_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("workspace");
+        std::fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        std::fs::write(repo.join("report.txt"), "before\n").unwrap();
+        run_fixture("git", &repo, &["add", "report.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "base"]);
+        let root = temp.path().join("data");
+        let workbench = Workbench::open(&root).unwrap();
+        let opened = workbench.open_workspace(&repo).unwrap();
+        let workspace_id = opened.current.unwrap().id;
+        let repository_id = opened.repositories[0].id.clone();
+        let base = workbench.status(&repository_id).unwrap().version;
+        let changed: String = (0..80)
+            .map(|index| format!("report fixture line {index}\n"))
+            .collect();
+        std::fs::write(repo.join("report.txt"), changed).unwrap();
+        run_fixture("git", &repo, &["add", "report.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "target"]);
+        let target = workbench.status(&repository_id).unwrap().version;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        workbench
+            .save_ai_settings(
+                AiSettings {
+                    endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
+                    model: "mock-report".into(),
+                    protocol: Protocol::ChatCompletions,
+                    context_tokens: 1536,
+                    output_tokens: 256,
+                },
+                None,
+            )
+            .unwrap();
+        let scope = || AiScope::Report {
+            projects: vec![Comparison {
+                repository_id: repository_id.clone(),
+                base: base.clone(),
+                target: target.clone(),
+            }],
+        };
+        let approval = workbench
+            .prepare_ai(workspace_id.clone(), scope(), vec![])
+            .unwrap();
+        assert!(approval.batches >= 3);
+        assert!(listener.accept().is_err());
+        let payloads = approval.payloads.clone();
+        let server = thread::spawn(move || {
+            let attempts = std::iter::once((0, true))
+                .chain(std::iter::once((1, false)))
+                .chain((1..payloads.len()).map(|index| (index, true)));
+            for (index, success) in attempts {
+                let mut stream = accept_request(&listener);
+                let (head, body) = request(&mut stream);
+                assert!(head.starts_with("POST /v1/chat/completions "));
+                assert_eq!(body["model"], "mock-report");
+                assert_eq!(body["messages"][0]["content"], payloads[index]);
+                let (status, response) = if success {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "choices": [{"message":{"content":format!("part {index}")}}]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    ("503 Service Unavailable", "{}".into())
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            }
+        });
+
+        let partial = workbench.execute_ai(&approval.id).unwrap();
+        assert!(partial.incomplete);
+        assert_eq!(partial.parts, ["part 0"]);
+        drop(workbench);
+        let restarted = Workbench::open(&root).unwrap();
+        restarted.open_workspace(&repo).unwrap();
+        assert!(restarted.execute_ai(&approval.id).is_err());
+        let confirmed = restarted
+            .prepare_ai(workspace_id.clone(), scope(), vec![])
+            .unwrap();
+        assert_eq!(confirmed.completed_batches, 1);
+        assert_eq!(confirmed.payloads, approval.payloads);
+        let completed = restarted.execute_ai(&confirmed.id).unwrap();
+        server.join().unwrap();
+        assert!(!completed.incomplete);
+        assert_eq!(completed.id, partial.id);
+        assert_eq!(completed.completed_batches, confirmed.batches);
+        assert_eq!(
+            restarted
+                .read_ai_result(&workspace_id, &completed.id)
+                .unwrap(),
+            completed.parts
         );
     }
 
@@ -950,7 +1284,7 @@ mod tests {
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let saved = loop {
-            let task = wb.tasks(&workspace).unwrap().pop().unwrap();
+            let task = wb.tasks(&workspace, None).unwrap().tasks.pop().unwrap();
             if let Some(saved) = task.evidence_id {
                 break saved;
             }

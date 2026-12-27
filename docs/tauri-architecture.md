@@ -18,7 +18,8 @@
 | --- | --- |
 | `workspace_state`, `select_directory`, `reopen_workspace` | 查询最近工作区，消费有界目录票据，按已登记的 ID 重开。 |
 | `submit_capture` | 接收请求 UUID、工作区、仓库、两个固定版本及可选文件。相同请求 UUID 与相同输入幂等，输入不同时报错。入库同时保存工作区和仓库身份的快照，执行前校验长度和 SHA-256。 |
-| `list_tasks`, `cancel_capture` | 查询工作区内采集任务、申请取消。单数据根有一个 FIFO 执行队列。 |
+| `list_tasks`, `cancel_capture` | 采集任务按入队序号倒序，每页 50 项。由返回的任务 ID 查询更早记录，游标限同一工作区。可申请取消。单数据根有一个 FIFO 执行队列。 |
+| `read_capture_snapshot` | 按当前工作区和任务 ID 校验快照长度、SHA-256 与任务定义，返回公开的范围、正文长度及摘要。 |
 | `read_evidence` | 校验任务归属、主体长度和 SHA-256 后返回文本。 |
 | `import_legacy` | 读取经显式选择的 Windows 旧数据目录副本，校验工作区身份或解密当前用户的活动 AI 档案。 |
 

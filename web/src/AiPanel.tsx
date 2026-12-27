@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type AiApproval, type AiResult, type AiSettings, type AiScope, type ReviewPath, type Task,
+import { api, type AiApproval, type AiResult, type AiSettings, type AiScope, type ReviewPath, type TaskPage,
   type Repository } from './protocol'
 
 type Translate = (zh: string, en: string) => string
@@ -18,11 +18,16 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   const [output, setOutput] = useState<string[]>([])
   const [outputId, setOutputId] = useState('')
   const [busy, setBusy] = useState(false)
+  const [running, setRunning] = useState<string | null>(null)
+  const [pausing, setPausing] = useState(false)
   const [message, setMessage] = useState('')
-  const [excludes, setExcludes] = useState('')
+  const [exclusions, setExclusions] = useState({ review: '', report: '' })
   const [projects, setProjects] = useState([{ repositoryId: repositoryId ?? '', base: '', target: '' }])
-  const [savedCaptures, setSavedCaptures] = useState<Task[]>([])
+  const [capturePage, setCapturePage] = useState<TaskPage | null>(null)
+  const [captureCursors, setCaptureCursors] = useState<string[]>([])
   const [selectedCaptures, setSelectedCaptures] = useState<string[]>([])
+  const captureBefore = captureCursors.at(-1)
+  const savedCaptures = capturePage?.tasks.filter(task => task.state === 'succeeded' && task.evidenceId) ?? []
 
   async function run(action: () => Promise<void>) {
     if (busy) return
@@ -42,11 +47,16 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
   useEffect(() => {
     if (tab !== 'report') return
     let live = true
-    void api.tasks(workspaceId).then(tasks => {
-      if (live) setSavedCaptures(tasks.filter(task => task.state === 'succeeded' && task.evidenceId))
+    void api.tasks(workspaceId, captureBefore).then(page => {
+      if (live) setCapturePage(page)
     }, error => { if (live) onError(error) })
     return () => { live = false }
-  }, [tab, workspaceId])
+  }, [tab, workspaceId, captureBefore])
+
+  function moveCaptures(next?: string) {
+    setCapturePage(null)
+    setCaptureCursors(previous => next ? [...previous, next] : previous.slice(0, -1))
+  }
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -73,23 +83,54 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     setOutput([])
     setOutputId('')
     void run(async () => {
-      const rules = scope.type === 'evidenceReport' ? [] : excludes.split('\n').map(line => line.trim()).filter(Boolean)
+      const rules = scope.type === 'evidenceReport' ? [] :
+        exclusions[scope.type].split('\n').map(line => line.trim()).filter(Boolean)
       setApproval(await api.prepareAi(workspaceId, scope, rules))
     })
   }
 
+  function exclusionField(scope: 'review' | 'report') {
+    return <>
+      <label className="field">{t('排除规则（每行一项）', 'Exclusions (one per line)')}
+        <textarea rows={3} value={exclusions[scope]} onChange={event =>
+          setExclusions(previous => ({ ...previous, [scope]: event.target.value }))}/>
+      </label>
+      <button type="button" disabled={busy} onClick={() => void run(async () => {
+        const rules = await api.legacyExclusions(workspaceId, scope)
+        setExclusions(previous => ({
+          ...previous,
+          [scope]: [...new Set([...previous[scope].split('\n').map(line => line.trim()).filter(Boolean), ...rules])].join('\n'),
+        }))
+        setMessage(rules.length ? t('已添加旧版排除规则', 'Legacy exclusions added') :
+          t('旧版配置未启用排除规则', 'The legacy configuration has no active exclusions'))
+      })}>{t('读取此工作区的旧版排除规则', 'Load legacy exclusions from this workspace')}</button>
+    </>
+  }
+
   function confirm() {
-    if (!approval) return
+    if (!approval || busy) return
     const id = approval.id
     setApproval(null)
+    setRunning(id)
+    setPausing(false)
     void run(async () => {
-      const result = await api.executeAi(id)
-      setOutput(result.parts)
-      setOutputId(result.id)
-      setMessage(result.incomplete
-        ? t('请求中断。以相同配置和范围再次准备，可从未成功的批次继续。', 'Request interrupted. Prepare the same scope and settings to resume.')
-        : t('已完成', 'Completed'))
+      try {
+        const result = await api.executeAi(id)
+        setOutput(result.parts)
+        setOutputId(result.id)
+        setMessage(result.paused
+          ? t('已暂停。再次核对相同范围可继续。', 'Paused. Review the same scope to resume.')
+          : result.incomplete
+            ? t('请求中断。以相同配置和范围再次准备，可从未成功的批次继续。', 'Request interrupted. Prepare the same scope and settings to resume.')
+            : t('已完成', 'Completed'))
+      } finally { setRunning(null) }
     })
+  }
+
+  async function pause(id: string) {
+    setPausing(true)
+    try { await api.pauseAi(id) }
+    catch (error) { setPausing(false); onError(error) }
   }
 
   function setProject(index: number, key: 'repositoryId' | 'base' | 'target', value: string) {
@@ -109,7 +150,10 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     {approval.payloads.map((payload, index) => <details key={index}>
       <summary>{t('查看发送原文', 'View outgoing text')} {index + 1}</summary><pre>{payload}</pre>
     </details>)}
-    <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
+    <div className="dialog-actions"><button onClick={() => {
+      setApproval(null)
+      void api.pauseAi(approval.id).catch(onError)
+    }}>{t('取消', 'Cancel')}</button>
       <button className="primary" onClick={confirm}>{t('确认向该服务发送', 'Send to this service')}</button></div>
   </div>
 
@@ -125,8 +169,7 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
     </div>
     {tab === 'review' && <>
       <p>{reviewPaths.length} {t('个所选文件', 'selected files')}</p>
-      <label className="field">{t('排除规则（每行一项）', 'Exclusions (one per line)')}
-        <textarea rows={3} value={excludes} onChange={event => setExcludes(event.target.value)}/></label>
+      {exclusionField('review')}
       <button disabled={!repositoryId || !reviewPaths.length || busy} onClick={() => {
         if (repositoryId) prepare({ type: 'review', repositoryId, paths: reviewPaths })
       }}>{t('预览审查范围', 'Preview review scope')}</button>
@@ -149,11 +192,12 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
       <button type="button" disabled={projects.length >= 12} onClick={() => setProjects(previous => [...previous, {
         repositoryId: '', base: '', target: '',
       }])}>{t('添加项目', 'Add project')}</button>
-      <label className="field">{t('排除规则（每行一项）', 'Exclusions (one per line)')}
-        <textarea rows={3} value={excludes} onChange={event => setExcludes(event.target.value)}/></label>
+      {exclusionField('report')}
       <button className="primary" disabled={busy}>{t('采集并核对差异', 'Capture and review scope')}</button>
       </form>
-      {savedCaptures.length > 0 && <fieldset><legend>{t('复用已采集证据', 'Reuse captured evidence')}</legend>
+      <fieldset><legend>{t('复用已采集证据', 'Reuse captured evidence')}</legend>
+        {!capturePage && <p role="status">{t('正在读取采集记录…', 'Reading capture records…')}</p>}
+        {capturePage && !savedCaptures.length && <p>{t('此页没有完成的采集', 'No completed captures on this page')}</p>}
         {savedCaptures.map(task => {
           const id = task.evidenceId ?? ''
           const checked = selectedCaptures.includes(id)
@@ -163,9 +207,14 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
             {' '}{new Date((task.finished ?? 0) * 1000).toLocaleString()} · {id.slice(0, 12)}</span>
           </label>
         })}
-        <button disabled={busy || selectedCaptures.length === 0} onClick={() => prepare({ type: 'evidenceReport', ids: selectedCaptures })}>
-          {t('核对已采集证据', 'Review captured evidence')}</button>
-      </fieldset>}
+        <div className="actions">
+          {captureCursors.length > 0 && <button disabled={busy} onClick={() => moveCaptures()}>{t('较新任务', 'Newer tasks')}</button>}
+          {capturePage?.next && <button disabled={busy} onClick={() => { if (capturePage.next) moveCaptures(capturePage.next) }}>
+            {t('较旧任务', 'Older tasks')}</button>}
+          <button disabled={busy || selectedCaptures.length === 0} onClick={() => prepare({ type: 'evidenceReport', ids: selectedCaptures })}>
+            {t('核对所选证据', 'Review selected evidence')} · {selectedCaptures.length}</button>
+        </div>
+      </fieldset>
     </>}
     {tab === 'settings' && <form key={configuration?.endpoint ?? 'empty'} onSubmit={save}>
       <label className="field">{t('服务基础地址', 'Service base URL')}
@@ -205,7 +254,10 @@ export function AiPanel({ workspaceId, repositoryId, repositories, reviewPaths, 
         })
       }}>{item.report ? t('报告', 'Report') : t('审查', 'Review')} · {item.model} · {item.completedBatches}/{item.batches}</button>)}
     </div>}
-    {busy && <p role="status">{t('正在处理', 'Working')}</p>}
+    {busy && <p role="status">{pausing && running
+      ? t('等待当前批次结束', 'Waiting for the current batch') : t('正在处理', 'Working')}</p>}
+    {running && <button disabled={pausing} onClick={() => void pause(running)}>
+      {t('当前批次结束后暂停', 'Pause after current batch')}</button>}
     {message && <p role="status">{message}</p>}
     {output.length > 0 && <div className="ai-output">
       {outputId && <button disabled={busy} onClick={() => onExport(workspaceId, outputId)}>{t('另存 Markdown…', 'Save Markdown as…')}</button>}
