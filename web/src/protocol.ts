@@ -44,6 +44,10 @@ export interface SvnPathInfo {
   properties: { name: string; value: string; encoding: string | null }[]
 }
 export interface SvnRemotePath { repositoryKey: string; revision: string; path: string }
+export interface SvnRemoteStatus {
+  revision: string
+  changes: { path: string; item: string; properties: string; localChange: boolean }[]
+}
 export interface SvnListing {
   location: SvnRemotePath
   url: string
@@ -80,6 +84,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnIgnore'; value: string | null }
   | { type: 'svnChangelist'; paths: string[]; name: string | null }
   | { type: 'svnUpdate'; paths: string[]; target: string }
+  | { type: 'svnCleanup' }
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
   id: string; repository: string; action: WriteAction; version: string; patch: string | null; affectedPaths: string[]
@@ -162,6 +167,7 @@ export const api = {
   gitFileBlame: (id: string, revision: string, path: string) =>
     invoke<Diff>('git_file_blame', { id, revision, path }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),
+  svnRemoteStatus: (id: string) => invoke<SvnRemoteStatus>('svn_remote_status', { id }),
   svnList: (id: string, location?: SvnRemotePath) => invoke<SvnListing>('svn_list', { id, location }),
   svnFilePreview: (id: string, location: SvnRemotePath, encoding: TextEncoding) =>
     invoke<FilePreview>('svn_file_preview', { id, location, encoding }),

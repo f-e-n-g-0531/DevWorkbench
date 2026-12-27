@@ -231,6 +231,14 @@ async fn svn_path_info(
 }
 
 #[tauri::command]
+async fn svn_remote_status(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+) -> Result<repository::SvnRemoteStatus> {
+    run_local(state, move |workbench| workbench.svn_remote_status(&id)).await
+}
+
+#[tauri::command]
 async fn svn_list(
     state: State<'_, Arc<Workbench>>,
     id: String,
@@ -572,6 +580,7 @@ pub fn run() {
             git_tree_preview,
             git_file_blame,
             svn_path_info,
+            svn_remote_status,
             svn_list,
             svn_file_preview,
             repository_history,
