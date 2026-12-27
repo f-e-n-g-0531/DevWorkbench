@@ -346,8 +346,9 @@ async fn execute_write(state: State<'_, Arc<Workbench>>, approval_id: String) ->
     .await
 }
 
-fn data_root() -> Result<Option<PathBuf>> {
-    let mut args = std::env::args_os().skip(1);
+fn data_root_from_args(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<Option<PathBuf>> {
     let Some(flag) = args.next() else {
         return Ok(None);
     };
@@ -362,6 +363,10 @@ fn data_root() -> Result<Option<PathBuf>> {
         return Err("Expected one absolute data directory".into());
     }
     Ok(Some(path))
+}
+
+fn data_root() -> Result<Option<PathBuf>> {
+    data_root_from_args(std::env::args_os().skip(1))
 }
 
 #[tauri::command]
@@ -445,33 +450,21 @@ fn restore_window(window: &tauri::WebviewWindow, workbench: &Workbench) -> tauri
 #[cfg(not(target_os = "macos"))]
 fn webview_data_directory(root: &std::path::Path) -> std::io::Result<PathBuf> {
     let directory = root.join("webview");
-    match std::fs::create_dir(&directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    let metadata = std::fs::symlink_metadata(&directory)?;
-    if !metadata.is_dir() || workspace::is_link(&metadata) {
-        return Err(std::io::Error::other(
-            "The WebView data directory must be a regular directory",
-        ));
-    }
-    workspace::canonical_unlinked(&directory).map_err(std::io::Error::other)
+    workspace::create_unlinked_directory(&directory).map_err(std::io::Error::other)
 }
 
-fn save_window(window: &tauri::Window, workbench: &Workbench) -> tauri::Result<()> {
-    if window.is_minimized()? {
-        return Ok(());
-    }
-    let maximized = window.is_maximized()?;
+fn persist_window_geometry(
+    workbench: &Workbench,
+    position: tauri::PhysicalPosition<i32>,
+    size: tauri::PhysicalSize<u32>,
+    maximized: bool,
+) -> Result<()> {
     let mut geometry = if maximized {
-        workbench.setting::<WindowGeometry>("window").ok().flatten()
+        workbench.setting::<WindowGeometry>("window")?
     } else {
         None
     };
     if geometry.is_none() {
-        let position = window.outer_position()?;
-        let size = window.inner_size()?;
         geometry = Some(WindowGeometry {
             x: position.x,
             y: position.y,
@@ -482,8 +475,22 @@ fn save_window(window: &tauri::Window, workbench: &Workbench) -> tauri::Result<(
     }
     if let Some(mut geometry) = geometry {
         geometry.maximized = maximized;
-        let _ = workbench.set_setting("window", &geometry);
+        workbench.set_setting("window", &geometry)?;
     }
+    Ok(())
+}
+
+fn save_window(window: &tauri::Window, workbench: &Workbench) -> tauri::Result<()> {
+    if window.is_minimized()? {
+        return Ok(());
+    }
+    persist_window_geometry(
+        workbench,
+        window.outer_position()?,
+        window.inner_size()?,
+        window.is_maximized()?,
+    )
+    .map_err(std::io::Error::other)?;
     Ok(())
 }
 
@@ -607,7 +614,9 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::CloseRequested { .. }) {
                 let workbench = window.state::<Arc<Workbench>>();
-                let _ = save_window(window, &workbench);
+                if let Err(error) = save_window(window, &workbench) {
+                    eprintln!("Unable to save window geometry: {error}");
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -665,4 +674,121 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("DevWorkbench failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn data_root_argument_requires_one_absolute_directory() {
+        let root = std::env::current_dir().unwrap().join("isolated-data");
+        let parsed = data_root_from_args(
+            [OsString::from("--data-root"), root.clone().into_os_string()].into_iter(),
+        )
+        .unwrap();
+        assert_eq!(parsed, Some(root.clone()));
+        assert!(data_root_from_args([OsString::from("--data-root")].into_iter()).is_err());
+        assert!(data_root_from_args(
+            [OsString::from("--data-root"), OsString::from("relative")].into_iter()
+        )
+        .is_err());
+        assert!(data_root_from_args(
+            [
+                OsString::from("--data-root"),
+                root.into_os_string(),
+                OsString::from("extra")
+            ]
+            .into_iter()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn separate_data_roots_isolate_database_webview_and_window_state() {
+        let fixture = tempfile::tempdir().unwrap();
+        let first_root = fixture.path().join("instance-one");
+        let second_root = fixture.path().join("instance-two");
+        let first = Workbench::open(&first_root).unwrap();
+        let second = Workbench::open(&second_root).unwrap();
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(
+                webview_data_directory(&first.root).unwrap(),
+                first.root.join("webview")
+            );
+            assert_eq!(
+                webview_data_directory(&second.root).unwrap(),
+                second.root.join("webview")
+            );
+            assert!(first.root.join("webview").is_dir());
+            assert!(second.root.join("webview").is_dir());
+        }
+        assert_ne!(first.root.join("tauri.sqlite3"), second.root.join("tauri.sqlite3"));
+        assert!(first.root.join("tauri.sqlite3").is_file());
+        assert!(second.root.join("tauri.sqlite3").is_file());
+
+        persist_window_geometry(
+            &first,
+            tauri::PhysicalPosition::new(120, 80),
+            tauri::PhysicalSize::new(1280, 800),
+            false,
+        )
+        .unwrap();
+        let normal = first.setting::<WindowGeometry>("window").unwrap().unwrap();
+        assert_eq!(
+            (normal.x, normal.y, normal.width, normal.height),
+            (120, 80, 1280, 800)
+        );
+        persist_window_geometry(
+            &first,
+            tauri::PhysicalPosition::new(0, 0),
+            tauri::PhysicalSize::new(1920, 1080),
+            true,
+        )
+        .unwrap();
+        let maximized = first.setting::<WindowGeometry>("window").unwrap().unwrap();
+        assert_eq!(
+            (
+                maximized.x,
+                maximized.y,
+                maximized.width,
+                maximized.height
+            ),
+            (120, 80, 1280, 800)
+        );
+        assert!(maximized.maximized);
+        assert!(second.setting::<WindowGeometry>("window").unwrap().is_none());
+
+        drop(first);
+        let restarted = Workbench::open(&first_root).unwrap();
+        let restored = restarted.setting::<WindowGeometry>("window").unwrap().unwrap();
+        assert_eq!(
+            (restored.x, restored.y, restored.width, restored.height),
+            (120, 80, 1280, 800)
+        );
+        assert!(restored.maximized);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn linked_webview_directory_is_rejected() {
+        use std::os::windows::fs::symlink_dir;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("data");
+        let outside = fixture.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        if symlink_dir(&outside, root.join("webview")).is_err() {
+            eprintln!("Skipping linked WebView directory assertions because symlink creation is unavailable");
+            return;
+        }
+        assert!(webview_data_directory(&root).is_err());
+        assert!(Workbench::open(&root.join("linked-child")).is_ok());
+        assert!(Workbench::open(&root.join("webview").join("child")).is_err());
+        assert!(!outside.join("child").exists());
+    }
 }

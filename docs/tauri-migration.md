@@ -18,6 +18,8 @@ AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、C
 
 Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build --no-bundle --ci --no-sign --config <本地覆盖文件> -- --locked`，再将生成的 exe 复制到独立目标目录，以 `pnpm tauri bundle --ci --no-sign --bundles 'nsis,msi' --config <本地覆盖文件>` 打包。覆盖文件关闭 `createUpdaterArtifacts` 并设置 `useLocalToolsDir`，两个命令退出 0。使用 7-Zip 及只读 Windows Installer 数据库接口核验包内容，两个包中 `LICENSE`、`THIRD-PARTY-NOTICES.md` 和 `licenses/` 下 13 个文件的 SHA-256 均与工作树一致，MSI 的 `ProductVersion` 为 `0.2.11`。未运行安装器。
 
+2026-12-28 `01657d96` 数据隔离及窗口状态里程碑：`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo test --locked --manifest-path src-tauri/Cargo.toml`（45 项）、`cargo check --locked` 和 `pnpm tauri build --no-bundle --ci --no-sign --config <任务临时覆盖文件> -- --locked` 均退出 0。Rust 临时夹具覆盖 `--data-root` 参数校验、双数据根的 SQLite/WebView 路径隔离、正常/最大化几何状态持久化及重开读取，以及 Windows 链接拒绝用例；两实例数据库文件和 WebView 目录均在自动清理的 `tempfile` 夹具中创建。Tauri Release 产物为 `%TEMP%\DevWorkbench-01657d96-verify\cargo-target\release\devworkbench.exe`（21,248,512 字节）。`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 因 stable 工具链未安装对应组件分别退出 1，未安装或更改全局工具链。未启动 GUI，未验证真实 Tauri WebView 初始化、系统权限异常、窗口关闭事件与屏幕几何跨进程恢复；需要在隔离桌面补验。验证日志位于任务专属 `%TEMP%\DevWorkbench-01657d96-verify`。
+
 认证和数据目录里程碑复跑 Windows Release 及独立 Win32 桌面 WebView2 冒烟，均退出 0。通过实际设置对话框切换深色中文及浅色英文，在两种主题截取窗口，测得正文/次要文字对比度分别为 14.15:1 / 7.09:1 和 16.04:1 / 5.82:1。刷新 WebView 后从专属 SQLite 恢复浅色英文。冻结锁安装、前端类型检查、4 项前端测试及构建通过。Rust `fmt --check`、`check`、`clippy --all-targets -- -D warnings` 与 41 项全量测试通过，新增旧 SVN 的合成同用户 DPAPI 用例单独回归通过。
 
 ## DW-01 工作区、设置及认证
@@ -27,7 +29,7 @@ Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build 
 | DW-01.1 | 工作区 / 打开、最近、刷新（F5） | select_directory, open_workspace, reopen_workspace, workspace_state | 已实现所列入口。Rust 目录分页和重开、F5、最近记录。缺失目录从菜单隐藏。临时 Git 回归覆盖重启、目录移走后变为缺失及重新选择后保持同一工作区 ID。 |
 | DW-01.2 | 快速切换 / 仓库标签、重名、变更点 | workspace_state + 状态摘要 | 部分。仓库标签、多目录层次消歧，快速切换按名称和路径过滤，当前仓库显示未提交变更。未选仓库及远端变更提示待迁移。 |
 | DW-01.3 | 设置 / 按工作区扫描深度 0/1/2 | set_scan_depth | 已实现。临时 Git 验证深度 0/1/2、对多个工作区分别保存和重启恢复、重名仓库按父路径消歧，以及不会扫描超深仓库。 |
-| DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。Windows 独立桌面实测深色中文、浅色英文和重新加载偏好。位置与尺寸跨进程恢复未验。 |
+| DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。Windows 独立桌面实测深色中文、浅色英文和重新加载偏好。新增无头 Rust 用例验证正常几何、最大化状态保留正常几何及 SQLite 重开读取。Tauri 窗口关闭事件和实际屏幕跨进程还原未验。 |
 | DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | `operation_log`、`launch_repository_tool` | 部分。仓库根可交给系统文件管理器或终端，Rust 复验当前仓库身份、固定工具并记录结果。Windows 测试确认含空格和符号的路径只作为工作目录传入。桌面启动、外部 Diff 和自定义工具待验或迁移。 |
 | DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | `svn_account`、`save_svn_account` + 受限 SVN CLI | 部分。支持按 HTTPS 源绑定的默认及仓库级 SVN 账号，密码只由系统密钥库和 CLI 标准输入传递。模拟密钥库及受限 loopback CONNECT 测试通过，真实密钥库和 HTTPS 登录未验。Git SSH 待迁移。 |
 | DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy`，审查/报告 → `legacy_exclusions` | 部分。导入 Windows 旧 SQLite 最近记录、扫描深度、外观、语言、更新渠道、活动 AI 档案及当前项目 SVN 认证。导入要求关闭旧宿主并选择数据目录副本。同用户 DPAPI 可区分 SVN 项目、默认及损坏记录。审查与报告可分别读取当前工作区的旧排除规则。Windows 临时 Git 回归验证 BOM、关闭规则、复合扩展名、目录名大小写、过期工作区及拒绝硬链接，源保持原样。剩余 .devworkbench 正文、窗口布局、任务、快照及 Git SSH 待迁移。 |
@@ -39,7 +41,7 @@ Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build 
 | DW-02.1 | 连接、最近 20 项、重开及目录身份 | 进程内 workspace_state + 平台目录标识 | 部分。平台目录标识、最近和本地 SQLite；连接兼容与独立宿主仍待。 |
 | DW-02.2 | 任务提交、取消、查询及幂等、FIFO | `submit_capture`、`cancel_capture`、`list_tasks` | 部分。比较任务 FIFO、取消、同 ID 幂等及工作区内倒序分页。SQLite 回归验证超过 50 条、插入新任务后旧页保持范围和跨工作区游标被拒绝。通用注册及外部 API 待迁移。 |
 | DW-02.3 | 不可变快照、长度/SHA-256、证据读写 | 比较快照与证据入库、`read_capture_snapshot`、`read_evidence` | 部分。快照固定工作区与仓库身份、比较版本和路径。执行和读取校验快照及证据的长度和 SHA-256。临时 Git 采集回归覆盖可见范围、损坏拒绝、切换工作区时隔离及重开后复查。原有外部快照流和独立证据 API 待迁移。 |
-| DW-02.4 | 崩溃恢复、进程锁、--data-root、旧 Windows 命名管道 | Rust 初始化、兼容文档 | 部分。专属数据根、独占锁及启动恢复状态，重启用例通过。旧命名管道待迁移。 |
+| DW-02.4 | 崩溃恢复、进程锁、--data-root、旧 Windows 命名管道 | Rust 初始化、兼容文档 | 部分。显式数据根路径异常会启动失败，无回退；根目录逐级拒绝链接/非目录路径，WebView 子目录共用同一根并拒绝链接；SQLite 根目录独占锁与启动恢复已实现。新增无头用例检查两个实例根路径隔离和几何数据重启读取。未启动多份 GUI，真实 WebView profile 分离及权限拒绝尚未验。旧命名管道待迁移。 |
 
 ## DW-03 Git
 

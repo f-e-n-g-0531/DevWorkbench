@@ -234,11 +234,7 @@ impl Workbench {
     }
 
     pub fn open(root: &Path) -> Result<Self> {
-        if !root.is_absolute() {
-            return Err("The data root must be absolute".into());
-        }
-        fs::create_dir_all(root).map_err(|_| "Cannot create the data directory")?;
-        let root = canonical_unlinked(root)?;
+        let root = create_unlinked_directory(root)?;
         for name in [
             ".tauri.lock",
             "tauri.sqlite3",
@@ -803,6 +799,49 @@ pub(crate) fn canonical_unlinked(path: &Path) -> Result<PathBuf> {
     }
     path.canonicalize()
         .map_err(|_| "Path is unavailable".into())
+}
+
+pub(crate) fn create_unlinked_directory(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() || path.to_str().is_none() {
+        return Err("Expected an absolute Unicode directory".into());
+    }
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return Err("Parent traversal is not allowed".into());
+        }
+        prefix.push(component);
+        if matches!(component, std::path::Component::Prefix(_)) {
+            continue;
+        }
+        match fs::symlink_metadata(&prefix) {
+            Ok(metadata) => {
+                if !metadata.is_dir() || is_link(&metadata) {
+                    return Err(
+                        "The data directory contains a linked or non-directory path".into(),
+                    );
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match fs::create_dir(&prefix) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(_) => return Err("Cannot create the data directory".into()),
+                }
+                let metadata = fs::symlink_metadata(&prefix)
+                    .map_err(|_| "Cannot inspect the data directory")?;
+                if !metadata.is_dir() || is_link(&metadata) {
+                    return Err(
+                        "The data directory contains a linked or non-directory path".into(),
+                    );
+                }
+            }
+            Err(_) => return Err("Cannot inspect the data directory".into()),
+        }
+    }
+    Ok(path
+        .canonicalize()
+        .map_err(|_| "Cannot resolve the data directory")?)
 }
 
 pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
