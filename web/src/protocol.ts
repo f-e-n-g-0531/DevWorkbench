@@ -30,15 +30,39 @@ export interface Change {
   worktree: string
   untracked: boolean
   conflicted: boolean
+  changelist?: string
 }
 export interface ChangeSet { changes: Change[]; version: string; branch: string }
 export interface HistoryItem { id: string; author: string; date: string; message: string }
+export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
+export type RefKind = 'branch' | 'tag'
+export interface GitReference { name: string; revision: string; upstream: string; symbolic: boolean }
+export interface SvnPathInfo {
+  revision: string; relativeUrl: string; kind: string
+  properties: { name: string; value: string; encoding: string | null }[]
+}
 export type DiffSource = { type: 'index' | 'worktree'; path: string }
   | { type: 'compare'; base: string; target: string; path?: string }
-export interface Diff { text: string; encoding: string }
+export interface Diff { text: string; encoding: string; sha256?: string }
+export type ExportSource = { type: 'patch'; repositoryId: string; source: DiffSource; sha256: string }
+  | { type: 'aiResult'; workspaceId: string; id: string }
+export type TextEncoding = 'auto' | 'utf8' | 'utf16Le' | 'utf16Be' | 'utf32Le' | 'utf32Be' | 'gb18030'
+export type FileContent = { kind: 'text'; text: string; encoding: string }
+  | { kind: 'binary'; hex: string; truncated: boolean }
+  | { kind: 'image'; png: string; width: number; height: number }
+  | { kind: 'archive'; entries: { name: string; bytes: number; packed: number; crc: string }[]; truncated: boolean; document: string }
+export interface FileSide { bytes: number; sha256: string; content: FileContent }
+export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
-export interface WriteApproval { id: string; repository: string; action: WriteAction; version: string }
+  | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
+  | { type: 'createReference' | 'deleteReference'; kind: RefKind; name: string; revision: string }
+  | { type: 'switchBranch'; name: string; revision: string }
+  | { type: 'svnIgnore'; value: string | null }
+  | { type: 'svnChangelist'; paths: string[]; name: string | null }
+export interface WriteApproval {
+  id: string; repository: string; action: WriteAction; version: string; patch: string | null; affectedPaths: string[]
+}
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
   id: string
@@ -52,6 +76,7 @@ export interface Task {
   id: string
   state: string
   progress: number
+  finished?: number
   evidenceId?: string
   resultUnknown: boolean
   message?: string
@@ -67,6 +92,7 @@ export interface AiSettings {
 export interface ReviewPath { path: string; staged: boolean }
 export type AiScope = { type: 'review'; repositoryId: string; paths: ReviewPath[] }
   | { type: 'report'; projects: { repositoryId: string; base: string; target: string }[] }
+  | { type: 'evidenceReport'; ids: string[] }
 export interface AiApproval {
   id: string; endpoint: string; model: string; batches: number; estimatedTokens: number
   bytes: number; completedBatches: number; scope: string[]; payloads: string[]
@@ -90,6 +116,7 @@ export const api = {
   browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
   selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
   importLegacy: (pageId: string, mode: ImportMode) => invoke<ImportSummary>('import_legacy', { pageId, mode }),
+  saveExport: (pageId: string, name: string, source: ExportSource) => invoke<void>('save_export', { pageId, name, source }),
   reopen: (id: string) => invoke<WorkspaceState>('reopen_workspace', { id }),
   refresh: () => invoke<WorkspaceState>('refresh_workspace'),
   setDepth: (workspaceId: string, depth: number) =>
@@ -98,8 +125,14 @@ export const api = {
   savePreferences: (value: Preferences) => invoke<void>('save_preferences', { value }),
   log: () => invoke<Operation[]>('operation_log'),
   status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
-  history: (id: string, offset: number) => invoke<HistoryItem[]>('repository_history', { id, offset }),
+  gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
+  svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),
+  history: (id: string, offset: number, path?: string) => invoke<HistoryItem[]>('repository_history', { id, offset, path }),
+  revisionDetails: (id: string, revision: string, parent?: string) =>
+    invoke<RevisionDetails>('revision_details', { id, revision, parent }),
   diff: (id: string, source: DiffSource) => invoke<Diff>('repository_diff', { id, source }),
+  preview: (id: string, source: DiffSource, encoding: TextEncoding) =>
+    invoke<FilePreview>('repository_preview', { id, source, encoding }),
   prepareWrite: (id: string, action: WriteAction) =>
     invoke<WriteApproval>('prepare_write', { id, action }),
   executeWrite: (approvalId: string) => invoke<void>('execute_write', { approvalId }),

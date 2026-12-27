@@ -64,6 +64,9 @@ pub enum AiScope {
     Report {
         projects: Vec<Comparison>,
     },
+    EvidenceReport {
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -271,7 +274,10 @@ impl Workbench {
             .settings
             .ok_or("Configure the AI service first")?;
         let endpoint = validate_settings(&settings)?;
-        let report = matches!(scope, AiScope::Report { .. });
+        let report = matches!(
+            scope,
+            AiScope::Report { .. } | AiScope::EvidenceReport { .. }
+        );
         let mut evidence = String::new();
         let mut selection = Vec::new();
         match &scope {
@@ -314,25 +320,66 @@ impl Workbench {
                 if projects.is_empty() || projects.len() > 12 {
                     return Err("Choose 1 to 12 project comparisons".into());
                 }
+                let mut remaining = 256usize;
                 for project in projects {
                     let repository = self.repository(&project.repository_id)?;
-                    let evidence_scope = DiffSource::Compare {
-                        base: project.base.clone(),
-                        target: project.target.clone(),
-                        path: None,
-                    };
-                    let bytes = self.diff_bytes(&project.repository_id, &evidence_scope)?;
                     let label = format!(
                         "{} {} → {}",
                         repository.item.name, project.base, project.target
                     );
-                    // Whole-project exclusion requires a reliably parsed per-path scope.
-                    if !excludes.is_empty() {
-                        return Err(
-                            "Project comparisons require an empty exclusion list in this version"
-                                .into(),
-                        );
+                    let paths = if excludes.is_empty() {
+                        vec![None]
+                    } else {
+                        self.comparison_paths(
+                            &project.repository_id,
+                            &project.base,
+                            &project.target,
+                        )?
+                        .into_iter()
+                        .filter(|path| !excluded(path, &excludes))
+                        .map(Some)
+                        .collect()
+                    };
+                    remaining = remaining
+                        .checked_sub(paths.len())
+                        .ok_or("Report scope includes too many files")?;
+                    for path in paths {
+                        let scoped_label = path
+                            .as_ref()
+                            .map_or(label.clone(), |path| format!("{label} · {path}"));
+                        let bytes = self.diff_bytes(
+                            &project.repository_id,
+                            &DiffSource::Compare {
+                                base: project.base.clone(),
+                                target: project.target.clone(),
+                                path,
+                            },
+                        )?;
+                        append_evidence(&mut evidence, &mut selection, &scoped_label, &bytes)?;
                     }
+                }
+            }
+            AiScope::EvidenceReport { ids } => {
+                if ids.is_empty() || ids.len() > 12 || !excludes.is_empty() {
+                    return Err(
+                        "Choose 1 to 12 saved comparison snapshots without exclusions".into(),
+                    );
+                }
+                let mut unique = std::collections::HashSet::new();
+                for id in ids {
+                    if !unique.insert(id) {
+                        return Err("Duplicate saved evidence selection".into());
+                    }
+                    let (capture, digest, bytes) = self.verified_evidence(&workspace_id, id)?;
+                    let repository = self.repository(&capture.repository_id)?;
+                    let label = format!(
+                        "{} {} → {} {} [SHA-256 {}]",
+                        repository.item.name,
+                        capture.base,
+                        capture.target,
+                        capture.path.as_deref().unwrap_or(""),
+                        digest
+                    );
                     append_evidence(&mut evidence, &mut selection, &label, &bytes)?;
                 }
             }
@@ -837,5 +884,97 @@ mod tests {
             workbench.read_ai_result(&workspace_id, &result.id).unwrap(),
             result.parts
         );
+    }
+
+    #[test]
+    fn filters_report_paths_and_revalidates_saved_comparison_bytes() {
+        use crate::tasks::Capture;
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("workspace");
+        std::fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init"]);
+        run_fixture("git", &repo, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repo,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        std::fs::write(repo.join("include.txt"), "before\n").unwrap();
+        run_fixture("git", &repo, &["add", "include.txt"]);
+        run_fixture("git", &repo, &["commit", "-m", "base"]);
+        let wb = Arc::new(Workbench::open(&temp.path().join("data")).unwrap());
+        let opened = wb.open_workspace(&repo).unwrap();
+        let workspace = opened.current.unwrap().id;
+        let repository = opened.repositories[0].id.clone();
+        let base = wb.status(&repository).unwrap().version;
+        std::fs::write(repo.join("include.txt"), "approved scope\n").unwrap();
+        std::fs::write(repo.join("ignored.log"), "outside report scope\n").unwrap();
+        run_fixture("git", &repo, &["add", "--", "include.txt", "ignored.log"]);
+        run_fixture("git", &repo, &["commit", "-m", "target"]);
+        let target = wb.status(&repository).unwrap().version;
+        wb.save_ai_settings(
+            AiSettings {
+                endpoint: "http://127.0.0.1:1/v1".into(),
+                protocol: Protocol::ChatCompletions,
+                model: "fixture".into(),
+                context_tokens: 4096,
+                output_tokens: 256,
+            },
+            None,
+        )
+        .unwrap();
+        let approved = wb
+            .prepare_ai(
+                workspace.clone(),
+                AiScope::Report {
+                    projects: vec![Comparison {
+                        repository_id: repository.clone(),
+                        base: base.clone(),
+                        target: target.clone(),
+                    }],
+                },
+                vec![".log".into()],
+            )
+            .unwrap();
+        assert!(approved.payloads[0].contains("approved scope"));
+        assert!(!approved.payloads[0].contains("outside report scope"));
+        let id = Uuid::new_v4().to_string();
+        wb.submit_capture(Capture {
+            id: id.clone(),
+            workspace_id: workspace.clone(),
+            repository_id: repository,
+            base,
+            target,
+            path: Some("include.txt".into()),
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let saved = loop {
+            let task = wb.tasks(&workspace).unwrap().pop().unwrap();
+            if let Some(saved) = task.evidence_id {
+                break saved;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "capture never completed: {}",
+                task.state
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
+        let scope = || AiScope::EvidenceReport {
+            ids: vec![saved.clone()],
+        };
+        let approved = wb.prepare_ai(workspace.clone(), scope(), vec![]).unwrap();
+        assert!(approved.scope[0].contains("SHA-256"));
+        assert!(approved.payloads[0].contains("approved scope"));
+        assert!(!approved.payloads[0].contains("outside report scope"));
+        wb.db()
+            .unwrap()
+            .execute(
+                "UPDATE diff_evidence SET sha256='changed' WHERE id=?1",
+                [&saved],
+            )
+            .unwrap();
+        assert!(wb.prepare_ai(workspace, scope(), vec![]).is_err());
     }
 }

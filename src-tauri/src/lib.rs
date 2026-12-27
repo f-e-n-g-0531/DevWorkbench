@@ -1,5 +1,7 @@
 mod ai;
+mod export;
 mod migration;
+mod preview;
 mod repository;
 mod tasks;
 mod updates;
@@ -7,7 +9,10 @@ mod workspace;
 
 use std::{path::PathBuf, sync::Arc};
 
-use repository::{ChangeSet, Diff, DiffSource, HistoryItem, WriteAction, WriteApproval};
+use repository::{
+    ChangeSet, Diff, DiffSource, GitReference, HistoryItem, RevisionDetails, SvnPathInfo,
+    WriteAction, WriteApproval,
+};
 use tauri::{Manager, State, WindowEvent};
 use workspace::{
     Navigate, Operation, PickerPage, Preferences, Result, WindowGeometry, Workbench, WorkspaceState,
@@ -85,6 +90,16 @@ async fn operation_log(state: State<'_, Arc<Workbench>>) -> Result<Vec<Operation
 }
 
 #[tauri::command]
+async fn save_export(
+    state: State<'_, Arc<Workbench>>,
+    page_id: String,
+    name: String,
+    source: export::ExportSource,
+) -> Result<()> {
+    run_local(state, move |wb| wb.export(&page_id, &name, source)).await
+}
+
+#[tauri::command]
 async fn import_legacy(
     state: State<'_, Arc<Workbench>>,
     page_id: String,
@@ -102,12 +117,43 @@ async fn repository_status(state: State<'_, Arc<Workbench>>, id: String) -> Resu
 }
 
 #[tauri::command]
+async fn git_references(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitReference>> {
+    run_local(state, move |workbench| workbench.git_references(&id)).await
+}
+
+#[tauri::command]
+async fn svn_path_info(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    path: String,
+) -> Result<SvnPathInfo> {
+    run_local(state, move |workbench| workbench.svn_path_info(&id, &path)).await
+}
+
+#[tauri::command]
 async fn repository_history(
     state: State<'_, Arc<Workbench>>,
     id: String,
     offset: usize,
+    path: Option<String>,
 ) -> Result<Vec<HistoryItem>> {
-    run_local(state, move |workbench| workbench.history(&id, offset)).await
+    run_local(state, move |workbench| {
+        workbench.history(&id, offset, path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn revision_details(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    revision: String,
+    parent: Option<String>,
+) -> Result<RevisionDetails> {
+    run_local(state, move |workbench| {
+        workbench.revision_details(&id, &revision, parent.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -117,6 +163,16 @@ async fn repository_diff(
     source: DiffSource,
 ) -> Result<Diff> {
     run_local(state, move |workbench| workbench.diff(&id, &source)).await
+}
+
+#[tauri::command]
+async fn repository_preview(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    source: DiffSource,
+    encoding: preview::TextEncoding,
+) -> Result<preview::Preview> {
+    run_local(state, move |wb| wb.preview(&id, &source, encoding)).await
 }
 
 #[tauri::command]
@@ -359,10 +415,15 @@ pub fn run() {
             preferences,
             save_preferences,
             operation_log,
+            save_export,
             import_legacy,
             repository_status,
+            git_references,
+            svn_path_info,
             repository_history,
+            revision_details,
             repository_diff,
+            repository_preview,
             prepare_write,
             execute_write,
             submit_capture,

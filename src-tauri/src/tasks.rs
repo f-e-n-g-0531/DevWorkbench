@@ -1,4 +1,5 @@
 use std::{
+    path::PathBuf,
     sync::{Arc, Mutex},
     thread,
 };
@@ -10,11 +11,12 @@ use uuid::Uuid;
 
 use crate::{
     repository::{DiffSource, decode},
-    workspace::{Result, Workbench, database_error},
+    workspace::{Result, ScopedRepository, Workbench, database_error},
 };
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_QUEUE: i64 = 20;
+const MAX_SNAPSHOT: usize = 512 * 1024;
 
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +27,15 @@ pub struct Capture {
     pub base: String,
     pub target: String,
     pub path: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CaptureSnapshot {
+    definition: Capture,
+    workspace: PathBuf,
+    workspace_identity: String,
+    repository: ScopedRepository,
+    repository_location: Option<[u8; 32]>,
 }
 
 #[derive(Serialize, Debug)]
@@ -62,6 +73,10 @@ pub(crate) fn recover(database: &rusqlite::Connection) -> Result<()> {
            id TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspace(id),
            definition TEXT NOT NULL, length INTEGER NOT NULL, sha256 TEXT NOT NULL, body BLOB NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS capture_snapshot(
+           task TEXT PRIMARY KEY REFERENCES task(id), length INTEGER NOT NULL,
+           sha256 TEXT NOT NULL, body BLOB NOT NULL
+         );
          BEGIN IMMEDIATE;
          UPDATE task SET state='interrupted', result_unknown=1, finished=unixepoch(), message=NULL
             WHERE state='running';
@@ -79,51 +94,76 @@ impl Workbench {
         {
             return Err("Capture parameters are out of range".into());
         }
-        let state = self
-            .active
+        let mutations = self
+            .mutations
             .lock()
             .map_err(|_| "Workbench state is unavailable")?;
-        if !state.as_ref().is_some_and(|state| {
-            state.item.id == input.workspace_id
-                && state
-                    .repositories
-                    .iter()
-                    .any(|repo| repo.item.id == input.repository_id)
-        }) {
-            return Err("The capture scope is no longer selected".into());
-        }
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?
+            .as_ref()
+            .filter(|state| state.item.id == input.workspace_id)
+            .cloned()
+            .ok_or("The capture scope is no longer selected")?;
         let json = serde_json::to_string(&input).map_err(|_| "Invalid capture parameters")?;
-        let result = {
+        let existing: Option<(String, Task)> = self.db()?.query_row(
+            "SELECT id,state,progress,started,finished,result_unknown,evidence_id,message,input FROM task WHERE id=?1",
+            [&input.id], |row| Ok((row.get(8)?, task_row(row)?)),
+        ).optional().map_err(database_error)?;
+        let result = if let Some((previous, task)) = existing {
+            if previous != json {
+                return Err("This task ID was submitted with different input".into());
+            }
+            task
+        } else {
+            let repository = self.repository(&input.repository_id)?;
+            Self::validate_comparison(
+                &repository,
+                &input.base,
+                &input.target,
+                input.path.as_deref(),
+            )?;
+            let snapshot = CaptureSnapshot {
+                definition: input.clone(),
+                workspace: active.directory,
+                workspace_identity: active.identity,
+                repository_location: self.capture_location(&repository)?,
+                repository,
+            };
+            let snapshot = serde_json::to_vec(&snapshot).map_err(|_| "Invalid capture snapshot")?;
+            if snapshot.len() > MAX_SNAPSHOT {
+                return Err("Capture snapshot exceeds the size limit".into());
+            }
             let mut database = self.db()?;
             let transaction = database.transaction().map_err(database_error)?;
-            let existing: Option<String> = transaction
-                .query_row("SELECT input FROM task WHERE id=?1", [&input.id], |row| {
-                    row.get(0)
-                })
-                .optional()
+            let waiting: i64 = transaction
+                .query_row(
+                    "SELECT count(*) FROM task WHERE state IN ('queued','running')",
+                    [],
+                    |row| row.get(0),
+                )
                 .map_err(database_error)?;
-            if let Some(existing) = existing {
-                if existing != json {
-                    return Err("This task ID was submitted with different input".into());
-                }
-            } else {
-                let waiting: i64 = transaction
-                    .query_row(
-                        "SELECT count(*) FROM task WHERE state IN ('queued','running')",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .map_err(database_error)?;
-                if waiting >= MAX_QUEUE {
-                    return Err("The task queue is full".into());
-                }
-                transaction
-                    .execute(
-                        "INSERT INTO task(id,workspace,input,state) VALUES(?1,?2,?3,'queued')",
-                        params![input.id, input.workspace_id, json],
-                    )
-                    .map_err(database_error)?;
+            if waiting >= MAX_QUEUE {
+                return Err("The task queue is full".into());
             }
+            transaction
+                .execute(
+                    "INSERT INTO task(id,workspace,input,state) VALUES(?1,?2,?3,'queued')",
+                    params![input.id, input.workspace_id, json],
+                )
+                .map_err(database_error)?;
+            transaction
+                .execute(
+                    "INSERT INTO capture_snapshot VALUES(?1,?2,?3,?4)",
+                    params![
+                        input.id,
+                        snapshot.len() as i64,
+                        format!("{:x}", Sha256::digest(&snapshot)),
+                        snapshot
+                    ],
+                )
+                .map_err(database_error)?;
             let result = transaction.query_row(
                 "SELECT id,state,progress,started,finished,result_unknown,evidence_id,message FROM task WHERE id=?1",
                 [&input.id], task_row,
@@ -131,7 +171,7 @@ impl Workbench {
             transaction.commit().map_err(database_error)?;
             result
         };
-        drop(state);
+        drop(mutations);
         if result.state == "queued" {
             let workbench = Arc::clone(self);
             thread::Builder::new()
@@ -174,6 +214,20 @@ impl Workbench {
     }
 
     pub fn read_evidence(&self, workspace: &str, id: &str) -> Result<Evidence> {
+        let (definition, sha256, body) = self.verified_evidence(workspace, id)?;
+        Ok(Evidence {
+            definition,
+            length: body.len(),
+            sha256,
+            body: decode(&body).text,
+        })
+    }
+
+    pub(crate) fn verified_evidence(
+        &self,
+        workspace: &str,
+        id: &str,
+    ) -> Result<(Capture, String, Vec<u8>)> {
         self.require_current(workspace)?;
         validate_uuid(id)?;
         let database = self.db()?;
@@ -186,13 +240,9 @@ impl Workbench {
         if body.len() as i64 != length || format!("{:x}", Sha256::digest(&body)) != sha256 {
             return Err("Evidence length or digest does not match".into());
         }
-        Ok(Evidence {
-            definition: serde_json::from_str(&definition)
-                .map_err(|_| "Invalid evidence definition")?,
-            length: body.len(),
-            sha256,
-            body: decode(&body).text,
-        })
+        let definition =
+            serde_json::from_str(&definition).map_err(|_| "Invalid evidence definition")?;
+        Ok((definition, sha256, body))
     }
 
     pub(crate) fn require_current(&self, id: &str) -> Result<()> {
@@ -216,7 +266,7 @@ impl Workbench {
             let Some((id, input)) = self.claim_next()? else {
                 return Ok(());
             };
-            let result = self.capture_body(&input);
+            let result = self.capture_body(&id, &input);
             self.finish_capture(&id, &input, result)?;
         }
     }
@@ -244,17 +294,48 @@ impl Workbench {
         Ok(next)
     }
 
-    fn capture_body(&self, input: &str) -> Result<Vec<u8>> {
+    fn capture_body(&self, id: &str, input: &str) -> Result<Vec<u8>> {
         let capture: Capture = serde_json::from_str(input).map_err(|_| "Invalid capture scope")?;
-        self.require_current(&capture.workspace_id)?;
-        let body = self.diff_bytes(
-            &capture.repository_id,
+        let (length, sha256, snapshot): (i64, String, Vec<u8>) = self.db()?.query_row(
+            "SELECT length,sha256,body FROM capture_snapshot WHERE task=?1 AND length(body)<=?2",
+            params![id, MAX_SNAPSHOT as i64],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional().map_err(database_error)?.ok_or("Capture snapshot is missing or oversized")?;
+        if snapshot.len() as i64 != length || format!("{:x}", Sha256::digest(&snapshot)) != sha256 {
+            return Err("Capture snapshot length or digest does not match".into());
+        }
+        let snapshot: CaptureSnapshot =
+            serde_json::from_slice(&snapshot).map_err(|_| "Invalid capture snapshot")?;
+        if snapshot.definition != capture
+            || snapshot.repository.item.id != capture.repository_id
+            || capture.id != id
+        {
+            return Err("The task input does not match its snapshot".into());
+        }
+        let _mutations = self
+            .mutations
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?;
+        snapshot
+            .repository
+            .verify_in(&snapshot.workspace, &snapshot.workspace_identity)?;
+        if self.capture_location(&snapshot.repository)? != snapshot.repository_location {
+            return Err("The capture repository location changed".into());
+        }
+        let body = self.diff_in_repository(
+            &snapshot.repository,
             &DiffSource::Compare {
                 base: capture.base,
                 target: capture.target,
                 path: capture.path,
             },
         )?;
+        snapshot
+            .repository
+            .verify_in(&snapshot.workspace, &snapshot.workspace_identity)?;
+        if self.capture_location(&snapshot.repository)? != snapshot.repository_location {
+            return Err("The capture repository location changed".into());
+        }
         if body.len() > MAX_BODY {
             return Err("The captured difference exceeds the evidence limit".into());
         }
@@ -328,6 +409,83 @@ pub(crate) type TaskWorker = Mutex<()>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repository::tests::run_fixture;
+
+    #[test]
+    fn queued_comparison_uses_its_own_workspace_and_validates_snapshot_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let repository = root.path().join("repo");
+        let other = root.path().join("other");
+        std::fs::create_dir(&repository).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        run_fixture("git", &repository, &["init"]);
+        run_fixture("git", &repository, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &repository,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let file = repository.join("sample.txt");
+        for content in ["first\n", "second\n"] {
+            std::fs::write(&file, content).unwrap();
+            run_fixture("git", &repository, &["add", "sample.txt"]);
+            run_fixture("git", &repository, &["commit", "-m", content.trim()]);
+        }
+        let application = Arc::new(Workbench::open(&root.path().join("data")).unwrap());
+        let opened = application.open_workspace(&repository).unwrap();
+        let workspace = opened.current.unwrap();
+        let repository_id = &opened.repositories[0].id;
+        let history = application.history(repository_id, 0, None).unwrap();
+        let worker = application.task_worker.lock().unwrap();
+        let capture = || Capture {
+            id: Uuid::new_v4().to_string(),
+            workspace_id: workspace.id.clone(),
+            repository_id: repository_id.clone(),
+            base: history[1].id.clone(),
+            target: history[0].id.clone(),
+            path: Some("sample.txt".into()),
+        };
+        let good = capture();
+        assert_eq!(
+            application.submit_capture(good.clone()).unwrap().state,
+            "queued"
+        );
+        assert_eq!(
+            application.submit_capture(good.clone()).unwrap().id,
+            good.id
+        );
+        let mut different = good.clone();
+        different.path = None;
+        assert!(application.submit_capture(different).is_err());
+        let damaged = capture();
+        application.submit_capture(damaged.clone()).unwrap();
+        application
+            .db()
+            .unwrap()
+            .execute(
+                "UPDATE capture_snapshot SET length=length+1 WHERE task=?1",
+                [&damaged.id],
+            )
+            .unwrap();
+        application.open_workspace(&other).unwrap();
+        drop(worker);
+        application.drain_queue().unwrap();
+        assert!(application.read_evidence(&workspace.id, &good.id).is_err());
+        application.reopen(&workspace.id).unwrap();
+        let evidence = application.read_evidence(&workspace.id, &good.id).unwrap();
+        assert!(evidence.body.contains("+second"));
+        let tasks = application.tasks(&workspace.id).unwrap();
+        assert_eq!(tasks[0].id, damaged.id);
+        assert_eq!(tasks[0].state, "failed");
+        assert_eq!(
+            tasks[0].message.as_deref(),
+            Some("Capture snapshot length or digest does not match")
+        );
+        assert_eq!(tasks[1].id, good.id);
+        assert_eq!(tasks[1].state, "succeeded");
+        std::fs::rename(repository.join(".git"), repository.join("old-metadata")).unwrap();
+        assert_eq!(application.submit_capture(good).unwrap().state, "succeeded");
+    }
 
     #[test]
     fn restart_reports_running_outcome_unknown_and_cancels_queued() {
