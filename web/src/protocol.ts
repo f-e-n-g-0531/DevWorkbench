@@ -1,0 +1,249 @@
+import { invoke } from '@tauri-apps/api/core'
+
+export type Kind = 'git' | 'svn'
+export type DesktopTool = 'fileManager' | 'terminal'
+export type Availability = 'available' | 'missing' | 'replaced' | 'inaccessible'
+export interface Workspace { id: string; path: string; availability: Availability; depth: number }
+export interface Repository { id: string; kind: Kind; name: string; path: string }
+export interface WorkspaceState {
+  current: Workspace | null
+  repositories: Repository[]
+  recent: Workspace[]
+  scanLimited: boolean
+}
+export interface Preferences {
+  theme: 'dark' | 'light' | 'system'
+  language: 'zh-CN' | 'en-US'
+}
+export interface PickerPage {
+  id: string
+  location: string | null
+  entries: { id: string; label: string }[]
+  hasParent: boolean
+  truncated: boolean
+}
+type Navigation = { action: 'start' } | { action: 'parent'; pageId: string }
+  | { action: 'enter'; pageId: string; id: string }
+
+export interface Change {
+  path: string
+  index: string
+  worktree: string
+  untracked: boolean
+  conflicted: boolean
+  changelist?: string
+}
+export interface ChangeSet { changes: Change[]; version: string; branch: string }
+export interface HistoryItem { id: string; author: string; date: string; message: string }
+export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
+export type RefKind = 'branch' | 'tag'
+export interface BranchReference { name: string; revision: string }
+export interface GitReference extends BranchReference { upstream: string; symbolic: boolean; pinned: boolean; annotated: boolean }
+export interface GitRemoteConfiguration {
+  configuration: string
+  remotes: { name: string; endpoint: string | null }[]
+}
+export type RemoteConfigEdit = { type: 'add'; name: string; endpoint: string }
+  | { type: 'rename'; name: string; newName: string }
+  | { type: 'remove'; name: string }
+export type GitSyncOperation = 'fetch' | 'pullFastForward' | 'pullRebase' | 'push'
+export type GitHistoryOperation = 'cherryPick' | 'revertCommit' | 'resetSoft' | 'resetMixed' | 'resetHard'
+export interface GitRemoteStatus {
+  branch: string; head: string; remote: string; endpoint: string; remoteRef: string
+  trackingRef: string; trackingHead: string | null; remoteHead: string; mergeBase: string | null; configuration: string
+  relationship: 'unfetched' | 'equal' | 'behind' | 'ahead' | 'diverged' | 'unrelated'
+}
+export interface GitTreeListing { entries: { name: string; kind: 'directory' | 'file' | 'link' | 'submodule' }[]; truncated: boolean }
+export interface SvnPathInfo {
+  revision: string; relativeUrl: string; kind: string; hasLock: boolean
+  properties: { name: string; value: string; encoding: string | null }[]
+}
+export interface SvnRemotePath { repositoryKey: string; revision: string; path: string }
+export interface SvnRemoteStatus {
+  revision: string
+  changes: { path: string; item: string; properties: string; localChange: boolean }[]
+}
+export interface SvnAccountStatus { origin: string | null; configured: boolean }
+export interface SvnListing {
+  location: SvnRemotePath
+  url: string
+  entries: { kind: 'dir' | 'file'; name: string; size: number | null }[]
+  truncated: boolean
+}
+export type DiffSource = { type: 'index' | 'worktree'; path: string }
+  | { type: 'compare'; base: string; target: string; path?: string }
+export interface Diff { text: string; encoding: string; sha256?: string }
+export type ExportSource = { type: 'patch'; repositoryId: string; source: DiffSource; sha256: string }
+  | { type: 'aiResult'; workspaceId: string; id: string }
+  | { type: 'svnFile'; repositoryId: string; location: SvnRemotePath; sha256: string }
+  | { type: 'gitFile'; repositoryId: string; revision: string; path: string; sha256: string }
+export type TextEncoding = 'auto' | 'utf8' | 'utf16Le' | 'utf16Be' | 'utf32Le' | 'utf32Be' | 'gb18030'
+export type FileContent = { kind: 'text'; text: string; encoding: string }
+  | { kind: 'binary'; hex: string; truncated: boolean }
+  | { kind: 'image'; png: string; width: number; height: number }
+  | { kind: 'archive'; entries: { name: string; bytes: number; packed: number | null; crc: string | null; sha256: string | null }[]; truncated: boolean; document: string }
+export interface FileSide { bytes: number; sha256: string; content: FileContent }
+export interface FilePreview { sides: [FileSide | null, FileSide | null] }
+export type ConflictSide = 'base' | 'ours' | 'theirs'
+type ConflictTextFormat = { encoding: string; lineEnding: string }
+type ConflictResolution = { type: 'edit'; text: string } | { type: 'delete'; side: Exclude<ConflictSide, 'base'> }
+interface GitConflictEditor {
+  snapshot: string; workingSha256: string | null
+  editable: { text: string; format: ConflictTextFormat } | null
+  deletedSide: Exclude<ConflictSide, 'base'> | null
+}
+export interface StashTarget { entry: number; revision: string; subject: string; snapshot: string }
+export interface GitStash extends StashTarget { base: string }
+export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
+  | { type: 'restoreHistoricalFile'; path: string; source: string; sha256: string }
+  | { type: 'chooseConflictSide'; path: string; side: Exclude<ConflictSide, 'base'>; object: string }
+  | { type: 'resolveGitConflict'; path: string; snapshot: string; resolution: ConflictResolution }
+  | { type: 'stashSelected'; paths: string[]; message: string }
+  | { type: 'stashAll'; message: string; includeUntracked: boolean }
+  | { type: 'applyStash' | 'popStash'; stash: StashTarget; restoreIndex: boolean }
+  | { type: 'dropStash'; stash: StashTarget }
+  | { type: 'renameStash'; stash: StashTarget; message: string }
+  | { type: 'commit' | 'amend'; paths: string[]; message: string }
+  | { type: 'gitHistory'; operation: GitHistoryOperation; target: string; head: string; branch: string; paths: string[]; hardConfirmed: boolean }
+  | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
+  | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }
+  | { type: 'editLines'; operation: 'stage' | 'unstage' | 'restore'; paths: string[]; lines: number[]; sha256: string }
+  | { type: 'createReference' | 'deleteReference'; kind: RefKind; name: string; revision: string }
+  | { type: 'createAnnotatedTag'; name: string; revision: string; message: string }
+  | { type: 'pinBranch'; reference: BranchReference; pinned: boolean }
+  | { type: 'switchBranch' | 'createBranchAndSwitch'; name: string; revision: string }
+  | { type: 'trackBranch'; name: string; upstream: BranchReference }
+  | { type: 'fastForwardBranch'; upstream: BranchReference }
+  | { type: 'configureRemote'; edit: RemoteConfigEdit; configuration: string }
+  | { type: 'renameBranch'; name: string; newName: string; revision: string }
+  | { type: 'setUpstream'; name: string; revision: string; upstream: { name: string; revision: string } | null }
+  | { type: 'gitSync'; operation: GitSyncOperation; state: GitRemoteStatus }
+  | { type: 'svnIgnore'; value: string | null }
+  | { type: 'svnChangelist'; paths: string[]; name: string | null }
+  | { type: 'svnUpdate'; paths: string[]; target: string }
+  | { type: 'svnReverseFile'; path: string; change: string }
+  | { type: 'svnCleanup' }
+  | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
+export interface WriteApproval {
+  id: string; repositoryId: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
+  conflict?: { workingSha256: string; format: ConflictTextFormat | null }
+}
+export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
+export interface Capture {
+  id: string
+  workspaceId: string
+  repositoryId: string
+  base: string
+  target: string
+  path?: string
+}
+export interface Task {
+  id: string
+  state: string
+  progress: number
+  finished?: number
+  evidenceId?: string
+  resultUnknown: boolean
+  message?: string
+}
+export interface TaskPage { tasks: Task[]; next: string | null }
+export interface SnapshotInfo { definition: Capture; length: number; sha256: string }
+export interface Evidence extends SnapshotInfo { body: string }
+export interface AiSettings {
+  endpoint: string
+  protocol: 'chatCompletions' | 'responses' | 'messages'
+  model: string
+  contextTokens: number
+  outputTokens: number
+}
+export interface ReviewPath { path: string; staged: boolean }
+export type AiScope = { type: 'review'; repositoryId: string; paths: ReviewPath[] }
+  | { type: 'historicalReview'; repositoryId: string; base: string; target: string; path?: string }
+  | { type: 'report'; projects: { repositoryId: string; base: string; target: string }[] }
+  | { type: 'evidenceReport'; ids: string[] }
+export interface AiApproval {
+  id: string; endpoint: string; model: string; batches: number; estimatedTokens: number
+  bytes: number; completedBatches: number; scope: string[]; payloads: string[]
+}
+export interface AiResult {
+  id: string; report: boolean; model: string; completedBatches: number; batches: number
+  parts: string[]; incomplete: boolean; paused: boolean
+}
+export type UpdateChannel = 'release' | 'preview'
+export interface UpdateSettings {
+  channel: UpdateChannel
+  platform: string | null
+  blocked: 'missingPublicKey' | 'unsupportedInstallation' | null
+}
+export interface UpdateOffer { id: string; version: string; platform: string; notes: string | null }
+export type ImportMode = 'profile' | 'aiCredentials' | 'svnCredentials'
+export interface ImportSummary { workspaces: number; skippedWorkspaces: number; preferences: boolean; channel: boolean; ai: boolean; svn: boolean }
+
+export const api = {
+  state: () => invoke<WorkspaceState>('workspace_state'),
+  browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
+  selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
+  importLegacy: (pageId: string, mode: ImportMode, repositoryId?: string) => invoke<ImportSummary>('import_legacy', { pageId, mode, repositoryId }),
+  legacyExclusions: (workspaceId: string, scope: 'review' | 'report') =>
+    invoke<string[]>('legacy_exclusions', { workspaceId, scope }),
+  saveExport: (pageId: string, name: string, source: ExportSource) => invoke<void>('save_export', { pageId, name, source }),
+  reopen: (id: string) => invoke<WorkspaceState>('reopen_workspace', { id }),
+  refresh: () => invoke<WorkspaceState>('refresh_workspace'),
+  setDepth: (workspaceId: string, depth: number) =>
+    invoke<WorkspaceState>('set_scan_depth', { workspaceId, depth }),
+  preferences: () => invoke<Preferences>('preferences'),
+  savePreferences: (value: Preferences) => invoke<void>('save_preferences', { value }),
+  log: () => invoke<Operation[]>('operation_log'),
+  status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
+  ignoredPaths: (id: string) => invoke<{ paths: string[]; truncated: boolean }>('repository_ignored_paths', { id }),
+  launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
+  gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
+  gitRemoteConfiguration: (id: string) => invoke<GitRemoteConfiguration>('git_remote_configuration', { id }),
+  gitRemoteStatus: (id: string) => invoke<GitRemoteStatus>('git_remote_status', { id }),
+  gitStashes: (id: string) => invoke<GitStash[]>('git_stashes', { id }),
+  gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
+  gitConflictPreview: (id: string, path: string, side: ConflictSide) =>
+    invoke<{ object: string; file: FileSide } | null>('git_conflict_preview', { id, path, side }),
+  gitConflictEditor: (id: string, path: string) => invoke<GitConflictEditor>('git_conflict_editor', { id, path }),
+  gitTree: (id: string, revision: string, directory: string) => invoke<GitTreeListing>('git_tree', { id, revision, directory }),
+  gitTreePreview: (id: string, revision: string, path: string) => invoke<FileSide>('git_tree_preview', { id, revision, path }),
+  gitFileBlame: (id: string, revision: string, path: string) =>
+    invoke<Diff>('git_file_blame', { id, revision, path }),
+  svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),
+  svnRemoteStatus: (id: string) => invoke<SvnRemoteStatus>('svn_remote_status', { id }),
+  svnAccount: (repositoryId?: string) => invoke<SvnAccountStatus>('svn_account', { repositoryId }),
+  saveSvnAccount: (repositoryId: string | undefined, endpoint: string | undefined, login: { username: string; password: string } | null) =>
+    invoke<void>('save_svn_account', { repositoryId, endpoint, login }),
+  svnList: (id: string, location?: SvnRemotePath) => invoke<SvnListing>('svn_list', { id, location }),
+  svnFilePreview: (id: string, location: SvnRemotePath, encoding: TextEncoding) =>
+    invoke<FilePreview>('svn_file_preview', { id, location, encoding }),
+  history: (id: string, offset: number, path?: string, branch?: BranchReference) =>
+    invoke<HistoryItem[]>('repository_history', { id, offset, path, branch }),
+  revisionDetails: (id: string, revision: string, parent?: string) =>
+    invoke<RevisionDetails>('revision_details', { id, revision, parent }),
+  diff: (id: string, source: DiffSource) => invoke<Diff>('repository_diff', { id, source }),
+  preview: (id: string, source: DiffSource, encoding: TextEncoding) =>
+    invoke<FilePreview>('repository_preview', { id, source, encoding }),
+  prepareWrite: (id: string, action: WriteAction) =>
+    invoke<WriteApproval>('prepare_write', { id, action }),
+  executeWrite: (approvalId: string, repositoryId: string) => invoke<void>('execute_write', { approvalId, repositoryId }),
+  submitCapture: (input: Capture) => invoke<Task>('submit_capture', { input }),
+  tasks: (workspaceId: string, before?: string) => invoke<TaskPage>('list_tasks', { workspaceId, before }),
+  cancelCapture: (workspaceId: string, id: string) => invoke<void>('cancel_capture', { workspaceId, id }),
+  evidence: (workspaceId: string, id: string) => invoke<Evidence>('read_evidence', { workspaceId, id }),
+  captureSnapshot: (workspaceId: string, id: string) => invoke<SnapshotInfo>('read_capture_snapshot', { workspaceId, id }),
+  aiConfiguration: () => invoke<{ settings: AiSettings | null; hasToken: boolean }>('ai_configuration'),
+  saveAiConfiguration: (value: AiSettings, token: string | null) =>
+    invoke<void>('save_ai_configuration', { value, token }),
+  listAiModels: () => invoke<string[]>('list_ai_models'),
+  prepareAi: (workspaceId: string, scope: AiScope, excludes: string[]) =>
+    invoke<AiApproval>('prepare_ai', { workspaceId, scope, excludes }),
+  executeAi: (id: string) => invoke<AiResult>('execute_ai', { id }),
+  pauseAi: (id: string) => invoke<boolean>('pause_ai', { id }),
+  aiHistory: (workspaceId: string) => invoke<AiResult[]>('ai_history', { workspaceId }),
+  readAiResult: (workspaceId: string, id: string) => invoke<string[]>('read_ai_result', { workspaceId, id }),
+  updateSettings: () => invoke<UpdateSettings>('update_settings'),
+  saveUpdateChannel: (channel: UpdateChannel) => invoke<UpdateSettings>('save_update_channel', { channel }),
+  checkUpdate: () => invoke<UpdateOffer | null>('check_update'),
+  installUpdate: (id: string) => invoke<void>('install_update', { id }),
+}

@@ -1,0 +1,140 @@
+# Tauri 迁移验收表
+
+基线 `daca3d81ebfc327e40d46406b25f1f9f5e4e3468`（v0.2.11）。字面版本 `0.2.11` 用于构建兼容，正式发布版本另行决定。
+
+旧入口取自 [README](../README.md)、[桌面指南](desktop.md)、[宿主协议](task-host.md)、[架构](architecture.md)、[构建发布](build-and-release.md)、[深色](images/changes-dark.png)和[浅色](images/changes-light.png)截图，以及 `Shell/MainWindow.xaml`、`VersionControl/View/*Menu*.cs`、旧宿主和 `tests/DevWorkbench.*`。下表的调用列记录迁移目标，随里程碑更新。合并后的 Windows 无安装包构建已验证，CI 矩阵、安装器和 macOS/Linux 真机验收待完成。
+
+Windows 第一轮应用验证使用真实临时 Git/SVN 夹具和专属数据根。`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`（3 项）、`pnpm build`、`cargo test --locked --manifest-path src-tauri/Cargo.toml`（5 项）退出 0。`pnpm tauri build --no-bundle --ci --no-sign --config <本地覆盖文件> -- --locked` 退出 0，产物位于忽略的 `src-tauri/target/production/release/devworkbench.exe`。
+
+AI 和更新里程碑在 Windows 复跑前端验证、Rust 测试（8 项）、Clippy `-D warnings` 和相同的 Tauri Release 命令，均退出 0。AI 网络测试仅用本机 loopback，更新使用离线夹具。
+
+兼容里程碑加入 Windows 旧数据库及同用户 DPAPI 回归。SQLite 夹具使用 WAL 模式，关闭后导入验证目录身份、工作区 GUID、扫描深度和重复导入，并对照源数据库原始字节。凭据夹具用 DPAPI 加密合成的两份 AI 服务档案，验证仅选择活动档案和拒绝损坏内容。
+
+双端预览里程碑在 Windows 通过冻结锁安装、前端类型检查、3 项前端测试和构建、Rust 检查、14 项 Rust 测试、Clippy `-D warnings` 及同一无安装包 Release 构建，均退出 0。预览用临时 Git/SVN 仓库读取基线与工作文件，并检验 UTF-32、4 KiB 十六进制上限、DXT1 和真实 ZIP/XML 夹具。
+
+补丁和 Markdown 导出里程碑通过前端类型检查、3 项前端测试和 17 项 Windows Rust 测试。导出回归验证单目录内新建、拒绝路径跨越与 Windows 保留名，以及拒绝覆盖。补丁重新读取后核对预览时的 SHA-256，Markdown 从当前工作区历史读取。
+
+历史、SVN 变更列表和采集快照里程碑通过临时 Git/SVN 回归。比较队列使用提交时的工作区和仓库身份，切换当前工作区后仍能完成原任务。测试覆盖快照长度篡改、相同 UUID 重提、不同参数冲突、工作区间证据隔离以及 SVN 文件变更列表的过期批准和分配/移出。
+
+Windows x64 已离线核验无签名 NSIS 和 MSI。先运行 `pnpm tauri build --no-bundle --ci --no-sign --config <本地覆盖文件> -- --locked`，再将生成的 exe 复制到独立目标目录，以 `pnpm tauri bundle --ci --no-sign --bundles 'nsis,msi' --config <本地覆盖文件>` 打包。覆盖文件关闭 `createUpdaterArtifacts` 并设置 `useLocalToolsDir`，两个命令退出 0。使用 7-Zip 及只读 Windows Installer 数据库接口核验包内容，两个包中 `LICENSE`、`THIRD-PARTY-NOTICES.md` 和 `licenses/` 下 13 个文件的 SHA-256 均与工作树一致，MSI 的 `ProductVersion` 为 `0.2.11`。未运行安装器。
+
+2026-12-28 `01657d96` 数据隔离及窗口状态里程碑：`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo test --locked --manifest-path src-tauri/Cargo.toml`（45 项）、`cargo check --locked` 和 `pnpm tauri build --no-bundle --ci --no-sign --config <任务临时覆盖文件> -- --locked` 均退出 0。Rust 临时夹具覆盖 `--data-root` 参数校验、双数据根的 SQLite/WebView 路径隔离、正常/最大化几何状态持久化及重开读取，以及 Windows 链接拒绝用例；两实例数据库文件和 WebView 目录均在自动清理的 `tempfile` 夹具中创建。Tauri Release 产物为 `%TEMP%\DevWorkbench-01657d96-verify\cargo-target\release\devworkbench.exe`（21,248,512 字节）。`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 因 stable 工具链未安装对应组件分别退出 1，未安装或更改全局工具链。未启动 GUI，未验证真实 Tauri WebView 初始化、系统权限异常、窗口关闭事件与屏幕几何跨进程恢复；需要在隔离桌面补验。验证日志位于任务专属 `%TEMP%\DevWorkbench-01657d96-verify`。
+
+认证和数据目录里程碑复跑 Windows Release 及独立 Win32 桌面 WebView2 冒烟，均退出 0。通过实际设置对话框切换深色中文及浅色英文，在两种主题截取窗口，测得正文/次要文字对比度分别为 14.15:1 / 7.09:1 和 16.04:1 / 5.82:1。刷新 WebView 后从专属 SQLite 恢复浅色英文。冻结锁安装、前端类型检查、4 项前端测试及构建通过。Rust `fmt --check`、`check`、`clippy --all-targets -- -D warnings` 与 41 项全量测试通过，新增旧 SVN 的合成同用户 DPAPI 用例单独回归通过。
+
+2026-12-28 `ad2816e7` Git 同步里程碑从 `185d7090fa0b2da59cd81fb6845db989a19ac0ce` 的等价提交树继续。Windows 专属临时项目、Cargo 目标目录和日志位于 `%TEMP%\DevWorkbench-ad2816e7-verify`。`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（49 项）及 `pnpm tauri build --no-bundle --ci --no-sign --config <任务临时覆盖文件> -- --locked` 最终均退出 0。使用本机已有 Scoop Rust 1.100.1 的 rustfmt、Clippy，未更改全局工具链。Release 产物为专属目标目录的 `release/devworkbench.exe`（21,451,776 字节，SHA-256 `feee43d0b8c89767c214876c36aec535a80af34799c2c5ac4eff1d360c94e81d`）。四项新增 Rust 夹具覆盖所选分支同步、文件和引用写入边界、未批准及过期操作、远端变更、硬链接元数据和不安全远端拒绝；全部远端推送均为临时本地 bare 夹具。拉取要求先获取实时远端提交、工作树与索引干净，每次批准最多 256 个普通文件路径，变基最多 256 个线性本地提交。获取失败可能留下下载对象，跟踪引用使用预期旧值更新；推送以精确旧远端提交 lease 拒绝竞态。应用内写操作互斥，外部 Git 进程或文件系统替换仍可能在最后一次校验之后改变工作树，跨进程原子性待进一步验证。本轮未启动 GUI，未访问真实 Git 远端或凭据，未验证 macOS/Linux。
+
+2026-12-28 `antumi/eb64ffd8` 从干净的 `daca3d81` 以 `git cherry-pick --ff daca3d81..8341838` 保留原提交链。DW-03.10/03.11 的确认绑定仓库身份、当前 HEAD、Git 配置快照以及所选引用与完整对象 ID，批准单次使用且有效 120 秒。远端配置先在临时配置文件中使用 Git CLI 修改，再持有同仓库的 `config.lock` 核对原配置并替换。配置编辑无需连接远端。分支切换和快进会重新检查列出的路径与内容，外部 Git 进程或文件系统变动与切换操作之间仍存在竞态。
+
+本轮新增五项 Rust 临时 Git/bare 夹具。覆盖远端配置增删、改名、配置锁、重名、无凭据地址校验和已有跟踪范围保护，附注标签的内容、创建与按对象删除，固定状态的重启恢复、仓库隔离和按分支历史，检出跟踪、创建并切换、快进、重复 fetch 映射、过期 HEAD/配置/引用，以及保留未选文件、标签、分支和 bare 远端引用。Git for Windows 对带 `\\?\` 前缀的配置临时路径返回 255，改用项目现有的 Git CLI 路径转换后重跑。未启动交互桌面 GUI，未验证 macOS/Linux、真实远端、凭据或带签名安装包。
+
+Windows 最终验证中，`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo fmt --check`、`cargo check --locked`、`cargo test --locked`（54 项）、`cargo clippy --locked --all-targets -- -D warnings` 和 `pnpm tauri build --no-bundle --ci --no-sign --config <任务临时覆盖文件> -- --locked` 均退出 0。验证项目、依赖、目标目录和日志位于 `%TEMP%\DevWorkbench-eb64ffd8-verify`。Release 产物 `release-target\release\devworkbench.exe` 已核验为 Windows x64 PE32+，大小 21,637,120 字节，SHA-256 为 `7aaaf5412a10f0b4545c86ab6b8e71546261f2541dc7b0dad576c4b69a5917c6`。
+
+## DW-01 工作区、设置及认证
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-01.1 | 工作区 / 打开、最近、刷新（F5） | select_directory, open_workspace, reopen_workspace, workspace_state | 已实现所列入口。Rust 目录分页和重开、F5、最近记录。缺失目录从菜单隐藏。临时 Git 回归覆盖重启、目录移走后变为缺失及重新选择后保持同一工作区 ID。 |
+| DW-01.2 | 快速切换 / 仓库标签、重名、变更点 | workspace_state + 状态摘要 | 部分。仓库标签、多目录层次消歧，快速切换按名称和路径过滤，当前仓库显示未提交变更。未选仓库及远端变更提示待迁移。 |
+| DW-01.3 | 设置 / 按工作区扫描深度 0/1/2 | set_scan_depth | 已实现。临时 Git 验证深度 0/1/2、对多个工作区分别保存和重启恢复、重名仓库按父路径消歧，以及不会扫描超深仓库。 |
+| DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。Windows 独立桌面实测深色中文、浅色英文和重新加载偏好。新增无头 Rust 用例验证正常几何、最大化状态保留正常几何及 SQLite 重开读取。Tauri 窗口关闭事件和实际屏幕跨进程还原未验。 |
+| DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | `operation_log`、`launch_repository_tool` | 部分。仓库根可交给系统文件管理器或终端，Rust 复验当前仓库身份、固定工具并记录结果。Windows 测试确认含空格和符号的路径只作为工作目录传入。桌面启动、外部 Diff 和自定义工具待验或迁移。 |
+| DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | `svn_account`、`save_svn_account` + 受限 SVN CLI | 部分。支持按 HTTPS 源绑定的默认及仓库级 SVN 账号，密码只由系统密钥库和 CLI 标准输入传递。模拟密钥库及受限 loopback CONNECT 测试通过，真实密钥库和 HTTPS 登录未验。Git SSH 待迁移。 |
+| DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy`，审查/报告 → `legacy_exclusions` | 部分。导入 Windows 旧 SQLite 最近记录、扫描深度、外观、语言、更新渠道、活动 AI 档案及当前项目 SVN 认证。导入要求关闭旧宿主并选择数据目录副本。同用户 DPAPI 可区分 SVN 项目、默认及损坏记录。审查与报告可分别读取当前工作区的旧排除规则。Windows 临时 Git 回归验证 BOM、关闭规则、复合扩展名、目录名大小写、过期工作区及拒绝硬链接，源保持原样。剩余 .devworkbench 正文、窗口布局、任务、快照及 Git SSH 待迁移。 |
+
+## DW-02 任务宿主
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-02.1 | 连接、最近 20 项、重开及目录身份 | 进程内 workspace_state + 平台目录标识 | 部分。平台目录标识、最近和本地 SQLite；连接兼容与独立宿主仍待。 |
+| DW-02.2 | 任务提交、取消、查询及幂等、FIFO | `submit_capture`、`cancel_capture`、`list_tasks` | 部分。比较任务 FIFO、取消、同 ID 幂等及工作区内倒序分页。SQLite 回归验证超过 50 条、插入新任务后旧页保持范围和跨工作区游标被拒绝。通用注册及外部 API 待迁移。 |
+| DW-02.3 | 不可变快照、长度/SHA-256、证据读写 | 比较快照与证据入库、`read_capture_snapshot`、`read_evidence` | 部分。快照固定工作区与仓库身份、比较版本和路径。执行和读取校验快照及证据的长度和 SHA-256。临时 Git 采集回归覆盖可见范围、损坏拒绝、切换工作区时隔离及重开后复查。原有外部快照流和独立证据 API 待迁移。 |
+| DW-02.4 | 崩溃恢复、进程锁、--data-root、旧 Windows 命名管道 | Rust 初始化、兼容文档 | 部分。显式数据根路径异常会启动失败，无回退；根目录逐级拒绝链接/非目录路径，WebView 子目录共用同一根并拒绝链接；SQLite 根目录独占锁与启动恢复已实现。新增无头用例检查两个实例根路径隔离和几何数据重启读取。未启动多份 GUI，真实 WebView profile 分离及权限拒绝尚未验。旧命名管道待迁移。 |
+
+## DW-03 Git
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-03.1 | 克隆、初始化 Git | 经授权的目标目录与确认 | 待迁移 |
+| DW-03.2 | 工作区状态、忽略项、工作树、跟踪关系 | `repository_status`、`repository_ignored_paths`、`git_remote_status` | 部分。状态、分支名、当前版本、只读忽略项列表及当前分支的上游与实时远端关系。临时 Git 验证真实忽略规则、原样路径、隐藏旧私有数据及普通状态不变。工作树管理待迁移。 |
+| DW-03.3 | 待暂存、已暂存、分组树、双击、选中路径批量 | repository_status, prepare_write, execute_write | 部分。路径分组、Git 暂存/取消暂存，写入前绑定路径、工作树内容和索引。临时 Git 验证过期选择、单次使用和未选路径。 |
+| DW-03.4 | 暂存全部、仅受控、取消全部、停止跟踪、撤销和删除 | 工作区批量菜单 + `prepare_write`、`execute_write` | 部分。暂存全部、仅受控、取消全部、选中工作文件还原和停止跟踪。临时 Git 验证用暂存区还原、停止跟踪后原文件保留、重新暂存恢复跟踪，以及过期批准和已暂存路径保护。永久删除待迁移。 |
+| DW-03.5 | 提交暂存区、修订上次提交 | 提交准备及版本确认 | 已实现。临时 Git 验证全暂存区提交、修订确实替换提交 ID 并更新消息。 |
+| DW-03.6 | 按行、按块暂存/取消/撤销、另存各类补丁 | 差异行/块选择 + `prepare_write`、`execute_write`、`save_export` | 部分。按行/块暂存、取消暂存及还原工作区，确认显示补丁。两块 Git 夹具验证跨块选行、索引与工作区互不误写及旧差异拒绝。可另存当前索引/工作区/版本比较补丁。无末尾换行的改动可选择整块；逐行仅支持 UTF-8 的现有普通文件。 |
+| DW-03.7 | 历史搜索、分页、版本 A/B、父提交、提交详情 | `repository_history`、`revision_details` + 版本比较 | 部分。CLI 分页、已载入记录搜索、A/B、详情与父提交选择。临时 Git 验证根提交详情和父提交比较。图形历史待迁移。 |
+| DW-03.8 | 文件/目录历史、逐行追踪、另存、恢复历史文件 | `repository_history` 带路径范围、`git_file_blame`、`save_export`、`prepare_write` 和 `execute_write` | 部分。支持当前文件及变更树目录的历史及版本详情，并从 A/B 预览另存两侧、追踪 UTF-8 文件的逐行来源或恢复干净的已有受控文件。临时 Git 验证字面目录、两次提交的归属、二进制字节另存和恢复、拒绝错误摘要和越界路径、拒绝过期批准和 assume-unchanged 文件，以及恢复时只修改选定工作区文件。恢复已删除文件待迁移。 |
+| DW-03.9 | 获取、拉取（快进/变基）、推送 | Git → 检查远端与同步 → `git_remote_status`、`prepare_write`、`execute_write` | 部分。已配置上游的当前分支支持实时检查、指定远端提交的获取、快进拉取、明确批准的线性变基拉取、仅快进推送。确认绑定仓库身份与路径、配置、HEAD、远端 URL/分支/提交、跟踪引用和共同祖先；拉取显示受影响文件并重新验证其内容。一次性批准有效 120 秒。Windows 临时 bare/clone 夹具覆盖快进、分叉变基、冲突自动中止、未批准/重放/过期/HEAD 变化/配置变化/远端变化/非快进拒绝，以及 Git 推送精确 lease 的竞态拒绝。获取不更新其他跟踪引用、标签或 FETCH_HEAD；推送允许更新所列远端分支及对应的本地跟踪引用。支持无凭据 HTTPS 和绝对路径普通本地 bare 仓库，真实 HTTPS、SSH/认证、任意远端和非当前分支推送、新建远端分支及共享工作树待迁移或验证。 |
+| DW-03.10 | 分支切换/新建/跟踪/重命名/删除、筛选/固定 | `git_references`、`repository_history`、`prepare_write`、`execute_write` | 部分。按名称筛选本地和远端跟踪分支，可按所选分支的完整提交 ID 查看历史。固定状态按仓库和完整引用名存入 SQLite，支持置顶、仅看固定分支及取消固定。支持干净工作区切换、新建并切换、从选定本地远端跟踪引用检出并设置上游、将当前分支快进到所选跟踪引用，以及新建、重命名、修改上游和删除无上游的已合并本地分支。切换和快进列出最多 256 个普通文件，拒绝未跟踪文件冲突及 sparse 或 assume-unchanged 路径。固定跟随同名引用。旧版多分支组合筛选、隐藏分支和附加工作树待迁移。 |
+| DW-03.11 | 远端、标签、分支树、树浏览 | `git_remote_configuration`、`git_references`、`prepare_write`、`execute_write`、`git_tree`、`git_tree_preview` | 部分。独立远端配置面板可列出、新增、重命名或删除所选本地配置节。新增接收无凭据 HTTPS 地址和字面本地绝对路径。重命名要求标准 fetch 映射，存在跟踪引用或分支上游时拒绝配置修改。列表可识别附注标签，通过审核创建轻量或附注标签并按原对象 ID 删除。可在提交详情浏览固定文件树、筛选、预览并另存普通文件。旧版分层分支树、带依赖的远端迁移、远端标签操作待迁移。 |
+| DW-03.12 | 拣选、撤销提交、重置、交互式变基 | `prepare_write`、`execute_write` + Git 历史确认 | 部分。历史列表可对完整提交执行 cherry-pick、revert commit、soft/mixed/hard reset。批准绑定仓库身份、完整目标对象 ID、当前 HEAD、分支、干净索引/工作树和受控路径范围，拒绝脏或冲突状态、过期/重放批准、仓库切换和 HEAD 变化。硬重置显示受控文件丢失范围并要求额外明确确认。临时 Git 夹具覆盖成功、冲突失败时保留 HEAD 和未选文件、单次批准、硬重置保护和脏工作树拒绝。interactive rebase、continue 和 abort 未实现。 |
+| DW-03.13 | 冲突视图、侧选/手工编辑、继续/中止、引用日志恢复 | `git_head_log`、`git_conflict_preview`、`git_conflict_editor`、`prepare_write`、`execute_write` | 部分。三侧预览和侧选保留，普通 UTF-8/UTF-16 BOM 文本支持手工编辑，保留原编码与换行。删除侧默认不执行，必须明确选择删除侧并单独确认工作区删除，随后仍需单独暂存。批准绑定仓库身份、相对路径、索引三阶段对象、HEAD/合并状态、工作文件摘要和编辑快照，拒绝路径逃逸、链接、非普通文本、不安全换行、索引锁争用及过期/重放批准。临时 Git 回归覆盖手工编辑、删除侧、过期批准、并发改动、其他冲突文件保护和单独暂存。继续/中止以及引用日志恢复仍待迁移。 |
+| DW-03.14 | 贮藏指定或者全部、应用/弹出/重命名/删除/补丁 | `git_stashes`、`prepare_write`、`execute_write`、版本比较 | 已实现普通文件流程。查看最近 100 项及其工作树差异，可另存比较补丁。支持空暂存区下贮藏所选修改、贮藏全部已跟踪改动并可包含未跟踪文件、应用/弹出时可恢复暂存区、在原列表位置重命名、删除指定条目。确认绑定仓库、Git 状态和贮藏日志快照，一次有效。临时 Git 覆盖弹出冲突保留原日志、条目替换、批准超时/换仓、锁争用、工作文件变化与保护非目标数据。默认弹出会拒绝有独立暂存内容的条目，用户可改为应用并保留条目，或显式恢复暂存区。451acf 回归夹具覆盖 HEAD=A、index=B、工作树为 A/C 的完整贮藏，确认默认弹出拒绝且 B 不丢，并覆盖显式恢复 index、普通弹出、冲突、未跟踪文件及 pack-refs 删除拒绝。范围与剩余限制见下文。 |
+| DW-03.15 | 子模块、LFS、Git Flow、签名验证、GitHub 通知 | 明确的扩展及工具约束 | 待迁移 |
+| DW-03.16 | 本地/共享忽略、路径复制、外部 Diff | 确认编辑 + 授权视图 | 待迁移 |
+
+贮藏文件操作每次最多确认 256 个普通文件。链接、特殊文件、存在冲突的工作树以及占用恢复路径的文件会被拒绝。当已有暂存内容但工作树与 HEAD 完全一致时，Git 的限定路径全量贮藏可能在保存条目后报告空补丁错误。此场景用 Git 原生全量贮藏建立弹出回归夹具。比较补丁沿用基线与贮藏提交工作树之间的差异，未跟踪文件与仅暂存变更的独立补丁仍缺失。弹出与删除最顶部条目要求普通松散引用，打包引用作为顶部或最后一项的删除路径仍缺失。应用和弹出关闭重命名检测来限制更新路径。编辑日志持有 Git 的引用和日志锁，首条删除的两文件更新在可处理的引用写入失败时尝试回滚；进程中断恢复与外部进程并发改动工作文件仍待验证。
+
+## DW-04 SVN
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-04.1 | 检出、状态树、忽略项、仓库分支显示 | `repository_status`、`repository_ignored_paths` | 部分。临时 SVN 验证状态、工作副本相对 URL，以及按真实属性查询忽略项并隐藏旧私有目录。检出 UI 待迁移。 |
+| DW-04.2 | 批量加入、选中提交、撤销、标记已解决、删除未跟踪 | `prepare_write`、`execute_write` | 部分。临时 SVN 真实加入、提交、还原及双工作副本冲突后保留手工内容并标记已解决通过，未选文件保留。删除未跟踪待迁移。 |
+| DW-04.3 | 查看/分配/移出变更列表、svn:ignore | `svn_path_info`、`prepare_write`、`execute_write` | 部分。状态树显示变更列表，可分配及移出所选受控变更文件。设置与删除根目录忽略属性，可单独预览和提交根属性。临时 SVN 验证列表变更、拒绝过期确认及文件修改不随根属性提交。独立浏览无改动的列表成员待迁移。 |
+| DW-04.4 | 历史搜索、修订详情、选中路径历史、版本 A/B | `repository_history`、`revision_details` + 版本比较 | 部分。SVN 历史、文件及变更树目录历史、修订详情及具体修订 Diff。临时 SVN 验证字面目录、拒绝越界、文件路径日志与修订变更文件。 |
+| DW-04.5 | 检查远端、更新整个工作副本或所选路径 | `svn_remote_status`、仓库浏览、`prepare_write`、`execute_write` | 部分。远端检查列出待更新路径、修订和本地修改标记。最多 16 个未修改受控文件可更新到指定较新修订。Rust 核对远端文件、工作副本状态和摘要，忽略 externals。临时双工作副本验证远端列表、拒绝过期批准、更新选中文件及保留未选文件。整个工作副本更新待迁移。 |
+| DW-04.6 | 浏览仓库目录、筛选、URL、文件另存、切换分支 | `svn_list`、`svn_file_preview`、`save_export` | 部分。限定到当前工作副本的仓库根和 UUID，按固定修订浏览、筛选、查看 URL、预览及另存。临时 SVN 验证特殊文件名、固定版本、路径边界及摘要校验。切换分支待迁移。 |
+| DW-04.7 | 信息与属性、锁定/解锁、清理 | `svn_path_info`、`prepare_write`、`execute_write` | 已实现旧菜单所列的普通锁操作与清理。普通锁批准固定文件修订、仓库身份、本地内容与锁状态。双工作副本验证拒绝他人持锁、锁更换导致批准过期、特殊文件名和未选文件保留。确认清理后临时夹具的本地修改和未跟踪文件保持原样。 |
+| DW-04.8 | 所选修订反向合并、试运行及确认 | 修订详情 → `prepare_write`、`execute_write` | 部分。受控文本文件的最后修改修订可执行单文件反向合并，确认显示真实试运行结果和补丁。临时双工作副本验证含 `@`、`%` 的文件、拒绝新增修订及过期批准、未选文件和仓库修订保持原样。整修订、属性变更和后续修订上反向合并早期修订待迁移。 |
+| DW-04.9 | 文件导出、工作副本及修订补丁、打开与复制路径 | SVN 读取 + `save_export` | 部分。支持当前文本补丁另存及仓库浏览中的选中文件另存。桌面打开与复制路径待迁移。 |
+
+## DW-05 差异和预览
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-05.1 | 单栏、左右、原始、复制、F7、专注、编码切换 | repository_diff + 虚拟化差异视图 | 部分。单栏/左右/原始、F7、专注；前端 3 项解析与导航用例。完整选择复制及编码切换待迁移。 |
+| DW-05.2 | UTF-8/BOM、UTF-16/32、GBK/GB18030 文本回退 | `repository_preview` 有界双端文件读取 | 部分。双端文件选择支持自动或显式编码，补丁/BOM 和 GB18030 继续复用原解析。无 BOM 自动识别仍有限。 |
+| DW-05.3 | 并排、叠加、擦拭、高亮、DDS/LFS | 有界解码为 PNG 缩略图 + React 比较 | 部分。PNG/JPEG/GIF/BMP/WebP/DDS 的静态预览，双图提供四种模式。Git LFS 指针保留文本，实际 LFS 对象取用待迁移。桌面视觉待验。 |
+| DW-05.4 | DOCX/ODT/ODS/ODP、XLSX、PPTX/PDF | 有界 ZIP/XML 提取 | 部分。Office/ODF 的选定 XML 结构提取可见文本，PDF、结构化表格和格式化展示待迁移。 |
+| DW-05.5 | ZIP、7z、RAR、TAR、GZ、BZ2、XZ 及容器别名 | 流式目录与受限解压 | 部分。ZIP/容器逐项显示，最多 1024 条。TAR、GZ、BZ2 和 XZ 流式校验解压大小和条目 SHA-256。真实归档夹具、32 MiB 膨胀上限与错误回退通过。7z/RAR、GNU sparse 及连接多个压缩流的完整目录待迁移。 |
+| DW-05.6 | 二进制前 4 KiB、每侧 2/16 MiB、摘要、取消/过期 | 有界双端读取及请求状态隔离 | 部分。单侧读取最多 16 MiB，文本 2 MiB，二进制前 4 KiB、全量摘要，默认单个预览任务。前端丢弃过期结果；后台取消和真机内存待验。 |
+
+## DW-06 AI 审查
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-06.1 | 服务、协议、模型、密钥、模型列表、Token 设置 | 安全配置 + 明确请求 | 部分。单配置、三协议、系统密钥库、显式查询模型及预算。多服务档案、Gemini 与真实密钥库待验。 |
+| DW-06.2 | 文件/文件夹/提交/暂存区送审及排除 | `prepare_ai`、`legacy_exclusions` | 部分。支持工作区及暂存区的多选文件、目录子树及固定 A/B 历史比较，可输入规则或读取旧审查排除规则。临时 Git 验证选定历史文件的确认原文仅含提交差异，拒绝越界路径。多提交组合和完整单独送审菜单待迁移。 |
+| DW-06.3 | 接收方、模型、原始范围、批次/Token、二次确认 | 批准绑定不可变配置与正文 | 已实现所支持范围。Rust 固化收件方、模型、字节和批次，Windows loopback 证明准备和过期批准无请求，确认后只发批准字节。 |
+| DW-06.4 | 审查结果、严重程度、重试/取消、导出 | 文本结果、`pause_ai`、`save_export` | 部分。纯文本、历史回读、暂停后重新审批续跑及 Markdown 另存。loopback 验证 HTML 标签作为纯文本，以及暂停后保留当前批次、阻止余下请求。结构化分级和终止进行中请求待迁移。 |
+
+## DW-07 代码报告
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-07.1 | 多项目 A/B、排除规则、采集并查看证据 | 跨仓库固定版本、明确路径范围及已采集证据，`legacy_exclusions` | 部分。多个仓库固定 A/B、按文件排除、读取旧报告排除规则、选取已采集证据及确认页审阅原文。Git 夹具证实排除未选正文，SVN 夹具验证修订文件枚举。 |
+| DW-07.2 | 复用验证、批次令牌预算及续跑 | 经确认报告、证据长度及 SHA-256、批次持久化、`pause_ai` | 已实现所支持范围。证据复用校验长度和摘要，临时仓库验证真实采集再复用与摘要损坏拒绝。loopback 验证暂停和第二批失败两种路径，重启后旧批准失效、重新批准同一正文后仅发送未成功批次，已完成结果和历史 ID 持久。 |
+| DW-07.3 | 比较范围/改动内容/QA、历史、Markdown 另存 | 本地文本记录及 `save_export` | 部分。按三部分提示生成文本、查询历史及 Markdown 另存。结构合并待迁移。 |
+
+## DW-08 更新及打包
+
+集成基于客户端 `701e3ed7c2584f96259d68ee102bffa958d1d57d` 与分发 `929ca8e1e7ff25037de923b1a4240bffd9ce58a9`。根包版本、前端构建入口、Tauri 版本覆盖及 `--locked` 参数转发与 Windows Release 命令一致。离线分发脚本 10 项测试通过，使用分发脚本生成的 v0.2.11 覆盖配置完成 Windows x64 无签名 `--no-bundle` 构建。
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-08.1 | 检查更新 / 正式与预览渠道、回退保护 | latest.json / preview.json + 平台架构校验 | 部分。Release/Preview 持久化，离线测试覆盖包型、渠道、拒降级和来源。真实渠道检查待验。 |
+| DW-08.2 | 签名下载/安装、旧 Windows ZIP/校验清单边界 | Tauri v2 更新验证、缺信任材料关闭安装 | 阻塞。使用 Tauri updater 签名、可信签名版本校验及固定资产来源。缺受信公钥，检查、下载、安装禁用；签名安装未验。 |
+| DW-08.3 | Windows NSIS/MSI，macOS DMG，Linux AppImage/DEB | 应用配置、依赖锁、分发脚本及真机验收 | 部分。集成工作树的 Windows x64 Release exe 已生成。既有分支已核验无签名 NSIS/MSI 和许可证资源。本轮未重建安装包或运行 CI，合并基线的包内容、安装/卸载及 macOS/Linux 真机与产物待验。 |
+
+## DW-09 界面、性能与验证
+
+| 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
+| --- | --- | --- | --- |
+| DW-09.1 | 旧截图密度、深浅主题和语言 | 统一 React 布局与控件 | 部分。深浅/系统主题和中英界面，先前在 Windows 隔离桌面验证两种主题及偏好恢复。本轮用静态生产页面和 Mock IPC 验证深色中文弹出确认（取消）和浅色英文应用确认（提交），对话正文对比度为 12.63:1 和 14.82:1。贮藏对话框的真实 WebView2 和旧 WPF 仓库布局截图对照待验。 |
+| DW-09.2 | 应用内设置、选择、另存、确认、错误与上下文菜单 | 有界 Rust 授权 + 主题化控件 | 部分。应用内选择目录、设置、写入确认、补丁/Markdown 另存和错误。Git 菜单可进入贮藏、冲突和历史操作对话框，历史确认展示仓库、分支、当前 HEAD、完整目标提交、受控路径范围及硬重置丢失提示。完整上下文菜单待迁移。 |
+| DW-09.3 | F5/F7/Ctrl+F、平台快捷键及焦点 | React 和窗口事件 | 部分。F5、F7、Ctrl/Cmd+F。其余平台键盘流程待验。 |
+| DW-09.4 | 长列表、预览内存限制、取消与过期隔离 | 有界读入、虚拟化、无头用例 | 部分。差异 DOM 窗口化、部分列表分批及 CLI 限制；内存实测和取消待做。 |
+| DW-09.5 | CSP、最小 capabilities、无通用 shell/fs/network 桥 | Tauri 配置及命令边界用例 | 部分。仅注册的应用命令、每窗 capabilities 与 CSP。冲突编辑和 Git 历史操作只接受仓库绑定的相对路径及完整对象 ID，拒绝链接、特殊文件、任意参数、shell 拼接，并以一次性确认快照隔离并发、过期或重放状态。外部 CLI 并发目录替换等仍需加固。 |
+| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 部分。本分支通过 `pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo test --locked`（68 项，含 Git 历史成功、冲突与保护夹具）、绝对路径 `D:\Scoop\apps\rust\1.100.1\bin\cargo-fmt.exe --all -- --check`、`D:\Scoop\apps\rust\1.100.1\bin\cargo-clippy.exe --locked --all-targets -- -D warnings` 及 Windows x64 `pnpm tauri build -- --ci --no-sign --no-bundle`。Rust 使用临时 Git/SVN 与 Mock 数据。隔离 Edge Mock UI 在禁用扩展的测试副本中通过中英文深浅主题确认流程。真实 WebView2 冒烟、CI 矩阵和安装器验证待完成。 |
+
+在仓库根目录运行 `pnpm build` 后，使用 `node scripts/tests/stash_ui_smoke.mjs "<Chromium 可执行文件>"` 复验贮藏确认界面。脚本只在回环地址提供页面和 Mock IPC，并使用 `artifacts/stash-ui-smoke` 下的独立浏览器配置。

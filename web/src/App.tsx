@@ -1,0 +1,1138 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { api, type BranchReference, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
+  type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
+  type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo } from './protocol'
+import { DiffView } from './DiffView'
+import { FilePreviewView } from './FilePreviewView'
+import { AiPanel } from './AiPanel'
+import { UpdatePanel } from './UpdatePanel'
+import { GitConflict, GitHeadLog, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
+import { patchChoices, type DiffLayout } from './diff'
+
+const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
+const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
+const none: ChangeSet = { changes: [], version: '', branch: '' }
+
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type Pane = 'changes' | 'history'
+type Translate = (chinese: string, english: string) => string
+
+function CaptureSnapshotView({ workspaceId, id, t }: { workspaceId: string; id: string; t: Translate }) {
+  const [snapshot, setSnapshot] = useState<SnapshotInfo | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let current = true
+    void api.captureSnapshot(workspaceId, id).then(
+      value => { if (current) setSnapshot(value) },
+      reason => { if (current) setError(String(reason)) },
+    )
+    return () => { current = false }
+  }, [workspaceId, id])
+  if (error) return <p className="error-text" role="alert">{error}</p>
+  if (!snapshot) return <p role="status">{t('正在校验快照…', 'Verifying snapshot…')}</p>
+  return <div className="confirmation">
+    <p>{t('基线 A', 'Base A')} <code>{snapshot.definition.base}</code></p>
+    <p>{t('目标 B', 'Target B')} <code>{snapshot.definition.target}</code></p>
+    <p>{t('路径范围', 'Path scope')} <code>{snapshot.definition.path ?? t('整个仓库', 'Entire repository')}</code></p>
+    <p>{snapshot.length} {t('字节', 'bytes')}</p>
+    <p>SHA-256 <code>{snapshot.sha256}</code></p>
+  </div>
+}
+
+function TaskList({ workspaceId, t, onEvidence, onError }: {
+  workspaceId: string; t: Translate; onEvidence: (id: string) => void; onError: (reason: unknown) => void
+}) {
+  const [page, setPage] = useState<TaskPage | null>(null)
+  const [cursors, setCursors] = useState<string[]>([])
+  const [snapshot, setSnapshot] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const before = cursors.at(-1)
+  useEffect(() => {
+    let live = true
+    let timer: number | undefined
+    const refresh = () => void api.tasks(workspaceId, before).then(
+      data => {
+        if (!live) return
+        setPage(data)
+        timer = window.setTimeout(refresh, 1000)
+      },
+      reason => { if (live) setError(String(reason)) },
+    )
+    refresh()
+    return () => { live = false; window.clearTimeout(timer) }
+  }, [workspaceId, before])
+
+  function move(next?: string) {
+    setPage(null)
+    setSnapshot(null)
+    setError('')
+    setCursors(previous => next ? [...previous, next] : previous.slice(0, -1))
+  }
+
+  return <>
+    <div className="log">
+      {error && <p className="error-text" role="alert">{error}</p>}
+      {!error && !page && <p role="status">{t('正在读取任务…', 'Reading tasks…')}</p>}
+      {page && !page.tasks.length && <p className="muted">{t('没有差异采集任务', 'No evidence capture tasks')}</p>}
+      {page?.tasks.map(task => <div className="history-row" key={task.id}>
+        <strong>{task.id.slice(0, 12)} · {task.state} · {task.progress}%</strong>
+        {task.resultUnknown && <span>{t('中断前结果未知', 'Outcome before interruption is unknown')}</span>}
+        {task.message && <span>{task.message}</span>}
+        <button aria-expanded={snapshot === task.id} onClick={() => setSnapshot(previous => previous === task.id ? null : task.id)}>
+          {t('校验并查看快照', 'Verify and view snapshot')}</button>
+        {snapshot === task.id && <CaptureSnapshotView workspaceId={workspaceId} id={task.id} t={t}/>}
+        {task.evidenceId && <button onClick={() => { if (task.evidenceId) onEvidence(task.evidenceId) }}>
+          {t('查看已校验的证据', 'View verified evidence')}</button>}
+        {['queued', 'running'].includes(task.state) && <button onClick={() => void api.cancelCapture(workspaceId, task.id).catch(onError)}>
+          {t('取消任务', 'Cancel task')}</button>}
+      </div>)}
+    </div>
+    <div className="dialog-actions">
+      {cursors.length > 0 && <button onClick={() => move()}>{t('较新任务', 'Newer tasks')}</button>}
+      {page?.next && <button onClick={() => { if (page.next) move(page.next) }}>{t('较旧任务', 'Older tasks')}</button>}
+    </div>
+  </>
+}
+
+function Dialog({ title, children, onClose, closeLabel }: {
+  title: string; children: ReactNode; onClose: () => void; closeLabel: string
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
+  return <dialog ref={dialog} aria-label={title} onCancel={event => { event.preventDefault(); onClose() }}>
+    <header><strong>{title}</strong><button aria-label={closeLabel} onClick={onClose}>×</button></header>
+    {children}
+  </dialog>
+}
+
+function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFolderHistory, onFolderReview, t }: {
+  changes: Change[]; selection: string[]; onSelect: (path: string) => void;
+  onPreview: (path: string) => void; onActivate?: (path: string) => void;
+  onFolderHistory: (path: string) => void; onFolderReview: (path: string) => void; t: Translate
+}) {
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(300)
+  const [collapsed, setCollapsed] = useState<string[]>([])
+  const filtered = changes.filter(change => change.path.toLowerCase().includes(filter.toLowerCase()))
+  let previousFolder = ''
+  return <div className="change-list">
+    {changes.length > 0 && <input type="search" aria-label={t('筛选路径', 'Filter paths')}
+      placeholder={t('筛选路径', 'Filter paths')}
+      value={filter} onChange={event => { setFilter(event.target.value); setLimit(300) }} />}
+    {!changes.length && <p className="muted compact">{t('没有变更', 'No changes')}</p>}
+    {filtered.slice(0, limit).map(change => {
+      const separator = change.path.lastIndexOf('/')
+      const folder = change.path.slice(0, Math.max(0, separator))
+      const name = change.path.slice(separator + 1)
+      const folderChanged = folder && folder !== previousFolder
+      previousFolder = folder
+      const hidden = folder && collapsed.includes(folder)
+      const marker = change.conflicted ? '!' : change.untracked ? '?' : (change.index + change.worktree).trim()
+      return <div key={change.path}>
+        {folderChanged && <div className="folder-actions">
+          <button className="folder-row" title={folder} aria-expanded={!hidden}
+            onClick={() => setCollapsed(hidden ? collapsed.filter(item => item !== folder) : [...collapsed, folder])}>
+            {hidden ? '▸' : '▾'} {folder}
+          </button>
+          <button aria-label={t(`目录历史 ${folder}`, `Folder history for ${folder}`)}
+            onClick={() => onFolderHistory(folder)}>{t('历史', 'History')}</button>
+          <button aria-label={t(`审查目录 ${folder}`, `Review folder ${folder}`)}
+            onClick={() => onFolderReview(folder)}>{t('审查', 'Review')}</button>
+        </div>}
+        {!hidden && <div className="change-row">
+          <input type="checkbox" checked={selection.includes(change.path)} aria-label={change.path}
+            onChange={() => onSelect(change.path)} />
+          <button title={change.path} onClick={() => onPreview(change.path)}
+            onDoubleClick={onActivate ? () => onActivate(change.path) : undefined}>
+            <span className={'marker ' + (change.conflicted ? 'conflict' : '')}>{marker}</span>{name}
+            {change.changelist && <small className="muted"> · {change.changelist}</small>}
+          </button>
+        </div>}
+      </div>
+    })}
+    {filtered.length > limit && <button onClick={() => setLimit(limit + 300)}>{t('加载更多', 'Load more')}</button>}
+  </div>
+}
+
+function toggle(items: string[], value: string) {
+  return items.includes(value) ? items.filter(item => item !== value) : [...items, value]
+}
+
+function RepositoryChooser({ repositories, current, t, onChoose }: {
+  repositories: Repository[]; current: string; t: Translate; onChoose: (repository: Repository) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(100)
+  const normalized = query.trim().toLowerCase()
+  const matches = repositories.filter(repo =>
+    [repo.name, repo.path, repo.kind].some(value => value.toLowerCase().includes(normalized)))
+  return <form className="repository-panel" onSubmit={event => {
+    event.preventDefault()
+    if (matches.length === 1) onChoose(matches[0])
+  }}>
+    <label className="field">{t('按名称或路径搜索仓库', 'Search repositories by name or path')}
+      <input autoFocus type="search" value={query} onChange={event => { setQuery(event.target.value); setLimit(100) }}/>
+    </label>
+    <div className="scroll-list">
+      {matches.slice(0, limit).map(repo => <button type="button" className="repository-choice" key={repo.id}
+        onClick={() => onChoose(repo)} aria-current={repo.id === current}>
+        <span>{repo.name} · {repo.kind.toUpperCase()}</span><small>{repo.path}</small>
+      </button>)}
+      {matches.length === 0 && <p role="status">{t('没有匹配的仓库', 'No matching repositories')}</p>}
+      {matches.length > limit && <button type="button" onClick={() => setLimit(limit + 100)}>
+        {t('加载更多', 'Load more')}</button>}
+    </div>
+  </form>
+}
+
+export function App() {
+  const [workspace, setWorkspace] = useState(initialWorkspace)
+  const [preferences, setPreferences] = useState(initialPrefs)
+  const [repoId, setRepoId] = useState('')
+  const [pane, setPane] = useState<Pane>('changes')
+  const [modal, setModal] = useState<ModalState>(null)
+  const [menu, setMenu] = useState('')
+  const [picker, setPicker] = useState<PickerPage | null>(null)
+  const [importMode, setImportMode] = useState<ImportMode | null>(null)
+  const [imported, setImported] = useState<ImportSummary | null>(null)
+  const [exportSource, setExportSource] = useState<ExportSource | null>(null)
+  const [exportName, setExportName] = useState('')
+  const [savedFile, setSavedFile] = useState('')
+  const [reviewFolder, setReviewFolder] = useState<{ path: string; staged: boolean } | null>(null)
+  const [svnPropertyPath, setSvnPropertyPath] = useState('.')
+  const [log, setLog] = useState<Operation[]>([])
+  const [status, setStatus] = useState(none)
+  const [selection, setSelection] = useState<string[]>([])
+  const [indexSelection, setIndexSelection] = useState<string[]>([])
+  const [source, setSource] = useState<DiffSource | null>(null)
+  const [diff, setDiff] = useState<Diff | null>(null)
+  const [layout, setLayout] = useState<DiffLayout>('unified')
+  const [filePreview, setFilePreview] = useState(false)
+  const [history, setHistory] = useState<HistoryItem[]>([])
+  const [historyPath, setHistoryPath] = useState<string>()
+  const [historyBranch, setHistoryBranch] = useState<BranchReference>()
+  const [revision, setRevision] = useState<HistoryItem | null>(null)
+  const [offset, setOffset] = useState(0)
+  const [search, setSearch] = useState('')
+  const [base, setBase] = useState('')
+  const [target, setTarget] = useState('')
+  const [pendingApproval, setApproval] = useState<WriteApproval | null>(null)
+  const [hardResetConfirmed, setHardResetConfirmed] = useState(false)
+  const approval = pendingApproval?.repositoryId === repoId ? pendingApproval : null
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [focus, setFocus] = useState(false)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const switching = useRef(false)
+  const statusEpoch = useRef(0)
+  const repo = workspace.repositories.find(item => item.id === repoId)
+  const t: Translate = (chinese, english) => preferences.language === 'zh-CN' ? chinese : english
+
+  function report(reason: unknown) {
+    const message = reason instanceof Error ? reason.message : String(reason)
+    setError(message === 'The Git conflict or working file changed. Review it again'
+      ? t('Git 冲突或工作文件已变化。请重新打开冲突并核对。', message)
+      : message === 'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping'
+      ? t('此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。', message)
+      : message)
+  }
+
+  function applyWorkspace(next: WorkspaceState) {
+    setApproval(null)
+    setWorkspace(next)
+    setRepoId(current => next.repositories.some(item => item.id === current) ? current : next.repositories[0]?.id ?? '')
+  }
+
+  async function updateWorkspace(request: () => Promise<WorkspaceState>) {
+    if (switching.current) return
+    switching.current = true
+    setBusy(true)
+    try {
+      const next = await request()
+      applyWorkspace(next)
+      setModal(null)
+      if (next.repositories.some(item => item.id === repoId)) await refreshStatus(repoId)
+    } catch (reason) { report(reason) }
+    finally { setBusy(false); switching.current = false }
+  }
+
+  async function refreshStatus(id: string) {
+    const epoch = ++statusEpoch.current
+    try {
+      const next = await api.status(id)
+      if (epoch === statusEpoch.current) setStatus(next)
+    } catch (reason) {
+      if (epoch === statusEpoch.current) report(reason)
+    }
+  }
+
+  useEffect(() => {
+    void api.state().then(applyWorkspace, report)
+    void api.preferences().then(setPreferences, report)
+  }, [])
+  useEffect(() => {
+    document.documentElement.dataset.theme = preferences.theme
+    document.documentElement.lang = preferences.language
+  }, [preferences])
+  useEffect(() => {
+    setStatus(none)
+    setSource(null)
+    setDiff(null)
+    setSelection([])
+    setIndexSelection([])
+    setHistory([])
+    setHistoryPath(undefined)
+    setHistoryBranch(undefined)
+    setRevision(null)
+    setOffset(0)
+    setBase('')
+    setTarget('')
+    if (repoId) void refreshStatus(repoId)
+    return () => { statusEpoch.current += 1 }
+  }, [repoId])
+  useEffect(() => {
+    let live = true
+    if (repoId && source && !filePreview) {
+      setDiff(null)
+      void api.diff(repoId, source).then(
+        value => { if (live) setDiff(value) },
+        reason => { if (live) report(reason) },
+      )
+    }
+    return () => { live = false }
+  }, [repoId, source, filePreview])
+  useEffect(() => {
+    if (!repoId || pane !== 'history') return
+    let live = true
+    void api.history(repoId, offset, historyPath, historyBranch).then(
+      items => {
+        if (live) setHistory(previous => offset === 0 ? items : [...previous.slice(0, offset), ...items])
+      },
+      reason => { if (live) report(reason) },
+    )
+    return () => { live = false }
+  }, [repoId, pane, offset, historyPath, historyBranch])
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenu('')
+      if (document.querySelector('dialog[open]')) return
+      if (event.key === 'F5') {
+        event.preventDefault()
+        void updateWorkspace(api.refresh)
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+        if (!repoId) return
+        event.preventDefault()
+        setPane('history')
+        requestAnimationFrame(() => searchInput.current?.focus())
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [repoId])
+
+  async function openPicker(mode: ImportMode | null = null, source: ExportSource | null = null) {
+    setMenu('')
+    setPicker(null)
+    setImported(null)
+    setImportMode(mode)
+    setExportSource(source)
+    setExportName(source?.type === 'patch' ? 'changes.patch'
+      : source?.type === 'svnFile' || source?.type === 'gitFile'
+        ? (source.type === 'svnFile' ? source.location.path : source.path).split('/').at(-1)?.slice(0, 128) ?? ''
+        : 'review.md')
+    setSavedFile('')
+    setModal('picker')
+    try { setPicker(await api.browse({ action: 'start' })) }
+    catch (reason) { report(reason) }
+  }
+
+  async function saveExport() {
+    if (!picker?.location || !exportSource || busy) return
+    setBusy(true)
+    try {
+      await api.saveExport(picker.id, exportName, exportSource)
+      setSavedFile(exportName)
+      setPicker(null)
+    } catch (reason) {
+      report(reason)
+      setPicker(await api.browse({ action: 'start' }).catch(() => null))
+    } finally { setBusy(false) }
+  }
+
+  async function importProfile() {
+    if (!picker || !importMode || busy) return
+    setBusy(true)
+    try {
+      const summary = await api.importLegacy(picker.id, importMode, importMode === 'svnCredentials' ? repo?.id : undefined)
+      setImported(summary)
+      setPicker(null)
+      const [state, preferences] = await Promise.all([api.state(), api.preferences()])
+      applyWorkspace(state)
+      setPreferences(preferences)
+    } catch (reason) {
+      setPicker(null)
+      report(reason)
+    } finally { setBusy(false) }
+  }
+
+  async function navigate(id?: string) {
+    if (!picker || busy) return
+    setBusy(true)
+    try {
+      setPicker(await api.browse(id
+        ? { action: 'enter', pageId: picker.id, id }
+        : { action: 'parent', pageId: picker.id }))
+    } catch (reason) { report(reason) }
+    finally { setBusy(false) }
+  }
+
+  async function prepare(action: WriteAction) {
+    if (!repo || busy) return
+    setBusy(true)
+    try {
+      if (action.type !== 'resolveGitConflict') setModal(null)
+      setApproval(await api.prepareWrite(repo.id, action))
+      setHardResetConfirmed(false)
+    } catch (reason) { report(reason) }
+    finally { setBusy(false) }
+  }
+
+  async function launchTool(tool: DesktopTool) {
+    if (!repo || busy) return
+    setMenu('')
+    setBusy(true)
+    try { await api.launchTool(repo.id, tool) }
+    catch (reason) { report(reason) }
+    finally { setBusy(false) }
+  }
+
+  async function execute() {
+    if (!approval || busy) return
+    setBusy(true)
+    setApproval(null)
+    try {
+      await api.executeWrite(approval.id, repoId)
+      if (approval.action.type === 'resolveGitConflict') setModal(null)
+      else setSelection([])
+      setIndexSelection([])
+      setSource(null)
+      setDiff(null)
+      await refreshStatus(repoId)
+    } catch (reason) {
+      report(reason)
+      if (approval.action.type === 'applyStash' || approval.action.type === 'popStash') await refreshStatus(repoId)
+    }
+    finally { setBusy(false) }
+  }
+
+  async function savePreferences(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const value = { theme: fields.get('theme'), language: fields.get('language') } as Preferences
+    try {
+      await api.savePreferences(value)
+      setPreferences(value)
+      setModal(null)
+    } catch (reason) { report(reason) }
+  }
+
+  function chooseRepository(repository: Repository) {
+    setMenu('')
+    setApproval(null)
+    setRepoId(repository.id)
+  }
+
+  function showCompare(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const path = fields.has('file') && source?.path ? source.path : undefined
+    setSource({ type: 'compare', base: String(fields.get('base')), target: String(fields.get('target')), path })
+    if (!path) setFilePreview(false)
+    setModal(null)
+  }
+
+  function showHistory(path?: string, branch?: BranchReference) {
+    if (path !== historyPath || branch?.name !== historyBranch?.name || branch?.revision !== historyBranch?.revision) {
+      setHistory([])
+      setOffset(0)
+      setHistoryPath(path)
+      setHistoryBranch(branch)
+    }
+    setMenu('')
+    setPane('history')
+  }
+
+  function prepareHistory(operation: 'cherryPick' | 'revertCommit' | 'resetSoft' | 'resetMixed' | 'resetHard', target: string) {
+    if (!repo || repo.kind !== 'git' || !status.version || !status.branch) return
+    void prepare({ type: 'gitHistory', operation, target, head: status.version, branch: status.branch,
+      paths: [], hardConfirmed: operation === 'resetHard' })
+  }
+
+  async function captureDiff() {
+    if (!workspace.current || !repo || source?.type !== 'compare') return
+    try {
+      await api.submitCapture({
+        id: crypto.randomUUID(), workspaceId: workspace.current.id, repositoryId: repo.id,
+        base: source.base, target: source.target, path: source.path,
+      })
+      setModal('tasks')
+    } catch (reason) { report(reason) }
+  }
+
+  async function viewEvidence(id: string) {
+    const workspaceId = workspace.current?.id
+    if (!workspaceId) return
+    try {
+      const evidence = await api.evidence(workspaceId, id)
+      setSource(null)
+      setFilePreview(false)
+      setDiff({ text: evidence.body, encoding: 'SHA-256 ' + evidence.sha256.slice(0, 12) })
+      setModal(null)
+    } catch (reason) { report(reason) }
+  }
+
+  function showLog() {
+    setMenu('')
+    setLog([])
+    setModal('log')
+    void api.log().then(setLog, report)
+  }
+
+  const close = () => setModal(null)
+  const cancelLabel = t('关闭', 'Close')
+  const recent = workspace.recent.filter(item => item.availability !== 'missing')
+  const working = status.changes.filter(change => repo?.kind === 'svn' || change.untracked || change.worktree !== ' ')
+  const conflictPath = repo?.kind === 'git' && selection.length === 1
+    ? working.find(change => change.path === selection[0] && change.conflicted)?.path : undefined
+  const staged = status.changes.filter(change => !change.untracked && change.index !== ' ')
+  const trackedWorking = working.filter(change => !change.untracked)
+  const visibleHistory = history.filter(item =>
+    [item.id, item.author, item.message].some(field => field.toLowerCase().includes(search.toLowerCase())),
+  )
+  const actions = {
+    stage: t('暂存所选', 'Stage selected'), unstage: t('取消暂存', 'Unstage selected'),
+    stageHunks: t('暂存所选差异块', 'Stage selected hunks'),
+    unstageHunks: t('取消暂存所选差异块', 'Unstage selected hunks'),
+    restoreHunks: t('还原工作区所选差异块', 'Restore selected worktree hunks'),
+    editLines: t('应用所选差异行', 'Apply selected diff lines'),
+    restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
+    stopTracking: t('停止跟踪所选文件', 'Stop tracking selected files'),
+    restoreHistoricalFile: t('恢复历史文件', 'Restore historical file'),
+    chooseConflictSide: t('写入所选冲突版本', 'Write selected conflict version'),
+    resolveGitConflict: t('写入 Git 冲突处理结果', 'Write Git conflict resolution'),
+    add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
+    resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
+    commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
+    gitHistory: t('Git 历史操作', 'Git history operation'),
+    createReference: t('新建 Git 引用', 'Create Git reference'),
+    deleteReference: t('删除 Git 引用', 'Delete Git reference'),
+    createAnnotatedTag: t('新建 Git 附注标签', 'Create annotated Git tag'),
+    pinBranch: t('修改分支固定状态', 'Change branch pin'),
+    createBranchAndSwitch: t('新建 Git 分支并切换', 'Create Git branch and switch'),
+    trackBranch: t('检出并跟踪 Git 分支', 'Check out and track Git branch'),
+    fastForwardBranch: t('快进当前 Git 分支', 'Fast-forward current Git branch'),
+    configureRemote: t('修改 Git 远端配置', 'Edit Git remote configuration'),
+    switchBranch: t('切换 Git 分支', 'Switch Git branch'),
+    renameBranch: t('重命名 Git 分支', 'Rename Git branch'),
+    setUpstream: t('设置 Git 分支上游', 'Configure Git branch upstream'),
+    stashSelected: t('贮藏所选 Git 文件', 'Stash selected Git files'),
+    stashAll: t('贮藏全部 Git 改动', 'Stash all Git changes'),
+    applyStash: t('应用 Git 贮藏', 'Apply Git stash'),
+    popStash: t('弹出 Git 贮藏', 'Pop Git stash'),
+    dropStash: t('删除 Git 贮藏', 'Drop Git stash'),
+    renameStash: t('重命名 Git 贮藏', 'Rename Git stash'),
+    svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
+    svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
+    svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
+    svnReverseFile: t('反向合并 SVN 文件', 'Reverse merge SVN file'),
+    svnCleanup: t('清理 SVN 工作副本', 'Clean up SVN working copy'),
+  }
+  const svnSelected = working.filter(change => selection.includes(change.path) && !change.untracked)
+  const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
+  const hunkAction = source?.type === 'index' ? 'unstageHunks' : 'stageHunks'
+  const canSelectHunks = repo?.kind === 'git' && source && source.type !== 'compare' && !filePreview
+    && diff?.sha256 && /^diff --git /u.test(diff.text) && /^@@ -/mu.test(diff.text)
+  const editingLines = modal === 'lines' || modal === 'restoreLines'
+  function lineActionTitle(operation: 'stage' | 'unstage' | 'restore') {
+    if (operation === 'stage') return t('暂存所选行', 'Stage selected lines')
+    if (operation === 'unstage') return t('取消暂存所选行', 'Unstage selected lines')
+    return t('还原工作区所选行', 'Restore selected worktree lines')
+  }
+  const lineOperation = modal === 'restoreLines' ? 'restore' : source?.type === 'index' ? 'unstage' : 'stage'
+  const patchTitle = editingLines ? lineActionTitle(lineOperation)
+    : modal === 'restoreHunks' ? actions.restoreHunks : actions[hunkAction]
+
+  return <div className="workbench" onClick={event => {
+    if (menu && event.target instanceof Element && !event.target.closest('.menu-bar')) setMenu('')
+  }}>
+    <header className="topbar">
+      <strong className="brand">DevWorkbench</strong>
+      <nav className="menu-bar" aria-label={t('菜单', 'Menu')}>
+        <div>
+          <button onClick={() => setMenu(menu === 'workspace' ? '' : 'workspace')}
+            aria-expanded={menu === 'workspace'}>{t('工作区', 'Workspace')}</button>
+          {menu === 'workspace' && <div className="dropdown">
+            <button onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>
+            <button onClick={() => { setMenu(''); void updateWorkspace(api.refresh) }}>{t('刷新工作区', 'Refresh workspace')} <kbd>F5</kbd></button>
+            {workspace.repositories.length > 1 && <button onClick={() => { setMenu(''); setModal('repositories') }}>
+              {t('快速切换仓库…', 'Switch repository…')}</button>}
+            {recent.length > 0 && <small>{t('最近工作区', 'Recent workspaces')}</small>}
+            {recent.map(item => <button key={item.id} title={item.path} onClick={() => {
+              setMenu(''); void updateWorkspace(() => api.reopen(item.id))
+            }}>{item.path}</button>)}
+          </div>}
+        </div>
+        {repo && <div>
+          <button onClick={() => setMenu(menu === 'vcs' ? '' : 'vcs')}
+            aria-expanded={menu === 'vcs'}>{repo.kind === 'git' ? 'Git' : 'SVN'}</button>
+          {menu === 'vcs' && <div className="dropdown">
+            <button onClick={() => { setMenu(''); setPane('changes') }}>{t('查看工作区变更', 'Show changes')}</button>
+            <button onClick={() => { setMenu(''); setModal('ignoredPaths') }}>{t('查看忽略项…', 'Show ignored paths…')}</button>
+            <button onClick={() => showHistory()}>{t('查看提交历史', 'Show history')}</button>
+            {source?.path && <button onClick={() => showHistory(source.path)}>{t('当前文件历史', 'Current file history')}</button>}
+            <button onClick={() => { setMenu(''); setModal('compare') }}>{t('比较版本…', 'Compare revisions…')}</button>
+            {repo.kind === 'git' && <button onClick={() => { setMenu(''); setModal('gitRefs') }}>
+              {t('分支、远端引用与标签…', 'Branches, remote references and tags…')}</button>}
+            {repo.kind === 'git' && <button onClick={() => { setMenu(''); setModal('gitRemoteSettings') }}>
+              {t('管理本地远端配置…', 'Manage local remote configuration…')}</button>}
+            {repo.kind === 'git' && <button disabled={busy} onClick={() => { setMenu(''); setModal('gitRemote') }}>
+              {t('检查远端与同步…', 'Check remote and synchronize…')}</button>}
+            {repo.kind === 'svn' && <>
+              <button onClick={() => { setMenu(''); setModal('svnBrowser') }}>
+                {t('浏览 SVN 仓库…', 'Browse SVN repository…')}</button>
+              <button onClick={() => { setMenu(''); setModal('svnUpdate') }}>{actions.svnUpdate}…</button>
+              <button onClick={() => { setMenu(''); setModal('svnRemoteStatus') }}>{t('检查远端更新…', 'Check for incoming changes…')}</button>
+              <button disabled={busy} onClick={() => { setMenu(''); void prepare({ type: 'svnCleanup' }) }}>{actions.svnCleanup}…</button>
+              <button onClick={() => { setMenu(''); setSvnPropertyPath('.'); setModal('svnProperties') }}>
+                {t('工作副本信息与属性…', 'Working copy information and properties…')}</button>
+              <button onClick={() => {
+                setMenu(''); setSvnPropertyPath(source?.path ?? ''); setModal('svnProperties')
+              }}>{t('查看文件属性与锁…', 'Inspect file properties and lock…')}</button>
+            </>}
+            {repo.kind === 'git' && <>
+              <button onClick={() => { setMenu(''); setModal('gitStashes') }}>{t('贮藏…', 'Stashes…')}</button>
+              <button onClick={() => { setMenu(''); setModal('gitHeadLog') }}>{t('HEAD 引用日志与恢复…', 'HEAD reflog and recovery…')}</button>
+              <button disabled={busy || !working.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: working.map(change => change.path) }) }}>{t('暂存全部待暂存文件…', 'Stage all working changes…')}</button>
+              <button disabled={busy || !trackedWorking.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: trackedWorking.map(change => change.path) }) }}>{t('仅暂存已跟踪文件…', 'Stage tracked files only…')}</button>
+              <button disabled={busy || !staged.length} onClick={() => { setMenu(''); void prepare({ type: 'unstage', paths: staged.map(change => change.path) }) }}>{t('取消全部暂存…', 'Unstage all…')}</button>
+              <button disabled={busy || !status.version} onClick={() => { setMenu(''); setModal('amend') }}>{actions.amend}…</button>
+            </>}
+          </div>}
+        </div>}
+        <div>
+          <button onClick={() => setMenu(menu === 'workbench' ? '' : 'workbench')}
+            aria-expanded={menu === 'workbench'}>{t('工程台', 'Workbench')}</button>
+          {menu === 'workbench' && <div className="dropdown">
+            <button onClick={showLog}>{t('版本控制日志…', 'Version control log…')}</button>
+            {repo && <>
+              <button disabled={busy} onClick={() => void launchTool('fileManager')}>
+                {t('在文件管理器中打开仓库', 'Open repository in file manager')}</button>
+              <button disabled={busy} onClick={() => void launchTool('terminal')}>
+                {t('在终端中打开仓库', 'Open repository in terminal')}</button>
+            </>}
+            <button onClick={() => { setMenu(''); setModal('updates') }}>{t('检查更新…', 'Check for updates…')}</button>
+            {workspace.current && <button onClick={() => { setMenu(''); setModal('tasks') }}>
+              {t('本地任务与证据…', 'Local tasks and evidence…')}</button>}
+            {workspace.current && <button onClick={() => { setMenu(''); setReviewFolder(null); setModal('ai') }}>
+              {t('AI 审查与报告…', 'AI review and reports…')}</button>}
+          </div>}
+        </div>
+        <button onClick={() => { setMenu(''); setModal('preferences') }}>{t('设置', 'Settings')}</button>
+      </nav>
+      <button className="open-button" onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>
+    </header>
+    <div className="workspace-bar">
+      <span className="workspace-path" title={workspace.current?.path}>{workspace.current?.path ?? t('尚未打开工作区', 'No workspace is open')}</span>
+      {workspace.current && workspace.current.availability !== 'available' &&
+        <span className="warning">{t('原工作区不可用', 'Original workspace unavailable')} ({workspace.current.availability})</span>}
+      {workspace.scanLimited && <span className="warning">{t('已达到扫描上限', 'Scan limit reached')}</span>}
+    </div>
+    {repo ? <>
+      <div className="repository-tabs" role="group" aria-label={t('仓库', 'Repositories')}>
+        {workspace.repositories.map(item => <button key={item.id} title={item.path}
+          aria-pressed={item.id === repoId} onClick={() => chooseRepository(item)}><small>{item.kind}</small>{item.name}
+          {item.id === repoId && status.changes.length > 0 && <span className="dirty-dot" role="img"
+            aria-label={t('有未提交变更', 'Has uncommitted changes')}>●</span>}
+        </button>)}
+      </div>
+      <div className="toolbar">
+        <button aria-pressed={pane === 'changes'} onClick={() => setPane('changes')}>{t('版本变更', 'Changes')}</button>
+        <button aria-pressed={pane === 'history'} onClick={() => setPane('history')}>{t('全部提交', 'History')}</button>
+        <span className="branch" title={status.version}>{status.branch || status.version.slice(0, 12)}</span>
+        <button onClick={() => setModal('compare')}>{t('比较版本…', 'Compare…')}</button>
+        <button onClick={() => void updateWorkspace(api.refresh)} disabled={busy}>{t('刷新', 'Refresh')}</button>
+      </div>
+      <main className={'work-area ' + (focus ? 'focused' : '')}>
+        {!focus && <aside className="sidebar">
+          {pane === 'changes' ? <>
+            <div className="section-title"><strong>{t('工作区', 'Working tree')}</strong><span>{working.length}</span></div>
+            <ChangeList key={repoId + ':working'} changes={working} selection={selection}
+              onSelect={path => setSelection(toggle(selection, path))} onPreview={path => setSource({ type: 'worktree', path })}
+              onFolderHistory={showHistory} onFolderReview={path => { setReviewFolder({ path, staged: false }); setModal('ai') }}
+              onActivate={repo.kind === 'git' ? path => void prepare({ type: 'stage', paths: [path] }) : undefined} t={t} />
+            <div className="actions">
+              <button disabled={!selection.length || busy} onClick={() => void prepare({
+                type: repo.kind === 'git' ? 'stage' : 'add', paths: selection,
+              })}>{repo.kind === 'git' ? actions.stage : actions.add}</button>
+              {repo.kind === 'svn' && <button disabled={!selection.length || busy} onClick={() =>
+                void prepare({ type: 'revert', paths: selection })}>{actions.revert}</button>}
+              {repo.kind === 'svn' && <button disabled={!selection.length || busy || !selection.every(path => working.some(change => change.path === path && change.conflicted))}
+                onClick={() => void prepare({ type: 'resolve', paths: selection })}>{actions.resolve}</button>}
+              {repo.kind === 'svn' && <button disabled={!selection.length || svnSelected.length !== selection.length || busy}
+                onClick={() => setModal('svnChangelist')}>{t('变更列表…', 'Changelist…')}</button>}
+              {conflictPath && <button disabled={busy} onClick={() => setModal('gitConflict')}>
+                {t('查看冲突…', 'Inspect conflict…')}</button>}
+              {repo.kind === 'git' && <button disabled={!selection.length || busy || !selection.every(path => trackedWorking.some(change => change.path === path && !change.conflicted))}
+                onClick={() => void prepare({ type: 'restoreWorktree', paths: selection })}>{actions.restoreWorktree}</button>}
+              {repo.kind === 'git' && <button disabled={busy || !selection.length || !selection.every(path =>
+                trackedWorking.some(change => change.path === path && !change.conflicted && change.worktree === 'M' && change.index === ' '))}
+                onClick={() => void prepare({ type: 'stopTracking', paths: selection })}>{actions.stopTracking}…</button>}
+            </div>
+            {repo.kind === 'git' && <>
+              <div className="section-title"><strong>{t('已暂存', 'Index')}</strong><span>{staged.length}</span></div>
+              <ChangeList key={repoId + ':staged'} changes={staged} selection={indexSelection}
+                onSelect={path => setIndexSelection(toggle(indexSelection, path))}
+                onPreview={path => setSource({ type: 'index', path })}
+                onFolderHistory={showHistory} onFolderReview={path => { setReviewFolder({ path, staged: true }); setModal('ai') }}
+                onActivate={path => void prepare({ type: 'unstage', paths: [path] })} t={t}/>
+              <div className="actions"><button disabled={!indexSelection.length || busy} onClick={() =>
+                void prepare({ type: 'unstage', paths: indexSelection })}>{actions.unstage}</button></div>
+            </>}
+            <div className="actions"><button className="primary" disabled={!canCommit || busy}
+              onClick={() => setModal('commit')}>{actions.commit}…</button></div>
+          </> : <>
+            <div className="section-title"><strong>{t('提交历史', 'History')}</strong><span>{history.length}</span></div>
+            <div className="history">
+              <input ref={searchInput} type="search" placeholder={t('搜索已加载提交', 'Search loaded history')}
+                aria-label={t('搜索已加载提交', 'Search loaded history')} value={search} onChange={event => setSearch(event.target.value)} />
+              {(historyPath || historyBranch) && <div className="actions compact">
+                <code>{historyBranch?.name ?? historyPath}</code><button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
+              </div>}
+              {visibleHistory.map(item => <div className="history-row" key={item.id}>
+                <div><code>{item.id.slice(0, 12)}</code> <span>{item.author}</span></div>
+                <strong title={item.message}>{item.message.split('\n')[0]}</strong>
+                <small>{item.date}</small>
+                <div className="actions compact">
+                  <button onClick={() => setBase(item.id)} aria-pressed={base === item.id}>{t('设为基线 A', 'Set base A')}</button>
+                  <button onClick={() => setTarget(item.id)} aria-pressed={target === item.id}>{t('设为目标 B', 'Set target B')}</button>
+                  {repo?.kind === 'git' && <>
+                    <button onClick={() => prepareHistory('cherryPick', item.id)}>{t('拣选…', 'Cherry-pick…')}</button>
+                    <button onClick={() => prepareHistory('revertCommit', item.id)}>{t('反转提交…', 'Revert commit…')}</button>
+                    <button onClick={() => prepareHistory('resetSoft', item.id)}>{t('软重置…', 'Soft reset…')}</button>
+                    <button onClick={() => prepareHistory('resetMixed', item.id)}>{t('混合重置…', 'Mixed reset…')}</button>
+                    <button onClick={() => prepareHistory('resetHard', item.id)}>{t('硬重置…', 'Hard reset…')}</button>
+                  </>}
+                  <button onClick={() => { setRevision(item); setModal('revision') }}>{t('详情…', 'Details…')}</button>
+                </div>
+              </div>)}
+              {history.length === offset + 100 && history.length < 1000 &&
+                <button onClick={() => setOffset(offset + 100)}>{t('加载更多', 'Load more')}</button>}
+            </div>
+          </>}
+        </aside>}
+        <section className="preview">
+          <div className="preview-toolbar">
+            <strong title={source && 'path' in source ? source.path : undefined}>
+              {source && 'path' in source && source.path ? source.path : t('版本差异', 'Diff')}
+            </strong>
+            {diff && !filePreview && <span className="muted">{diff.encoding}</span>}
+            <div className="spacer"/>
+            {source?.type === 'compare' && !filePreview && diff && <button onClick={() => void captureDiff()}>
+              {t('采集差异证据', 'Capture evidence')}</button>}
+            {source?.path && <button aria-pressed={filePreview} onClick={() => setFilePreview(!filePreview)}>
+              {t('文件预览', 'File preview')}</button>}
+            {canSelectHunks && <button disabled={busy} onClick={() => setModal('hunks')}>{actions[hunkAction]}…</button>}
+            {canSelectHunks && <button disabled={busy} onClick={() => setModal('lines')}>
+              {lineActionTitle(source.type === 'index' ? 'unstage' : 'stage')}…
+            </button>}
+            {canSelectHunks && source.type === 'worktree' && <>
+              <button disabled={busy} onClick={() => setModal('restoreHunks')}>{t('还原所选块…', 'Restore hunks…')}</button>
+              <button disabled={busy} onClick={() => setModal('restoreLines')}>{t('还原所选行…', 'Restore lines…')}</button>
+            </>}
+            {!filePreview && source && diff?.sha256 && /^(diff --git |Index: )/.test(diff.text) &&
+              <button disabled={busy} onClick={() => {
+                if (diff.sha256) void openPicker(null, { type: 'patch', repositoryId: repo.id, source, sha256: diff.sha256 })
+              }}>{t('另存补丁…', 'Save patch as…')}</button>}
+            {!filePreview && <>
+            <button aria-pressed={layout === 'unified'} onClick={() => setLayout('unified')}>{t('单栏', 'Unified')}</button>
+            <button aria-pressed={layout === 'split'} onClick={() => setLayout('split')}>{t('左右', 'Split')}</button>
+            <button aria-pressed={layout === 'raw'} onClick={() => setLayout('raw')}>{t('原始', 'Raw')}</button>
+            </>}
+            <button aria-pressed={focus} onClick={() => setFocus(!focus)}>{t('专注', 'Focus')}</button>
+          </div>
+          {filePreview && source?.path ? <FilePreviewView key={repoId + JSON.stringify(source)} id={repoId} source={source} t={t}
+            onExport={repo.kind === 'git' ? item => void openPicker(null, item) : undefined}
+            onRestore={repo.kind === 'git' && !busy ? (path, revision, sha256) =>
+              void prepare({ type: 'restoreHistoricalFile', path, source: revision, sha256 }) : undefined}/>
+            : diff ? <DiffView diff={diff} layout={layout} /> : <p className="muted empty">
+            {source ? t('等待读取差异', 'Waiting for diff') : t('选中文件或比较两个版本', 'Select a file or compare revisions')}
+          </p>}
+        </section>
+      </main>
+    </> : <main className="empty-workspace">
+      <p>{workspace.current ? t('扫描范围内没有可读取的仓库。', 'No readable repositories in the scan range.')
+        : t('打开包含 Git 或 SVN 仓库的目录。', 'Open a directory containing Git or SVN repositories.')}</p>
+      {!workspace.current && <button className="primary" onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>}
+    </main>}
+    <footer className="statusbar"><span>{workspace.repositories.length} {t('个仓库', 'repositories')}</span>
+      {busy && <span>{t('正在执行操作', 'Operation in progress')}</span>}
+      <span className="spacer"/><span>{workspace.current && t('扫描深度 ', 'Scan depth ') + workspace.current.depth}</span>
+    </footer>
+    {modal === 'picker' && <Dialog title={exportSource ? t('另存为', 'Save as') : importMode ? t('导入旧版配置', 'Import legacy settings') : t('打开工作区', 'Open workspace')} onClose={close} closeLabel={cancelLabel}>
+      {savedFile && <p role="status">{t('已保存', 'Saved')} {savedFile}</p>}
+      {importMode && <p>{importMode === 'profile'
+        ? t('选择旧版数据目录的副本，导入最近工作区、外观、语言和更新渠道。', 'Choose a copy of the legacy data directory to import recent workspaces, appearance, language and update channel.')
+        : importMode === 'svnCredentials'
+          ? t('选择旧版数据目录的副本，将同一 Windows 用户的 SVN 账号导入当前工作副本。', 'Choose a copy of the legacy data directory to import the same Windows user’s SVN account for this working copy.')
+          : t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
+      {imported && <p role="status">{imported.ai ? t('AI 配置已导入。', 'Imported the AI profile.')
+        : imported.svn ? t('已将 SVN 账号导入当前项目。', 'Imported the SVN account for this repository.')
+        : t(`导入 ${imported.workspaces} 个工作区，跳过 ${imported.skippedWorkspaces} 个。外观与语言${imported.preferences ? '已导入' : '保留当前值'}，更新渠道${imported.channel ? '已导入' : '保留当前值'}。`,
+          `Imported ${imported.workspaces} workspaces, skipped ${imported.skippedWorkspaces}. Appearance and language ${imported.preferences ? 'imported' : 'kept'}. Update channel ${imported.channel ? 'imported' : 'kept'}.`)}</p>}
+      <div className="picker-location"><button disabled={!picker?.hasParent || busy} onClick={() => void navigate()}>↑</button>
+        <span>{picker?.location ?? t('选择位置', 'Choose a location')}</span></div>
+      <div className="picker-list">
+        {picker?.entries.map(item => <button key={item.id} disabled={busy} onClick={() => void navigate(item.id)}>{item.label}</button>)}
+        {picker?.truncated && <p className="warning">{t('只显示限定数量的目录。', 'Directory listing is limited.')}</p>}
+      </div>
+      {exportSource && !savedFile && <label className="field">{t('文件名', 'Filename')}
+        <input value={exportName} onChange={event => setExportName(event.target.value)} maxLength={128}/></label>}
+      <div className="dialog-actions"><button onClick={close}>{t('取消', 'Cancel')}</button>
+        <button className="primary" disabled={!picker?.location || busy || Boolean(exportSource && !exportName)} onClick={() =>
+          exportSource ? void saveExport() : importMode ? void importProfile() : picker && void updateWorkspace(() => api.selectDirectory(picker.id))}>
+          {exportSource ? t('保存新文件', 'Save new file') : importMode ? t('确认导入', 'Confirm import') : t('选择此目录', 'Use this directory')}</button></div>
+    </Dialog>}
+    {modal === 'preferences' && <Dialog title={t('设置', 'Settings')} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={savePreferences}>
+        <fieldset><legend>{t('外观', 'Appearance')}</legend>
+          {(['system', 'dark', 'light'] as const).map(theme =>
+            <label key={theme}><input type="radio" name="theme" value={theme} defaultChecked={preferences.theme === theme}/>
+              {theme === 'system' ? t('跟随系统', 'System') : theme === 'dark' ? t('深色', 'Dark') : t('浅色', 'Light')}</label>)}
+        </fieldset>
+        <fieldset><legend>{t('语言', 'Language')}</legend>
+          <label><input type="radio" name="language" value="zh-CN" defaultChecked={preferences.language === 'zh-CN'}/>简体中文</label>
+          <label><input type="radio" name="language" value="en-US" defaultChecked={preferences.language === 'en-US'}/>English</label>
+        </fieldset>
+        {workspace.current && <fieldset><legend>{t('工作区扫描深度', 'Workspace scan depth')}</legend>
+          {[0, 1, 2].map(depth => <button type="button" key={depth} aria-pressed={workspace.current?.depth === depth}
+            disabled={busy} onClick={() => {
+              const id = workspace.current?.id
+              if (id) void updateWorkspace(() => api.setDepth(id, depth))
+            }}>{depth}</button>)}
+        </fieldset>}
+        <fieldset><legend>{t('SVN 认证', 'SVN authentication')}</legend>
+          <button type="button" onClick={() => setModal('svnDefaultAccount')}>{t('默认 SVN 账号…', 'Default SVN account…')}</button>
+          {repo?.kind === 'svn' && <button type="button" onClick={() => setModal('svnRepositoryAccount')}>{t('当前项目 SVN 账号…', 'Current repository SVN account…')}</button>}
+        </fieldset>
+        <fieldset><legend>{t('旧版 v0.2.11', 'Legacy v0.2.11')}</legend>
+          <button type="button" onClick={() => void openPicker('profile')}>{t('导入工作区与偏好…', 'Import workspaces and preferences…')}</button>
+          <button type="button" onClick={() => void openPicker('aiCredentials')}>{t('导入 Windows AI 凭据…', 'Import Windows AI credentials…')}</button>
+          {repo?.kind === 'svn' && <button type="button" onClick={() => void openPicker('svnCredentials')}>{t('将旧 Windows SVN 账号导入当前项目…', 'Import old Windows SVN account for this repository…')}</button>}
+        </fieldset>
+        <div className="dialog-actions"><button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
+          <button className="primary" type="submit">{t('保存', 'Save')}</button></div>
+      </form>
+    </Dialog>}
+    {(modal === 'svnDefaultAccount' || (modal === 'svnRepositoryAccount' && repo?.kind === 'svn')) &&
+      <Dialog title={modal === 'svnDefaultAccount' ? t('默认 SVN 账号', 'Default SVN account') : t('当前项目 SVN 账号', 'Current repository SVN account')}
+        onClose={close} closeLabel={cancelLabel}>
+        <SvnAccount id={modal === 'svnRepositoryAccount' ? repo?.id : undefined} t={t} onSaved={close}/>
+      </Dialog>}
+    {modal === 'log' && <Dialog title={t('版本控制日志', 'Version control log')} onClose={close} closeLabel={cancelLabel}>
+      <div className="log">{log.map((item, index) => <p key={index}>
+        {new Date(item.time * 1000).toLocaleString(preferences.language)} · {item.kind.toUpperCase()} · {item.action} ·
+        {item.succeeded ? t(' 成功', ' Succeeded') : t(' 失败', ' Failed')}</p>)}
+        {!log.length && <p className="muted">{t('没有操作记录', 'No operations recorded')}</p>}</div>
+    </Dialog>}
+    {modal === 'compare' && <Dialog title={t('比较版本', 'Compare revisions')} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={showCompare}>
+        <label className="field">{t('基线 A', 'Base A')}<input name="base" required value={base}
+          onChange={event => setBase(event.target.value)}/></label>
+        <label className="field">{t('目标 B', 'Target B')}<input name="target" required value={target}
+          onChange={event => setTarget(event.target.value)}/></label>
+        {source?.path && <label><input type="checkbox" name="file"/> {t('仅比较所选文件', 'Compare only the selected file')} · {source.path}</label>}
+        <div className="dialog-actions"><button type="button" onClick={() => { setBase(target); setTarget(base) }}
+          disabled={!base || !target}>{t('交换 A/B', 'Swap A/B')}</button>
+          <button className="primary" type="submit">{t('比较', 'Compare')}</button></div>
+      </form>
+    </Dialog>}
+    {modal === 'tasks' && workspace.current && <Dialog title={t('本地任务与证据', 'Local tasks and evidence')} onClose={close} closeLabel={cancelLabel}>
+      <TaskList key={workspace.current.id} workspaceId={workspace.current.id} t={t}
+        onEvidence={id => void viewEvidence(id)} onError={report}/>
+    </Dialog>}
+    {(modal === 'hunks' || modal === 'restoreHunks' || editingLines) && canSelectHunks &&
+      <Dialog title={patchTitle} onClose={close} closeLabel={cancelLabel}>
+        <form onSubmit={event => {
+          event.preventDefault()
+          const selected = new FormData(event.currentTarget).getAll('patch').map(Number)
+          const sha256 = diff.sha256
+          if (!selected.length || !sha256) return
+          const paths = [source.path]
+          if (editingLines) {
+            void prepare({ type: 'editLines', operation: lineOperation, paths, lines: selected, sha256 })
+          } else if (modal === 'restoreHunks') {
+            void prepare({ type: 'restoreHunks', paths, hunks: selected, sha256 })
+          } else {
+            void prepare({ type: hunkAction, paths, hunks: selected })
+          }
+        }}>
+          <fieldset className="picker-list patch-choices"><legend>{source.path}</legend>
+            {patchChoices(diff.text, editingLines).slice(0, 1024).map(({ id, label }) =>
+              <label key={id} title={label}><input name="patch" type="checkbox" value={id}/> <code>{label.slice(0, 300)}</code></label>)}
+          </fieldset>
+          <div className="dialog-actions"><button className="primary" disabled={busy}>{t('核对选中变更', 'Review selection')}</button></div>
+        </form>
+      </Dialog>}
+    {(modal === 'commit' || modal === 'amend') && <Dialog title={actions[modal]} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={event => {
+        event.preventDefault()
+        const message = new FormData(event.currentTarget).get('message')
+        if (typeof message === 'string') void prepare({ type: modal,
+          paths: repo?.kind === 'git' ? staged.map(change => change.path) : selection, message })
+      }}>
+        <label className="field">{t('提交说明', 'Commit message')}<textarea name="message" required rows={6}/></label>
+        <div className="dialog-actions"><button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
+          <button className="primary" type="submit">{t('核对提交范围', 'Review commit scope')}</button></div>
+      </form>
+    </Dialog>}
+    {modal === 'gitRefs' && repo?.kind === 'git' && <Dialog title={t('Git 引用', 'Git references')} onClose={close} closeLabel={cancelLabel}>
+      <GitReferences key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
+        onHistory={branch => { close(); showHistory(undefined, branch) }}
+        branch={status.branch} version={status.version}/>
+    </Dialog>}
+    {modal === 'gitRemoteSettings' && repo?.kind === 'git' && <Dialog title={t('本地远端配置', 'Local remote configuration')} onClose={close} closeLabel={cancelLabel}>
+      <GitRemoteSettings key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'gitRemote' && repo?.kind === 'git' && <Dialog title={t('Git 远端与同步', 'Git remote and synchronization')} onClose={close} closeLabel={cancelLabel}>
+      <GitRemote key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'ignoredPaths' && repo && <Dialog title={t('忽略项', 'Ignored paths')} onClose={close} closeLabel={cancelLabel}>
+      <IgnoredPaths key={repo.id} id={repo.id} t={t}/>
+    </Dialog>}
+    {modal === 'svnRemoteStatus' && repo?.kind === 'svn' && <Dialog title={t('远端更新', 'Incoming changes')} onClose={close} closeLabel={cancelLabel}>
+      <SvnUpdates key={repo.id} id={repo.id} t={t}/>
+    </Dialog>}
+    {modal === 'gitHeadLog' && repo?.kind === 'git' && <Dialog title={t('HEAD 引用日志与恢复', 'HEAD reflog and recovery')} onClose={close} closeLabel={cancelLabel}>
+      <GitHeadLog key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'gitConflict' && repo && conflictPath && <Dialog title={t('Git 文件冲突', 'Git file conflict')} onClose={close} closeLabel={cancelLabel}>
+      <GitConflict key={repo.id + '/' + conflictPath} id={repo.id} path={conflictPath} t={t} busy={busy} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'gitStashes' && repo?.kind === 'git' && <Dialog title={t('Git 贮藏', 'Git stashes')} onClose={close} closeLabel={cancelLabel}>
+      <GitStashes key={repo.id} id={repo.id} t={t} canStashAll={Boolean(status.version && status.changes.length &&
+        !status.changes.some(change => change.conflicted))} paths={!staged.length && selection.every(path =>
+        trackedWorking.some(change => change.path === path && change.worktree === 'M' && !change.conflicted))
+        ? selection : []} onPrepare={action => void prepare(action)} onCompare={(base, target) => {
+          setBase(base); setTarget(target); setSource({ type: 'compare', base, target }); setFilePreview(false); close()
+        }}/>
+    </Dialog>}
+    {modal === 'svnProperties' && repo?.kind === 'svn' && <Dialog title={t('SVN 信息与属性', 'SVN information and properties')} onClose={close} closeLabel={cancelLabel}>
+      {svnPropertyPath === '.'
+        ? <SvnProperties id={repo.id} path="." t={t} onError={report} onPrepare={action => void prepare(action)}/>
+        : <SvnWorkingFile id={repo.id} path={svnPropertyPath} t={t} onError={report} onPrepare={action => void prepare(action)}/>}
+    </Dialog>}
+    {modal === 'svnBrowser' && repo?.kind === 'svn' && <Dialog title={t('浏览 SVN 仓库', 'Browse SVN repository')} onClose={close} closeLabel={cancelLabel}>
+      <SvnBrowser key={repo.id} id={repo.id} t={t} onExport={source => void openPicker(null, source)}/>
+    </Dialog>}
+    {modal === 'svnUpdate' && repo?.kind === 'svn' && <Dialog title={actions.svnUpdate} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={event => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        const paths = String(data.get('paths')).split('\n').filter(Boolean)
+        void prepare({ type: 'svnUpdate', paths, target: String(data.get('target')) })
+      }}>
+        <label className="field">{t('目标修订号', 'Target revision')}
+          <input name="target" required inputMode="numeric" pattern="[0-9]+" maxLength={18}/>
+        </label>
+        <label className="field">{t('未修改的受控文件路径，每行一项（最多 16 项）', 'Clean tracked file paths, one per line (up to 16)')}
+          <textarea name="paths" required rows={6} maxLength={16384} defaultValue={source?.path ?? ''}/>
+        </label>
+        <div className="dialog-actions"><button type="submit">{t('核对更新范围…', 'Review update scope…')}</button></div>
+      </form>
+    </Dialog>}
+    {modal === 'svnChangelist' && repo?.kind === 'svn' && <Dialog title={actions.svnChangelist} onClose={close} closeLabel={cancelLabel}>
+      <ul className="confirmation">
+        {svnSelected.map(change => <li key={change.path}>{change.path}{change.changelist && ` · ${change.changelist}`}</li>)}
+      </ul>
+      <form onSubmit={event => {
+        event.preventDefault()
+        const name = String(new FormData(event.currentTarget).get('name'))
+        void prepare({ type: 'svnChangelist', paths: selection, name })
+      }}>
+        <label className="field">{t('变更列表名称', 'Changelist name')}<input name="name" required maxLength={128}/></label>
+        <div className="dialog-actions">
+          <button type="button" disabled={!svnSelected.every(change => change.changelist)} onClick={() =>
+            void prepare({ type: 'svnChangelist', paths: selection, name: null })}>
+            {t('从列表移出…', 'Remove from list…')}
+          </button>
+          <button type="submit">{t('分配到列表…', 'Assign to list…')}</button>
+        </div>
+      </form>
+    </Dialog>}
+    {modal === 'revision' && revision && repo && <Dialog title={t('版本详情', 'Revision details')} onClose={close} closeLabel={cancelLabel}>
+      <RevisionPanel id={repo.id} item={revision} kind={repo.kind} t={t} onError={report}
+        onReverseFile={(path, change) => void prepare({ type: 'svnReverseFile', path, change })}
+        onBrowseTree={() => setModal('gitTree')} onCompare={(base, target, path) => {
+        setBase(base); setTarget(target); setSource({ type: 'compare', base, target, path }); setFilePreview(false); close()
+      }}/>
+    </Dialog>}
+    {modal === 'gitTree' && revision && repo?.kind === 'git' && <Dialog title={t('Git 文件树', 'Git file tree')} onClose={close} closeLabel={cancelLabel}>
+      <GitTree key={repo.id + '/' + revision.id} id={repo.id} revision={revision.id} t={t}
+        onExport={source => void openPicker(null, source)}/>
+    </Dialog>}
+    {approval && <Dialog title={approval.action.type === 'gitSync'
+      ? gitSyncTitle(approval.action.operation, t)
+      : approval.action.type === 'editLines'
+      ? lineActionTitle(approval.action.operation)
+      : approval.action.type === 'svnLock'
+        ? (approval.action.unlock ? t('解锁 SVN 文件', 'Unlock SVN file') : t('锁定 SVN 文件', 'Lock SVN file'))
+        : actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
+      <div className="confirmation">
+        <p>{approval.repository}</p>
+        <code>{approval.branch && `${approval.branch} · `}{approval.version || t('尚无提交', 'No commits yet')}</code>
+        {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
+        {approval.action.type === 'restoreHistoricalFile' && <>
+          <p>{t('将历史版本恢复为未暂存的工作区更改。', 'Restore the historical version as an unstaged change.')}</p>
+          <p><code>{approval.action.path}</code></p>
+          <p>{t('来源提交', 'Source commit')} <code>{approval.action.source}</code></p>
+          <p>SHA-256 <code>{approval.action.sha256}</code></p>
+        </>}
+        {approval.action.type === 'chooseConflictSide' && <>
+          <p>{t('用该版本覆盖工作文件。核对内容后可暂存以解决冲突。', 'Replace the working file with this version. Review its contents and stage the file to resolve the conflict.')}</p>
+          <p><code>{approval.action.path}</code></p>
+          <p>{approval.action.side === 'ours' ? t('当前侧', 'Current side') : t('传入侧', 'Incoming side')} <code>{approval.action.object}</code></p>
+        </>}
+        {approval.action.type === 'resolveGitConflict' && <>
+          <p><code>{approval.action.path}</code></p>
+          {approval.action.resolution.type === 'delete' ? <>
+            <p>{approval.action.resolution.side === 'ours' ? t('当前侧已删除文件。', 'The current side deleted the file.')
+              : t('传入侧已删除文件。', 'The incoming side deleted the file.')}</p>
+            <p>{t('删除所列工作文件。单独暂存该路径才会在 Git 中记录删除。', 'Delete the listed working file. Stage this path separately to record the deletion in Git.')}</p>
+          </> : <>
+            <p>{t('以以下内容替换工作文件。请单独暂存该文件以解决冲突。', 'Replace the working file with this content. Stage it separately to resolve the conflict.')}</p>
+            {approval.conflict?.format && <p>{approval.conflict.format.encoding} · {approval.conflict.format.lineEnding}</p>}
+            <pre className="approved-patch">{approval.action.resolution.text || t('空文件', 'Empty file')}</pre>
+          </>}
+          {approval.conflict && <p>{t('工作文件 SHA-256', 'Working file SHA-256')} <code>{approval.conflict.workingSha256}</code></p>}
+        </>}
+        {approval.action.type === 'stopTracking' && <p>{t('保留磁盘上的文件，并在 Git 暂存区记录删除。',
+          'Keep the files on disk and stage their removal from Git.')}</p>}
+        {approval.action.type === 'stashSelected' && <>
+          <p>{t('保存所选文件的改动，并将这些工作文件还原到当前提交。', 'Save the selected edits and restore these working files to the current commit.')}</p>
+          <pre>{approval.action.message}</pre>
+        </>}
+        {approval.action.type === 'stashAll' && <>
+          <p>{t('保存下列改动，并清理暂存区和工作树中的这些改动。', 'Save the changes below and remove them from the index and working tree.')}</p>
+          <p>{approval.action.includeUntracked ? t('包含未跟踪文件。', 'Includes untracked files.')
+            : t('保留未跟踪文件。', 'Keeps untracked files.')}</p>
+          <pre>{approval.action.message}</pre>
+        </>}
+        {'stash' in approval.action && <>
+          <p><code>{`stash@{${approval.action.stash.entry}} · ${approval.action.stash.revision}`}</code></p>
+          <pre>{approval.action.stash.subject}</pre>
+          {approval.action.type === 'applyStash' && <p>{t('应用贮藏并保留条目。', 'Apply the stash and keep the entry.')}</p>}
+          {approval.action.type === 'popStash' && <p>{t('应用成功后删除该条目。失败或冲突时保留。', 'Remove this entry after a successful apply. Keep it on failure or conflict.')}</p>}
+          {'restoreIndex' in approval.action && <p>{approval.action.restoreIndex
+            ? t('恢复原暂存区状态。', 'Restore the original index state.')
+            : t('按 Git 默认方式应用工作树改动。贮藏时的暂存区状态需要单独勾选恢复。', 'Apply working-tree changes with Git defaults. Enable Restore index to restore the saved index state.')}</p>}
+          {approval.action.type === 'dropStash' && <p>{t('从贮藏列表删除该条目。', 'Remove this entry from the stash list.')}</p>}
+          {approval.action.type === 'renameStash' && <pre>{approval.action.message}</pre>}
+        </>}
+        {'revision' in approval.action && <p><code>{
+          approval.action.type === 'createAnnotatedTag' || ('kind' in approval.action && approval.action.kind === 'tag')
+            ? 'refs/tags/' : 'refs/heads/'
+        }{approval.action.name} · {approval.action.revision}</code></p>}
+        {approval.action.type === 'createAnnotatedTag' && <pre>{approval.action.message}</pre>}
+        {approval.action.type === 'pinBranch' && <p>
+          {approval.action.pinned ? t('固定分支', 'Pin branch') : t('取消固定分支', 'Unpin branch')}{' '}
+          <code>{approval.action.reference.name} · {approval.action.reference.revision}</code>
+        </p>}
+        {approval.action.type === 'trackBranch' && <>
+          <p>{t('新本地分支', 'New local branch')} <code>refs/heads/{approval.action.name}</code></p>
+          <p>{t('跟踪来源', 'Tracking source')} <code>{approval.action.upstream.name} · {approval.action.upstream.revision}</code></p>
+        </>}
+        {approval.action.type === 'fastForwardBranch' && <p>
+          {t('将当前分支快进到', 'Fast-forward the current branch to')}{' '}
+          <code>{approval.action.upstream.name} · {approval.action.upstream.revision}</code>
+        </p>}
+        {approval.action.type === 'configureRemote' && <p>
+          {approval.action.edit.type === 'add' ? t('新增配置', 'Add configuration')
+            : approval.action.edit.type === 'rename' ? t('重命名配置', 'Rename configuration')
+              : t('删除配置', 'Remove configuration')}{' '}
+          <code>{approval.action.edit.name}
+            {approval.action.edit.type === 'rename' && ` → ${approval.action.edit.newName}`}
+            {approval.action.edit.type === 'add' && ` · ${approval.action.edit.endpoint}`}
+          </code>
+        </p>}
+        {approval.action.type === 'renameBranch' &&
+          <p>{t('新引用', 'New reference')} <code>refs/heads/{approval.action.newName}</code></p>}
+        {approval.action.type === 'setUpstream' && (approval.action.upstream
+          ? <p>{t('新上游', 'New upstream')} <code>{approval.action.upstream.name} · {approval.action.upstream.revision}</code></p>
+          : <p>{t('移除此分支的上游设置', 'Remove this branch’s upstream')}</p>)}
+        {approval.action.type === 'gitSync' && <>
+          <GitRemoteDetails state={approval.action.state} t={t}/>
+          {approval.action.operation === 'fetch' && <p>{t('下载 Git 对象并更新所列本地跟踪引用。', 'Download Git objects and update the listed local tracking reference.')}</p>}
+          {approval.action.operation === 'pullFastForward' && <p>{t('将当前分支、暂存区和下列工作文件快进到所列远端提交。', 'Fast-forward the current branch, index and listed working files to the remote commit.')}</p>}
+          {approval.action.operation === 'pullRebase' && <p>{t('将共同祖先之后的本地提交重新应用到所列远端提交，重写本地提交 ID，已被包含的空变更可能跳过，并更新暂存区与下列工作文件。', 'Replay local commits after the common ancestor onto the remote commit, rewriting commit IDs, possibly dropping already-integrated empty changes, and updating the index and listed working files.')}</p>}
+          {approval.action.operation === 'push' && <p>{t('将当前提交及其可达对象推送到所列远端分支，并允许更新对应的本地跟踪引用，仅允许快进。', 'Push the current commit and its reachable objects to the listed remote branch and allow its tracking ref to update, fast-forward only.')}</p>}
+        </>}
+        {approval.action.type === 'gitHistory' && <>
+          <p>{approval.action.operation === 'cherryPick'
+            ? t('将所选完整提交拣选到当前分支。', 'Cherry-pick the selected full commit onto the current branch.')
+            : approval.action.operation === 'revertCommit'
+              ? t('创建一个反转所选完整提交的新提交。', 'Create a new commit that reverts the selected full commit.')
+              : t('将当前分支、暂存区和工作区重置到所选完整提交。', 'Reset the current branch, index, and worktree to the selected full commit.')}</p>
+          <p>{t('目标提交', 'Target commit')} <code>{approval.action.target}</code></p>
+          {approval.action.operation === 'resetHard' && <>
+            <p className="warning">{t('硬重置会丢失下列受控工作区文件内容。此操作不可由 DevWorkbench 自动恢复。', 'Hard reset discards the contents of the controlled worktree files listed below. DevWorkbench will not restore this operation automatically.')}</p>
+            <label><input type="checkbox" checked={hardResetConfirmed} onChange={event => setHardResetConfirmed(event.target.checked)}/>
+              {t('我已核对丢失范围并明确确认硬重置', 'I reviewed the loss scope and explicitly confirm the hard reset')}</label>
+          </>}
+        </>}
+        {approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
+        {approval.action.type === 'svnIgnore' && <>
+          <p><code>./ · svn:ignore</code></p>
+          {approval.action.value === null ? <p>{t('删除此属性', 'Remove this property')}</p> : <pre>{approval.action.value}</pre>}
+        </>}
+        {approval.action.type === 'svnChangelist' && <p>{
+          approval.action.name ?? t('从当前变更列表移出', 'Remove from current changelist')
+        }</p>}
+        {approval.action.type === 'svnUpdate' && <p>{t('目标修订', 'Target revision')} <code>r{approval.action.target}</code></p>}
+        {approval.action.type === 'svnReverseFile' && <>
+          <p><code>r{approval.action.change} · {approval.action.path}</code></p>
+          <p>{t('反向差异将写到这个工作文件，提交需另行确认。', 'Apply the reverse diff to this working file. Committing it requires a separate confirmation.')}</p>
+        </>}
+        {approval.action.type === 'svnCleanup' && <p>{t('清理当前工作副本的管理锁，保留未跟踪和忽略的文件。', 'Clear administrative locks in this working copy and keep unversioned and ignored files.')}</p>}
+        {approval.action.type === 'svnLock' && <p>{t('文件工作修订', 'Working file revision')} <code>r{approval.action.workingRevision}</code></p>}
+        {(approval.action.type === 'commit' || approval.action.type === 'amend') && <pre>{approval.action.message}</pre>}
+        {approval.patch && <pre className="approved-patch">{approval.patch}</pre>}
+      </div>
+      <div className="dialog-actions"><button onClick={() => setApproval(null)}>{t('取消', 'Cancel')}</button>
+        <button className="primary" disabled={busy || (approval.action.type === 'gitHistory' && approval.action.operation === 'resetHard' && !hardResetConfirmed)} onClick={() => void execute()}>{t('确认执行', 'Confirm operation')}</button></div>
+    </Dialog>}
+    {modal === 'repositories' && <Dialog title={t('快速切换仓库', 'Switch repository')} onClose={close} closeLabel={cancelLabel}>
+      <RepositoryChooser repositories={workspace.repositories} current={repoId} t={t}
+        onChoose={item => { chooseRepository(item); close() }}/>
+    </Dialog>}
+    {modal === 'updates' && <Dialog title={t('应用更新', 'Application updates')} onClose={close} closeLabel={cancelLabel}>
+      <UpdatePanel t={t} onError={report}/>
+    </Dialog>}
+    {modal === 'ai' && workspace.current &&
+      <Dialog title={t('AI 审查与报告', 'AI review and reports')} onClose={close} closeLabel={cancelLabel}>
+        <AiPanel key={workspace.current.id} t={t} onError={report} onExport={(workspaceId, id) => void openPicker(null, { type: 'aiResult', workspaceId, id })} workspaceId={workspace.current.id} repositoryId={repo?.id}
+          repositories={workspace.repositories}
+          comparison={!reviewFolder && repo && source?.type === 'compare' ? { ...source, type: 'historicalReview', repositoryId: repo.id } : undefined}
+          reviewPaths={reviewFolder ? (reviewFolder.staged ? staged : working)
+            .filter(change => change.path.startsWith(reviewFolder.path + '/'))
+            .map(change => ({ path: change.path, staged: reviewFolder.staged })) : [
+            ...selection.map(path => ({ path, staged: false })),
+            ...indexSelection.map(path => ({ path, staged: true })),
+          ]}/>
+      </Dialog>}
+    {error && <Dialog title={t('操作失败', 'Operation failed')} onClose={() => setError('')} closeLabel={cancelLabel}>
+      <p className="error-text" role="alert">{error}</p>
+      <div className="dialog-actions"><button className="primary" onClick={() => setError('')}>{t('确定', 'OK')}</button></div>
+    </Dialog>}
+  </div>
+}
