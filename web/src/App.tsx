@@ -7,13 +7,13 @@ import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
 import { GitReferences, RevisionPanel, SvnProperties } from './RepositoryPanel'
-import type { DiffLayout } from './diff'
+import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'revision' | null
+type ModalState = 'picker' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'svnProperties' | 'svnChangelist' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -377,6 +377,8 @@ export function App() {
     stage: t('暂存所选', 'Stage selected'), unstage: t('取消暂存', 'Unstage selected'),
     stageHunks: t('暂存所选差异块', 'Stage selected hunks'),
     unstageHunks: t('取消暂存所选差异块', 'Unstage selected hunks'),
+    restoreHunks: t('还原工作区所选差异块', 'Restore selected worktree hunks'),
+    editLines: t('应用所选差异行', 'Apply selected diff lines'),
     restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
@@ -391,7 +393,16 @@ export function App() {
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
   const hunkAction = source?.type === 'index' ? 'unstageHunks' : 'stageHunks'
   const canSelectHunks = repo?.kind === 'git' && source && source.type !== 'compare' && !filePreview
-    && diff && /(^|\n)@@ -/.test(diff.text)
+    && diff?.sha256 && /^diff --git /u.test(diff.text) && /^@@ -/mu.test(diff.text)
+  const editingLines = modal === 'lines' || modal === 'restoreLines'
+  function lineActionTitle(operation: 'stage' | 'unstage' | 'restore') {
+    if (operation === 'stage') return t('暂存所选行', 'Stage selected lines')
+    if (operation === 'unstage') return t('取消暂存所选行', 'Unstage selected lines')
+    return t('还原工作区所选行', 'Restore selected worktree lines')
+  }
+  const lineOperation = modal === 'restoreLines' ? 'restore' : source?.type === 'index' ? 'unstage' : 'stage'
+  const patchTitle = editingLines ? lineActionTitle(lineOperation)
+    : modal === 'restoreHunks' ? actions.restoreHunks : actions[hunkAction]
 
   return <div className="workbench" onClick={event => {
     if (menu && event.target instanceof Element && !event.target.closest('.menu-bar')) setMenu('')
@@ -537,6 +548,13 @@ export function App() {
             {source?.path && <button aria-pressed={filePreview} onClick={() => setFilePreview(!filePreview)}>
               {t('文件预览', 'File preview')}</button>}
             {canSelectHunks && <button disabled={busy} onClick={() => setModal('hunks')}>{actions[hunkAction]}…</button>}
+            {canSelectHunks && <button disabled={busy} onClick={() => setModal('lines')}>
+              {lineActionTitle(source.type === 'index' ? 'unstage' : 'stage')}…
+            </button>}
+            {canSelectHunks && source.type === 'worktree' && <>
+              <button disabled={busy} onClick={() => setModal('restoreHunks')}>{t('还原所选块…', 'Restore hunks…')}</button>
+              <button disabled={busy} onClick={() => setModal('restoreLines')}>{t('还原所选行…', 'Restore lines…')}</button>
+            </>}
             {!filePreview && source && diff?.sha256 && /^(diff --git |Index: )/.test(diff.text) &&
               <button disabled={busy} onClick={() => {
                 if (diff.sha256) void openPicker(null, { type: 'patch', repositoryId: repo.id, source, sha256: diff.sha256 })
@@ -644,18 +662,27 @@ export function App() {
         </div>)}
       </div>
     </Dialog>}
-    {modal === 'hunks' && canSelectHunks &&
-      <Dialog title={actions[hunkAction]} onClose={close} closeLabel={cancelLabel}>
+    {(modal === 'hunks' || modal === 'restoreHunks' || editingLines) && canSelectHunks &&
+      <Dialog title={patchTitle} onClose={close} closeLabel={cancelLabel}>
         <form onSubmit={event => {
           event.preventDefault()
-          const hunks = new FormData(event.currentTarget).getAll('hunk').map(Number)
-          if (hunks.length) void prepare({ type: hunkAction, paths: [source.path], hunks })
+          const selected = new FormData(event.currentTarget).getAll('patch').map(Number)
+          const sha256 = diff.sha256
+          if (!selected.length || !sha256) return
+          const paths = [source.path]
+          if (editingLines) {
+            void prepare({ type: 'editLines', operation: lineOperation, paths, lines: selected, sha256 })
+          } else if (modal === 'restoreHunks') {
+            void prepare({ type: 'restoreHunks', paths, hunks: selected, sha256 })
+          } else {
+            void prepare({ type: hunkAction, paths, hunks: selected })
+          }
         }}>
-          <fieldset className="picker-list"><legend>{source.path}</legend>
-            {diff.text.split('\n').filter(line => line.startsWith('@@ -')).slice(0, 1024).map((line, index) =>
-              <label key={index}><input name="hunk" type="checkbox" value={index + 1}/> <code>{line.slice(0, 200)}</code></label>)}
+          <fieldset className="picker-list patch-choices"><legend>{source.path}</legend>
+            {patchChoices(diff.text, editingLines).slice(0, 1024).map(({ id, label }) =>
+              <label key={id} title={label}><input name="patch" type="checkbox" value={id}/> <code>{label.slice(0, 300)}</code></label>)}
           </fieldset>
-          <div className="dialog-actions"><button className="primary" disabled={busy}>{t('核对选中差异块', 'Review selected hunks')}</button></div>
+          <div className="dialog-actions"><button className="primary" disabled={busy}>{t('核对选中变更', 'Review selection')}</button></div>
         </form>
       </Dialog>}
     {(modal === 'commit' || modal === 'amend') && <Dialog title={actions[modal]} onClose={close} closeLabel={cancelLabel}>
@@ -701,7 +728,8 @@ export function App() {
         setBase(base); setTarget(target); setSource({ type: 'compare', base, target, path }); setFilePreview(false); close()
       }}/>
     </Dialog>}
-    {approval && <Dialog title={actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
+    {approval && <Dialog title={approval.action.type === 'editLines'
+      ? lineActionTitle(approval.action.operation) : actions[approval.action.type]} onClose={() => setApproval(null)} closeLabel={cancelLabel}>
       <div className="confirmation">
         <p>{approval.repository}</p>
         <code>{approval.version || t('尚无提交', 'No commits yet')}</code>

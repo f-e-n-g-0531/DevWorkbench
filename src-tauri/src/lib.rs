@@ -1,5 +1,6 @@
 mod ai;
 mod export;
+mod git_patch;
 mod migration;
 mod preview;
 mod repository;

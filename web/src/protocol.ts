@@ -56,6 +56,8 @@ export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
+  | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }
+  | { type: 'editLines'; operation: 'stage' | 'unstage' | 'restore'; paths: string[]; lines: number[]; sha256: string }
   | { type: 'createReference' | 'deleteReference'; kind: RefKind; name: string; revision: string }
   | { type: 'switchBranch'; name: string; revision: string }
   | { type: 'svnIgnore'; value: string | null }

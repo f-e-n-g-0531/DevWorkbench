@@ -147,6 +147,17 @@ pub enum WriteAction {
         paths: Vec<String>,
         hunks: Vec<usize>,
     },
+    RestoreHunks {
+        paths: Vec<String>,
+        hunks: Vec<usize>,
+        sha256: String,
+    },
+    EditLines {
+        paths: Vec<String>,
+        lines: Vec<usize>,
+        operation: LineOperation,
+        sha256: String,
+    },
     RestoreWorktree {
         paths: Vec<String>,
     },
@@ -190,6 +201,14 @@ pub enum WriteAction {
     },
 }
 
+#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum LineOperation {
+    Stage,
+    Unstage,
+    Restore,
+}
+
 impl WriteAction {
     fn label(&self) -> &'static str {
         match self {
@@ -197,6 +216,12 @@ impl WriteAction {
             Self::Unstage { .. } => "unstage",
             Self::StageHunks { .. } => "stageHunks",
             Self::UnstageHunks { .. } => "unstageHunks",
+            Self::RestoreHunks { .. } => "restoreHunks",
+            Self::EditLines { operation, .. } => match operation {
+                LineOperation::Stage => "stageLines",
+                LineOperation::Unstage => "unstageLines",
+                LineOperation::Restore => "restoreLines",
+            },
             Self::RestoreWorktree { .. } => "restoreWorktree",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
@@ -217,6 +242,8 @@ impl WriteAction {
             | Self::Unstage { paths }
             | Self::StageHunks { paths, .. }
             | Self::UnstageHunks { paths, .. }
+            | Self::RestoreHunks { paths, .. }
+            | Self::EditLines { paths, .. }
             | Self::RestoreWorktree { paths }
             | Self::Add { paths }
             | Self::Revert { paths }
@@ -1320,12 +1347,23 @@ impl Workbench {
                 (Kind::Git, WriteAction::Unstage { .. }) => {
                     !change.untracked && change.index != " " && !change.conflicted
                 }
-                (Kind::Git, WriteAction::StageHunks { .. }) => {
-                    !change.conflicted && !change.untracked && change.worktree == "M"
-                }
-                (Kind::Git, WriteAction::UnstageHunks { .. }) => {
-                    !change.conflicted && !change.untracked && change.index == "M"
-                }
+                (
+                    Kind::Git,
+                    WriteAction::StageHunks { .. }
+                    | WriteAction::RestoreHunks { .. }
+                    | WriteAction::EditLines {
+                        operation: LineOperation::Stage | LineOperation::Restore,
+                        ..
+                    },
+                ) => !change.conflicted && !change.untracked && change.worktree == "M",
+                (
+                    Kind::Git,
+                    WriteAction::UnstageHunks { .. }
+                    | WriteAction::EditLines {
+                        operation: LineOperation::Unstage,
+                        ..
+                    },
+                ) => !change.conflicted && !change.untracked && change.index == "M",
                 (Kind::Git, WriteAction::RestoreWorktree { .. }) => {
                     if change.untracked
                         || !matches!(change.worktree.as_str(), "M" | "D")
@@ -1393,9 +1431,14 @@ impl Workbench {
         if root_property_commit(action) {
             return Ok(Some(self.svn_root_property_patch(repo)?));
         }
-        let (paths, hunks, staged) = match action {
-            WriteAction::StageHunks { paths, hunks } => (paths, hunks, false),
-            WriteAction::UnstageHunks { paths, hunks } => (paths, hunks, true),
+        let (paths, staged) = match action {
+            WriteAction::StageHunks { paths, .. } | WriteAction::RestoreHunks { paths, .. } => {
+                (paths, false)
+            }
+            WriteAction::UnstageHunks { paths, .. } => (paths, true),
+            WriteAction::EditLines {
+                paths, operation, ..
+            } => (paths, matches!(operation, LineOperation::Unstage)),
             _ => return Ok(None),
         };
         let [path] = paths.as_slice() else {
@@ -1407,7 +1450,29 @@ impl Workbench {
         }
         args.extend(["--", path]);
         let raw = self.git(repo, &args, MAX_TEXT)?;
-        select_patch_hunks(&raw, hunks).map(Some)
+        let expected = match action {
+            WriteAction::RestoreHunks { sha256, .. } | WriteAction::EditLines { sha256, .. } => {
+                Some(sha256)
+            }
+            _ => None,
+        };
+        if expected.is_some_and(|hash| *hash != format!("{:x}", Sha256::digest(&raw))) {
+            return Err("The reviewed diff has changed".into());
+        }
+        match action {
+            WriteAction::StageHunks { hunks, .. }
+            | WriteAction::UnstageHunks { hunks, .. }
+            | WriteAction::RestoreHunks { hunks, .. } => select_patch_hunks(&raw, hunks).map(Some),
+            WriteAction::EditLines {
+                lines, operation, ..
+            } => crate::git_patch::select_lines(
+                &raw,
+                lines,
+                !matches!(operation, LineOperation::Stage),
+            )
+            .map(Some),
+            _ => Err("Unsupported patch operation".into()),
+        }
     }
 
     fn apply_selection_patch(
@@ -1421,9 +1486,25 @@ impl Workbench {
         file.write_all(patch)
             .map_err(|_| "Cannot save the approved patch")?;
         let path = display_path(file.path());
-        let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
-        if matches!(action, WriteAction::UnstageHunks { .. }) {
+        let mut args = vec!["apply", "--whitespace=nowarn"];
+        if !matches!(
+            action,
+            WriteAction::RestoreHunks { .. }
+                | WriteAction::EditLines {
+                    operation: LineOperation::Restore,
+                    ..
+                }
+        ) {
+            args.push("--cached");
+        }
+        if matches!(
+            action,
+            WriteAction::UnstageHunks { .. } | WriteAction::RestoreHunks { .. }
+        ) {
             args.push("--reverse");
+        }
+        if matches!(action, WriteAction::EditLines { .. }) {
+            args.push("--unidiff-zero");
         }
         args.extend(["--", &path]);
         self.git(repo, &args, MAX_TEXT)?;
@@ -2866,5 +2947,106 @@ pub(crate) mod tests {
                 .is_empty()
         );
         assert_eq!(fs::read_to_string(file).unwrap(), changed);
+    }
+
+    #[test]
+    fn git_applies_selected_lines_to_the_approved_side_only() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        run_fixture("git", &root, &["init"]);
+        run_fixture("git", &root, &["config", "user.name", "Fixture"]);
+        run_fixture(
+            "git",
+            &root,
+            &["config", "user.email", "fixture@invalid.local"],
+        );
+        let path = "line edits.txt";
+        let file = root.join(path);
+        let original = (0..40).map(|i| format!("line {i}\n")).collect::<String>();
+        fs::write(&file, &original).unwrap();
+        run_fixture("git", &root, &["add", "--", path]);
+        run_fixture("git", &root, &["commit", "-m", "fixture"]);
+        let changed = original
+            .replace("line 2\n", "near the start\n")
+            .replace("line 37\n", "near the end\n");
+        fs::write(&file, &changed).unwrap();
+        let wb = Workbench::open(&fixture.path().join("data")).unwrap();
+        let opened = wb.open_workspace(&root).unwrap();
+        let id = &opened.repositories[0].id;
+        let worktree = DiffSource::Worktree { path: path.into() };
+        let index = DiffSource::Index { path: path.into() };
+        let choose = |operation, markers: &[&str]| {
+            let diff = wb
+                .diff(
+                    id,
+                    if matches!(operation, LineOperation::Unstage) {
+                        &index
+                    } else {
+                        &worktree
+                    },
+                )
+                .unwrap();
+            let lines = diff
+                .text
+                .lines()
+                .enumerate()
+                .filter_map(|(i, line)| markers.contains(&line).then_some(i + 1))
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), markers.len(), "{}", diff.text);
+            WriteAction::EditLines {
+                paths: vec![path.into()],
+                operation,
+                lines,
+                sha256: diff.sha256.unwrap(),
+            }
+        };
+        let stage = choose(
+            LineOperation::Stage,
+            &["+near the start", "-line 37", "+near the end"],
+        );
+        fs::write(
+            &file,
+            changed.replace("near the end", "edited since display"),
+        )
+        .unwrap();
+        assert!(wb.prepare_write(id, stage.clone()).is_err());
+        fs::write(&file, &changed).unwrap();
+        stage_or_commit(&wb, id, stage);
+        let cached = wb.diff(id, &index).unwrap().text;
+        assert!(cached.contains("+near the start"));
+        assert!(!cached.contains("-line 2"));
+        assert!(cached.contains("-line 37\n+near the end"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), changed);
+
+        stage_or_commit(
+            &wb,
+            id,
+            choose(LineOperation::Unstage, &["-line 37", "+near the end"]),
+        );
+        let index_after = wb.diff(id, &index).unwrap().text;
+        assert!(index_after.contains("+near the start"));
+        assert!(!index_after.contains("near the end"));
+        stage_or_commit(&wb, id, choose(LineOperation::Restore, &["-line 2"]));
+        let partial = fs::read_to_string(&file).unwrap();
+        assert!(partial.contains("line 2\nnear the start"));
+        assert!(partial.contains("near the end"));
+        assert_eq!(wb.diff(id, &index).unwrap().text, index_after);
+
+        let diff = wb.diff(id, &worktree).unwrap();
+        stage_or_commit(
+            &wb,
+            id,
+            WriteAction::RestoreHunks {
+                paths: vec![path.into()],
+                hunks: vec![1],
+                sha256: diff.sha256.unwrap(),
+            },
+        );
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            original.replace("line 2\n", "line 2\nnear the start\n")
+        );
+        assert_eq!(wb.diff(id, &index).unwrap().text, index_after);
     }
 }
