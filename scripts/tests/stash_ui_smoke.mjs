@@ -153,6 +153,10 @@ try {
     await click(t('返回列表', 'Back to list'))
     assert.equal(await evalPage(`window.smokeCalls.some(([method]) => ['prepare_ai', 'execute_ai', 'submit_capture'].includes(method))`), false)
     console.log(`${language} ${theme} legacy archive: destination, explicit import, paging, digest, text-only preview`)
+    await evalPage(`document.querySelector('dialog[open] > header button').click()`)
+    await until(async () => !(await dialogName()))
+    await checkPaths({ t, click, evalPage, send })
+    console.log(`${language} ${theme} paths: Git/SVN, keyboard, selection, context dialog, focus, denied write, history`)
   }
   await checkTheme({ language: 'zh-CN', theme: 'dark', menu: '贮藏…', open: 'Git 贮藏',
     action: '弹出…', dialog: '弹出 Git 贮藏', cancel: '取消', actionType: 'popStash' })
@@ -176,15 +180,30 @@ try {
 
 function mock(theme, language) {
   window.smokeCalls = []
+  window.copiedPaths = []
+  Object.defineProperty(navigator, 'clipboard', { value: {
+    async writeText(text) {
+      if (window.denyCopy) throw new Error('Clipboard unavailable')
+      window.copiedPaths.push(text)
+    },
+  } })
   window.__TAURI_INTERNALS__ = { invoke: async (method, args) => {
     window.smokeCalls.push([method, args])
     const repository = { id: 'fixture-repo', kind: 'git', name: 'fixture', path: 'C:/fixture/repo' }
+    const svn = { id: 'fixture-svn', kind: 'svn', name: 'svn fixture', path: 'C:/fixture/svn' }
+    const change = (path, staged = false) => ({ path, index: staged ? 'M' : ' ', worktree: staged ? ' ' : 'M',
+      untracked: false, conflicted: false })
     const status = { branch: 'main', version: 'a'.repeat(40),
-      changes: [{ path: 'working.txt', index: ' ', worktree: 'M', untracked: false, conflicted: false }] }
+      changes: [change('working.txt'), change('src/示例.txt'), change('src/extra.txt'), change('index.txt', true)] }
     if (method === 'preferences') return { theme, language }
     if (method === 'workspace_state') return { current: { id: 'ws', path: 'C:/fixture', availability: 'available', depth: 1 },
-      repositories: [repository], recent: [], scanLimited: false }
-    if (method === 'repository_status') return status
+      repositories: [repository, svn], recent: [], scanLimited: false }
+    if (method === 'repository_status') return args.id === svn.id
+      ? { branch: 'trunk', version: '42', changes: [change('svn.txt')] } : status
+    if (method === 'repository_history') return [{ id: args.id === svn.id ? '42' : status.version,
+      author: 'fixture', date: '2026-01-01', message: 'Fixture history' }]
+    if (method === 'revision_details') return { parents: [], files: [{ path: 'old/previous.txt', action: 'M' }] }
+    if (method === 'repository_diff') return { text: 'fixture diff', encoding: 'UTF-8' }
     if (method === 'browse_directory') return { id: 'copy', location: 'C:/copy', entries: [], hasParent: false, truncated: false }
     if (method === 'import_legacy') return { documents: 3, tasks: 0, snapshots: 0, evidence: 0, skippedArtifacts: 0, unboundSnapshots: 0 }
     if (method === 'legacy_archive' && args.workspaceId === 'ws') {
@@ -199,6 +218,97 @@ function mock(theme, language) {
     if (method === 'execute_write') return
     throw new Error(`Unexpected fixture command: ${method}`)
   } }
+}
+
+async function checkPaths({ t, click, evalPage, send }) {
+  const row = path => `document.querySelector('.change-row button[title="${path}"]')`
+  const dialog = `document.querySelector('.path-dialog[open]')`
+  const relative = t('复制相对路径', 'Copy relative paths')
+  const full = t('复制完整路径', 'Copy full paths')
+  const pathAction = text => click(text, '.path-dialog[open] button')
+  const escape = async () => {
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await until(() => evalPage(`!${dialog}`))
+  }
+  const key = (path, modifiers) => evalPage(`!${row(path)}.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'c', bubbles: true, cancelable: true, ${modifiers} }))`)
+  const expected = []
+  const copied = async value => {
+    expected.push(value)
+    await until(() => evalPage(`!${dialog}`))
+    assert.deepEqual(await evalPage('window.copiedPaths'), expected)
+  }
+  await until(() => evalPage(`!!${row('working.txt')}`))
+  assert(await evalPage(`!${row('working.txt')}.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))`))
+  await until(() => evalPage(`!!${dialog}`))
+  await pathAction(relative)
+  await copied('working.txt')
+  for (const path of ['src/示例.txt', 'working.txt']) {
+    await evalPage(`document.querySelector('.change-row input[aria-label="${path}"]').click()`)
+  }
+  assert(await key('working.txt', 'ctrlKey:true, shiftKey:true'))
+  await copied('C:\\fixture\\repo\\working.txt\r\nC:\\fixture\\repo\\src\\示例.txt')
+  assert(await key('src/extra.txt', 'metaKey:true'))
+  await copied('src/extra.txt')
+  assert(await key('index.txt', 'ctrlKey:true'))
+  await copied('index.txt')
+  await evalPage(`document.querySelector('.folder-actions .path-trigger').click()`)
+  await until(() => evalPage(`!!${dialog}`))
+  await pathAction(full)
+  await copied('C:\\fixture\\repo\\src')
+  await evalPage(`window.getSelection().selectAllChildren(${row('working.txt')})`)
+  assert.equal(await key('working.txt', 'ctrlKey:true'), false)
+  await evalPage(`window.getSelection().removeAllRanges(); window.denyCopy = true`)
+  assert(await key('working.txt', 'ctrlKey:true'))
+  await until(() => evalPage(`!!document.querySelector('.path-dialog[open] [role=alert]')`))
+  await escape()
+  assert(await evalPage(`document.activeElement === ${row('working.txt')}.nextElementSibling`))
+  await evalPage('window.denyCopy = false')
+  assert.deepEqual(await evalPage('window.copiedPaths'), expected)
+  assert.equal(await evalPage(`window.smokeCalls.filter(([method]) => method === 'prepare_write').length`), 1)
+  assert.equal(await evalPage(`window.smokeCalls.some(([method]) => method === 'repository_diff')`), false)
+
+  const executions = `window.smokeCalls.filter(([method]) => method === 'execute_write').length`
+  const before = await evalPage(executions)
+  for (const [file, type, source] of [['working.txt', 'stage', 'worktree'], ['index.txt', 'unstage', 'index']]) {
+    await evalPage(`${row(file)}.click()`)
+    await until(() => evalPage(`window.smokeCalls.some(([method, args]) => method === 'repository_diff' &&
+      args.source.type === '${source}' && args.source.path === '${file}')`))
+    await evalPage(`${row(file)}.dispatchEvent(new MouseEvent('dblclick', { bubbles:true }))`)
+    await until(() => evalPage(`!!document.querySelector('dialog[open] .confirmation')`))
+    assert.deepEqual(await evalPage(`window.smokeCalls.filter(([method]) => method === 'prepare_write').at(-1)[1].action`),
+      { type, paths: [file] })
+    await click(t('取消', 'Cancel'), 'dialog[open] .dialog-actions button')
+    await until(() => evalPage(`!document.querySelector('dialog[open]')`))
+  }
+  assert.equal(await evalPage(executions), before)
+  for (const repo of ['repo', 'svn']) {
+    if (repo === 'svn') {
+      await evalPage(`document.querySelector('.repository-tabs button[title="C:/fixture/svn"]').click()`)
+      await until(() => evalPage(`!!${row('svn.txt')}`))
+      assert(await key('svn.txt', 'metaKey:true, shiftKey:true'))
+      await copied('C:\\fixture\\svn\\svn.txt')
+    }
+    await click(t('全部提交', 'History'), '.toolbar button')
+    await until(() => evalPage(`!!document.querySelector('.history-row')`))
+    await click(t('详情…', 'Details…'), '.history-row button')
+    const trigger = `document.querySelector('dialog[open] .reference-row .path-trigger')`
+    await until(() => evalPage(`!!${trigger}`))
+    await evalPage(`${trigger}.click()`)
+    await until(() => evalPage(`!!${dialog}`))
+    await escape()
+    assert(await evalPage(`!!${trigger} && document.activeElement === ${trigger}`),
+      await evalPage(`JSON.stringify({dialogs:document.querySelectorAll('dialog[open]').length, focus:document.activeElement?.outerHTML.slice(0,120), trigger:!!${trigger}})`))
+    await evalPage(`${trigger}.click()`)
+    await until(() => evalPage(`!!${dialog}`))
+    await pathAction(full)
+    await copied(`C:\\fixture\\${repo}\\old\\previous.txt`)
+    await evalPage(`document.querySelector('dialog[open] > header button').click()`)
+    await click(t('版本变更', 'Changes'), '.toolbar button')
+  }
+  assert.equal(await evalPage(`window.smokeCalls.filter(([method]) => method === 'prepare_write').length`), 3)
+  assert.equal(await evalPage(executions), before)
 }
 
 async function until(probe) {

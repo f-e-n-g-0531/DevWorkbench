@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, type BranchReference, type ConflictSide, type GitOperationKind, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource } from './protocol'
+import { PathRow } from './PathRow'
 import { FilePreviewSide } from './FilePreviewView'
 
 type Translate = (zh: string, en: string) => string
@@ -450,8 +451,8 @@ export function GitTree({ id, revision, t, onExport }: {
   </div>
 }
 
-export function RevisionPanel({ id, item, kind, t, onError, onCompare, onBrowseTree, onReverseFile }: {
-  id: string; item: HistoryItem; kind: Kind; t: Translate
+export function RevisionPanel({ root, id, item, kind, t, onError, onCompare, onBrowseTree, onReverseFile }: {
+  root: string; id: string; item: HistoryItem; kind: Kind; t: Translate
   onError: (reason: unknown) => void; onCompare: (base: string, target: string, path?: string) => void
   onBrowseTree: () => void
   onReverseFile: (path: string, change: string) => void
@@ -483,13 +484,13 @@ export function RevisionPanel({ id, item, kind, t, onError, onCompare, onBrowseT
     {data && !loading && <>
       {base && <button onClick={() => onCompare(base, item.id)}>{t('比较修订', 'Compare revisions')}</button>}
       <div className="scroll-list">
-        {data.files.slice(0, limit).map(file => <div key={file.path} className="reference-row">
+        {data.files.slice(0, limit).map(file => <PathRow key={file.path} root={root} path={file.path} t={t} className="reference-row">
           <code>{file.action}</code><span>{file.path}</span>
           {base && file.path !== '.' && <button onClick={() => onCompare(base, item.id, file.path)}>
             {t('文件差异', 'File diff')}</button>}
           {kind === 'svn' && base && file.path !== '.' && file.action === 'M' &&
             <button onClick={() => onReverseFile(file.path, item.id)}>{t('预览反向合并…', 'Preview reverse merge…')}</button>}
-        </div>)}
+        </PathRow>)}
         {!data.files.length && <p>{t('当前范围没有路径变更', 'No changed paths in this scope')}</p>}
         {data.files.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
       </div>

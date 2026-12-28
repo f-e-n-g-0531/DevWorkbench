@@ -112,15 +112,17 @@ code, pre, kbd { font-family: 'IBM Plex Mono', Consolas, monospace; }
 .section-title span, .muted { color: var(--muted); }
 .change-list { padding: 5px 7px; }
 .change-list > input, .history > input { width: 100%; margin-bottom: 4px; }
-.change-row { display: grid; grid-template-columns: 21px minmax(0, 1fr); align-items: center; }
+.change-row { display: grid; grid-template-columns: 21px minmax(0, 1fr) auto; align-items: center; }
 .change-row input { margin: 3px 4px; }
-.change-row button, .folder-row {
+.change-row button:not(.path-trigger), .folder-row {
   text-align: left; border-color: transparent; background: transparent;
   width: 100%; overflow: hidden; text-overflow: ellipsis; padding: 2px 4px;
 }
 .folder-row { color: var(--muted); }
-.folder-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.folder-actions > button:last-child { font-size: 0.8rem; padding: 2px 6px; }
+.folder-actions { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); align-items: center; }
+.folder-actions > button:not(.folder-row), button.path-trigger { font-size: 0.8rem; padding: 2px 6px; }
+button.path-trigger { min-width: 26px; }
+.path-dialog pre { padding: 0 11px; max-height: 45dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .repository-choice { display: grid; gap: 2px; width: 100%; text-align: left; margin-bottom: 4px; }
 .repository-choice small { color: var(--muted); overflow-wrap: anywhere; }
 .repository-choice[aria-current="true"] { border-color: var(--accent); }

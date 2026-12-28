@@ -3,6 +3,7 @@ import { api, type BranchReference, type Change, type ChangeSet, type DesktopToo
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
   type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo } from './protocol'
 import { DiffView } from './DiffView'
+import { PathRow } from './PathRow'
 import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
@@ -106,8 +107,8 @@ function Dialog({ title, children, onClose, closeLabel }: {
   </dialog>
 }
 
-function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFolderHistory, onFolderReview, t }: {
-  changes: Change[]; selection: string[]; onSelect: (path: string) => void;
+function ChangeList({ root, changes, selection, onSelect, onPreview, onActivate, onFolderHistory, onFolderReview, t }: {
+  root: string; changes: Change[]; selection: string[]; onSelect: (path: string) => void;
   onPreview: (path: string) => void; onActivate?: (path: string) => void;
   onFolderHistory: (path: string) => void; onFolderReview: (path: string) => void; t: Translate
 }) {
@@ -115,6 +116,8 @@ function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFol
   const [limit, setLimit] = useState(300)
   const [collapsed, setCollapsed] = useState<string[]>([])
   const filtered = changes.filter(change => change.path.toLowerCase().includes(filter.toLowerCase()))
+  const selected = new Set(selection)
+  const checkedPaths = changes.filter(change => selected.has(change.path)).map(change => change.path)
   let previousFolder = ''
   return <div className="change-list">
     {changes.length > 0 && <input type="search" aria-label={t('筛选路径', 'Filter paths')}
@@ -130,7 +133,7 @@ function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFol
       const hidden = folder && collapsed.includes(folder)
       const marker = change.conflicted ? '!' : change.untracked ? '?' : (change.index + change.worktree).trim()
       return <div key={change.path}>
-        {folderChanged && <div className="folder-actions">
+        {folderChanged && <PathRow className="folder-actions" root={root} path={folder} t={t}>
           <button className="folder-row" title={folder} aria-expanded={!hidden}
             onClick={() => setCollapsed(hidden ? collapsed.filter(item => item !== folder) : [...collapsed, folder])}>
             {hidden ? '▸' : '▾'} {folder}
@@ -139,16 +142,17 @@ function ChangeList({ changes, selection, onSelect, onPreview, onActivate, onFol
             onClick={() => onFolderHistory(folder)}>{t('历史', 'History')}</button>
           <button aria-label={t(`审查目录 ${folder}`, `Review folder ${folder}`)}
             onClick={() => onFolderReview(folder)}>{t('审查', 'Review')}</button>
-        </div>}
-        {!hidden && <div className="change-row">
-          <input type="checkbox" checked={selection.includes(change.path)} aria-label={change.path}
+        </PathRow>}
+        {!hidden && <PathRow className="change-row" root={root} path={change.path} t={t}
+          selection={selected.has(change.path) ? checkedPaths : undefined}>
+          <input type="checkbox" checked={selected.has(change.path)} aria-label={change.path}
             onChange={() => onSelect(change.path)} />
           <button title={change.path} onClick={() => onPreview(change.path)}
             onDoubleClick={onActivate ? () => onActivate(change.path) : undefined}>
             <span className={'marker ' + (change.conflicted ? 'conflict' : '')}>{marker}</span>{name}
             {change.changelist && <small className="muted"> · {change.changelist}</small>}
           </button>
-        </div>}
+        </PathRow>}
       </div>
     })}
     {filtered.length > limit && <button onClick={() => setLimit(limit + 300)}>{t('加载更多', 'Load more')}</button>}
@@ -709,7 +713,7 @@ export function App() {
         {!focus && <aside className="sidebar">
           {pane === 'changes' ? <>
             <div className="section-title"><strong>{t('工作区', 'Working tree')}</strong><span>{working.length}</span></div>
-            <ChangeList key={repoId + ':working'} changes={working} selection={selection}
+            <ChangeList root={repo.path} key={repoId + ':working'} changes={working} selection={selection}
               onSelect={path => setSelection(toggle(selection, path))} onPreview={path => setSource({ type: 'worktree', path })}
               onFolderHistory={showHistory} onFolderReview={path => { setReviewFolder({ path, staged: false }); setModal('ai') }}
               onActivate={repo.kind === 'git' ? path => void prepare({ type: 'stage', paths: [path] }) : undefined} t={t} />
@@ -733,7 +737,7 @@ export function App() {
             </div>
             {repo.kind === 'git' && <>
               <div className="section-title"><strong>{t('已暂存', 'Index')}</strong><span>{staged.length}</span></div>
-              <ChangeList key={repoId + ':staged'} changes={staged} selection={indexSelection}
+              <ChangeList root={repo.path} key={repoId + ':staged'} changes={staged} selection={indexSelection}
                 onSelect={path => setIndexSelection(toggle(indexSelection, path))}
                 onPreview={path => setSource({ type: 'index', path })}
                 onFolderHistory={showHistory} onFolderReview={path => { setReviewFolder({ path, staged: true }); setModal('ai') }}
@@ -1032,7 +1036,7 @@ export function App() {
       </form>
     </Dialog>}
     {modal === 'revision' && revision && repo && <Dialog title={t('版本详情', 'Revision details')} onClose={close} closeLabel={cancelLabel}>
-      <RevisionPanel id={repo.id} item={revision} kind={repo.kind} t={t} onError={report}
+      <RevisionPanel root={repo.path} id={repo.id} item={revision} kind={repo.kind} t={t} onError={report}
         onReverseFile={(path, change) => void prepare({ type: 'svnReverseFile', path, change })}
         onBrowseTree={() => setModal('gitTree')} onCompare={(base, target, path) => {
         setBase(base); setTarget(target); setSource({ type: 'compare', base, target, path }); setFilePreview(false); close()
