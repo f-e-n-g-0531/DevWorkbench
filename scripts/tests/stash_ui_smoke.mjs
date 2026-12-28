@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -23,17 +24,28 @@ const server = createServer(async (req, res) => {
 })
 await new Promise(ready => server.listen(0, '127.0.0.1', ready))
 
+const profile = await mkdtemp(resolve(tmpdir(), 'devworkbench-ui-'))
 const browser = spawn(process.argv[2], [
   '--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run',
+  '--disable-extensions', '--disable-component-extensions-with-background-pages',
   '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
-  '--window-size=1280,800', `--user-data-dir=${resolve('artifacts/stash-ui-smoke')}`, 'about:blank',
+  '--window-size=1280,800', `--user-data-dir=${profile}`, 'about:blank',
 ], { windowsHide: true })
+const closed = new Promise(done => browser.once('close', done))
+let launchError
+browser.once('error', error => { launchError = error })
 let diagnostics = ''
 browser.stderr.on('data', chunk => { diagnostics += chunk })
 let ws
 try {
-  const endpoint = await until(() => diagnostics.match(/DevTools listening on ws:\/\/(127\.0\.0\.1:\d+)/)?.[1])
-  const [page] = await (await fetch(`http://${endpoint}/json/list`)).json()
+  const endpoint = await until(() => {
+    if (launchError) throw launchError
+    return diagnostics.match(/DevTools listening on ws:\/\/(127\.0\.0\.1:\d+)/)?.[1]
+  })
+  const page = await until(async () => {
+    const targets = await (await fetch(`http://${endpoint}/json/list`)).json()
+    return targets.find(target => target.type === 'page' && target.url === 'about:blank')
+  })
   ws = new WebSocket(page.webSocketDebuggerUrl)
   await new Promise((ok, fail) => {
     ws.addEventListener('open', ok, { once: true })
@@ -111,6 +123,36 @@ try {
         [['execute_write', { approvalId: 'approved-stash', repositoryId: 'fixture-repo' }]])
     }
     console.log(`${language} ${theme} ${actionType}: confirmation, ${cancel ? 'cancel' : 'execute'}, contrast ${contrast.toFixed(2)}:1`)
+
+    const t = (zh, en) => language === 'zh-CN' ? zh : en
+    await click(t('设置', 'Settings'))
+    await click(t('导入旧报告副本…', 'Import legacy report copy…'))
+    await until(() => evalPage(`document.querySelector('.picker-location')?.innerText.includes('C:/copy')`))
+    const notice = await evalPage(`document.querySelector('dialog[open]').innerText`)
+    assert(notice.includes('C:/fixture') && notice.includes('.devworkbench/code-reports/'))
+    assert.equal(await evalPage(`window.smokeCalls.some(([method]) => method === 'import_legacy')`), false)
+    await click(t('确认导入', 'Confirm import'))
+    await until(() => evalPage(`!!document.querySelector('dialog[open] [role=status]')`))
+    assert.deepEqual(await evalPage(`window.smokeCalls.filter(([method]) => method === 'import_legacy')`),
+      [['import_legacy', { pageId: 'copy', mode: 'workspaceDocuments', workspaceId: 'ws' }]])
+    await click(t('查看旧版归档', 'View legacy archive'))
+    await until(() => evalPage(`document.querySelectorAll('.archive-row').length === 50`))
+    assert.equal(await evalPage(`document.querySelectorAll('.archive-row button').length`), 1)
+    assert.equal(await evalPage(`window.smokeCalls.some(([method]) => method === 'legacy_report')`), false)
+    await click(t('下一页', 'Next'))
+    await until(() => evalPage(`document.querySelectorAll('.archive-row').length === 1`))
+    assert.equal(await evalPage(`document.querySelector('.legacy-archive .dialog-actions button:last-child').disabled`), true)
+    await click(t('上一页', 'Previous'))
+    await until(() => evalPage(`document.querySelectorAll('.archive-row').length === 50`))
+    await click('current.md')
+    await until(() => evalPage(`!!document.querySelector('.legacy-archive pre')`))
+    assert.deepEqual(await evalPage(`window.smokeCalls.filter(([method]) => method === 'legacy_report')`),
+      [['legacy_report', { workspaceId: 'ws', item: 'current.md', sha256: 'd'.repeat(64) }]])
+    assert.equal(await evalPage(`document.querySelector('.legacy-archive pre').textContent`), '<em>plain text</em>')
+    assert(await evalPage(`!document.querySelector('.legacy-archive em') && document.querySelector('.legacy-archive [role=status]').innerText.includes('512 KiB')`))
+    await click(t('返回列表', 'Back to list'))
+    assert.equal(await evalPage(`window.smokeCalls.some(([method]) => ['prepare_ai', 'execute_ai', 'submit_capture'].includes(method))`), false)
+    console.log(`${language} ${theme} legacy archive: destination, explicit import, paging, digest, text-only preview`)
   }
   await checkTheme({ language: 'zh-CN', theme: 'dark', menu: '贮藏…', open: 'Git 贮藏',
     action: '弹出…', dialog: '弹出 Git 贮藏', cancel: '取消', actionType: 'popStash' })
@@ -120,9 +162,16 @@ try {
   console.error(diagnostics)
   throw error
 } finally {
-  ws?.close()
-  browser.kill()
   server.close()
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.onmessage = null
+    ws.send(JSON.stringify({ id: 0, method: 'Browser.close' }))
+  }
+  const fallback = setTimeout(() => browser.kill(), 3000)
+  await closed
+  clearTimeout(fallback)
+  ws?.close()
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }
 
 function mock(theme, language) {
@@ -136,6 +185,13 @@ function mock(theme, language) {
     if (method === 'workspace_state') return { current: { id: 'ws', path: 'C:/fixture', availability: 'available', depth: 1 },
       repositories: [repository], recent: [], scanLimited: false }
     if (method === 'repository_status') return status
+    if (method === 'browse_directory') return { id: 'copy', location: 'C:/copy', entries: [], hasParent: false, truncated: false }
+    if (method === 'import_legacy') return { documents: 3, tasks: 0, snapshots: 0, evidence: 0, skippedArtifacts: 0, unboundSnapshots: 0 }
+    if (method === 'legacy_archive' && args.workspaceId === 'ws') {
+      return Array.from({ length: 51 }, (_, i) => ({ kind: i ? 'task' : 'document',
+        item: i ? `task-${i}` : 'current.md', bytes: i ? 0 : 550000, sha256: 'd'.repeat(64) })).slice(args.offset)
+    }
+    if (method === 'legacy_report') return { text: '<em>plain text</em>', truncated: true }
     if (method === 'git_stashes') return [{ entry: 0, revision: 'b'.repeat(40), base: status.version,
       snapshot: 'c'.repeat(64), subject: 'fixture stash' }]
     if (method === 'prepare_write') return { id: 'approved-stash', repositoryId: repository.id, repository: repository.path,

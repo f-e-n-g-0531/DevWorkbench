@@ -167,7 +167,11 @@ dialog > header {
 dialog > header button { font-size: 17px; line-height: 1; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 7px; padding: 9px 11px; border-top: 1px solid var(--border); }
 .picker-location { display: flex; align-items: center; gap: 7px; padding: 8px 11px; }
-.picker-location span { overflow-wrap: anywhere; }
+.picker-location span, dialog .field, .legacy-archive { overflow-wrap: anywhere; }
+.legacy-archive .scroll-list, .legacy-archive pre { max-height: 48dvh; overflow: auto; }
+.archive-row { padding: 8px; border-bottom: 1px solid var(--border); }
+.archive-row code { display: block; color: var(--muted); font-size: 12px; }
+.archive-row button { max-width: 100%; white-space: normal; text-align: left; }
 .picker-list { min-height: 160px; max-height: 48dvh; overflow: auto; padding: 0 11px 8px; }
 .picker-list button { display: block; width: 100%; text-align: left; }
 .picker-list button + button { margin-top: 3px; }

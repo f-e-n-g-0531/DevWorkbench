@@ -212,6 +212,11 @@ export interface UpdateSettings {
 }
 export interface UpdateOffer { id: string; version: string; platform: string; notes: string | null }
 export type ImportMode = 'profile' | 'aiCredentials' | 'svnCredentials' | 'workspaceDocuments' | 'gitSsh' | 'hostConnection'
+export interface ArchivedItem {
+  kind: 'document' | 'task' | 'snapshot' | 'evidence'
+  item: string; bytes: number; sha256: string
+}
+export interface ArchivedReport { text: string; truncated: boolean }
 export interface ImportSummary {
   workspaces: number; skippedWorkspaces: number; preferences: boolean; channel: boolean; window: boolean
   ai: boolean; svn: boolean; documents: number; tasks: number; snapshots: number; evidence: number
@@ -224,6 +229,10 @@ export const api = {
   selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
   importLegacy: (pageId: string, mode: ImportMode, repositoryId?: string, workspaceId?: string) =>
     invoke<ImportSummary>('import_legacy', { pageId, mode, repositoryId, workspaceId }),
+  legacyArchive: (workspaceId: string, offset: number) =>
+    invoke<ArchivedItem[]>('legacy_archive', { workspaceId, offset }),
+  legacyReport: (workspaceId: string, item: string, sha256: string) =>
+    invoke<ArchivedReport>('legacy_report', { workspaceId, item, sha256 }),
   legacyExclusions: (workspaceId: string, scope: 'review' | 'report') =>
     invoke<string[]>('legacy_exclusions', { workspaceId, scope }),
   saveExport: (pageId: string, name: string, source: ExportSource) => invoke<void>('save_export', { pageId, name, source }),

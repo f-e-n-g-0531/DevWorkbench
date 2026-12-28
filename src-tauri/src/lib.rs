@@ -119,6 +119,28 @@ async fn repository_ignored_paths(
 }
 
 #[tauri::command]
+async fn legacy_archive(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+    offset: u32,
+) -> Result<Vec<migration::ArchivedItem>> {
+    run_local(state, move |wb| wb.legacy_archive(&workspace_id, offset)).await
+}
+
+#[tauri::command]
+async fn legacy_report(
+    state: State<'_, Arc<Workbench>>,
+    workspace_id: String,
+    item: String,
+    sha256: String,
+) -> Result<migration::ArchivedReport> {
+    run_local(state, move |wb| {
+        wb.legacy_report(&workspace_id, &item, &sha256)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn legacy_exclusions(
     state: State<'_, Arc<Workbench>>,
     workspace_id: String,
@@ -696,6 +718,8 @@ pub fn run() {
             operation_log,
             save_export,
             migration::import_legacy,
+            legacy_archive,
+            legacy_report,
             legacy_exclusions,
             repository_status,
             repository_ignored_paths,

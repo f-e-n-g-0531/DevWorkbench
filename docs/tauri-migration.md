@@ -40,7 +40,7 @@ Windows 最终验证中，`pnpm install --frozen-lockfile`、`pnpm typecheck`、
 | DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。Windows 独立桌面实测深色中文、浅色英文和重新加载偏好。新增无头 Rust 用例验证正常几何、最大化状态保留正常几何及 SQLite 重开读取。Tauri 窗口关闭事件和实际屏幕跨进程还原未验。 |
 | DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | `operation_log`、`launch_repository_tool` | 部分。仓库根可交给系统文件管理器或终端，Rust 复验当前仓库身份、固定工具并记录结果。Windows 测试确认含空格和符号的路径只作为工作目录传入。桌面启动、外部 Diff 和自定义工具待验或迁移。 |
 | DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | `svn_account`、`save_svn_account` + 受限 SVN CLI | 部分。支持按 HTTPS 源绑定的默认及仓库级 SVN 账号，密码只由系统密钥库和 CLI 标准输入传递。模拟密钥库及受限 loopback CONNECT 测试通过，真实密钥库和 HTTPS 登录未验。Git SSH 待迁移。 |
-| DW-01.7 | 旧 Windows JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy`，报告副本使用 `workspaceDocuments`，审查/报告 → `legacy_exclusions` | 部分。已接通工作区、常规偏好、窗口几何和同用户 AI/SVN 认证的导入。已归档可验证的报告正文及带工作区归属的历史任务、快照和证据。Git SSH、命名管道、报告归档界面及报告选项映射见下方边界。 |
+| DW-01.7 | 旧 Windows JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy`，报告副本使用 `workspaceDocuments`，审查/报告 → `legacy_exclusions` | 部分。已接通工作区、常规偏好、窗口几何和同用户 AI/SVN 认证的导入。已归档可验证的报告正文及带工作区归属的历史任务、快照和证据。可在当前工作区浏览归档及只读预览文档。Git SSH、命名管道及报告选项映射见下方边界。 |
 
 ### 旧数据导入边界
 
@@ -54,16 +54,18 @@ Windows 最终验证中，`pnpm install --frozen-lockfile`、`pnpm typecheck`、
 | Git SSH | `gitSsh` 检查所选 Git 工作树的旧覆盖值，缺省时检查旧默认值。DPAPI 需要原 Windows 用户。当前没有可安全启用旧 SSH 配置的消费入口，因此返回在 OpenSSH 配置或重新签发的操作指引。密钥引用不回传、不落库、不访问所指文件，也不执行 Git/SSH。 |
 | 连接 | `hostConnection` 返回使用 Tauri 自有 `--data-root` 并本地打开工作区的指引。旧 Windows 命名管道由原用户及配置目录身份派生。 |
 
-归档位于新数据根的 `tauri.sqlite3` 的 `legacy_artifact` 表。可在应用关闭后用 SQLite 只读检查 `workspace`、`kind`、`item`、`metadata`、`sha256`、`body` 列。归档正文可能含源码，迁移命令只返回计数。重复导入相同内容时计入 `skippedArtifacts`。同一归档键已保存不同内容时回滚本次导入。路径读取拒绝链接目录、符号链接和硬链接文件，每个 SQLite 或正文文件最多 32 MiB，每次最多归档 1000 项、总大小 128 MiB。当前设置菜单仍只提供配置、AI 和 SVN 模式，新增模式可经现有迁移 IPC 调用。
+归档位于新数据根的 `tauri.sqlite3` 的 `legacy_artifact` 表。可在应用关闭后用 SQLite 只读检查 `workspace`、`kind`、`item`、`metadata`、`sha256`、`body` 列。归档正文可能含源码，迁移命令只返回计数。重复导入相同内容时计入 `skippedArtifacts`。同一归档键已保存不同内容时回滚本次导入。路径读取拒绝链接目录、符号链接和硬链接文件，每个 SQLite 或正文文件最多 32 MiB，每次最多归档 1000 项、总大小 128 MiB。
 
-Windows 的 8 项无头迁移测试使用临时目录、SQLite 和合成的同用户 DPAPI 数据，验证目录身份、源字节不变、重复导入、正文篡改与硬链接拒绝、事务回滚、布局持久化及 Git SSH 错误边界。多屏几何应用和 macOS/Linux 真机尚未验收。
+打开工作区后，从「设置 → 旧版 v0.2.11 → 导入旧报告副本」核对目标工作区，再确认导入。通过「查看旧版归档」按工作区分页（`legacy_archive`，每页 50 条）查看类型、名称或 ID、字节数和 SHA-256。点击文档才调用 `legacy_report`，按工作区、文档名和摘要查找，重新校验完整正文后只显示前 512 KiB 以内的 UTF-8 纯文本。任务、快照和独立证据不展示正文或元数据，不会自动重放或发送给 AI。
+
+Windows 的无头迁移测试使用临时目录、SQLite 和合成的同用户 DPAPI 数据，验证目录身份、源字节不变、重复导入、正文篡改与硬链接拒绝、事务回滚、布局持久化、归档分页、跨工作区隔离、UTF-8 截断及 Git SSH 错误边界。多屏几何应用和 macOS/Linux 真机尚未验收。
 
 ## DW-02 任务宿主
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
 | DW-02.1 | 连接、最近 20 项、重开及目录身份 | 进程内 workspace_state + 平台目录标识 | 部分。平台目录标识、最近和本地 SQLite；旧 Windows 连接标识由用户和数据目录派生，迁移入口返回改用独立数据根的指引；独立宿主待实现。 |
-| DW-02.2 | 任务提交、取消、查询及幂等、FIFO | `submit_capture`、`cancel_capture`、`list_tasks` | 部分。比较任务 FIFO、取消、同 ID 幂等及工作区内倒序分页。SQLite 回归验证超过 50 条、插入新任务后旧页保持范围和跨工作区游标被拒绝。旧宿主任务历史归档。通用注册及外部 API 待迁移。 |
+| DW-02.2 | 任务提交、取消、查询及幂等、FIFO | `submit_capture`、`cancel_capture`、`list_tasks` | 部分。比较任务 FIFO、取消、同 ID 幂等及工作区内倒序分页。SQLite 回归验证超过 50 条、插入新任务后旧页保持范围和跨工作区游标被拒绝。旧宿主任务历史可在设置中按工作区只读浏览标识和摘要，不加入新队列。通用注册及外部 API 待迁移。 |
 | DW-02.3 | 不可变快照、长度/SHA-256、证据读写 | 比较快照与证据入库、`read_capture_snapshot`、`read_evidence` | 部分。快照固定工作区与仓库身份、比较版本和路径。执行和读取校验快照及证据的长度和 SHA-256。临时 Git 采集回归覆盖可见范围、损坏拒绝、切换工作区时隔离及重开后复查。有任务归属的旧快照和证据可校验后归档。原有外部快照流和独立证据 API 待迁移。 |
 | DW-02.4 | 崩溃恢复、进程锁、--data-root、旧 Windows 命名管道 | Rust 初始化、兼容文档 | 部分。显式数据根路径异常会启动失败，无回退；根目录逐级拒绝链接/非目录路径，WebView 子目录共用同一根并拒绝链接；SQLite 根目录独占锁与启动恢复已实现。新增无头用例检查两个实例根路径隔离和几何数据重启读取。未启动多份 GUI，真实 WebView profile 分离及权限拒绝尚未验。旧命名管道待迁移。 |
 
@@ -132,7 +134,7 @@ Office 单个 XML 最多读取 512 KiB，每侧累计 2 MiB。结构化展示每
 | --- | --- | --- | --- |
 | DW-07.1 | 多项目 A/B、排除规则、采集并查看证据 | 跨仓库固定版本、明确路径范围及已采集证据，`legacy_exclusions` | 部分。多个仓库固定 A/B、按文件排除、读取旧报告排除规则、选取已采集证据及确认页审阅原文。Git 夹具证实排除未选正文，SVN 夹具验证修订文件枚举。 |
 | DW-07.2 | 复用验证、批次令牌预算及续跑 | 经确认报告、证据长度及 SHA-256、批次持久化、暂停和中止 | 已实现所支持范围。临时仓库覆盖证据采集、复用和长度或摘要损坏拒绝。loopback 覆盖暂停、进程重启后续跑、第二批 HTTP 失败及中止部分响应。Token 以 UTF-8 字节和固定开销估算，另按 JSON 字节数分批。精确供应商 tokenizer 和实际账单配额待迁移。 |
-| DW-07.3 | 比较范围/改动内容/QA、历史、Markdown 另存 | 验证 JSON 字段、本地合并、`save_export` | 将已完成批次按比较范围、模块归纳和 QA 场景合并，去重后可从历史查看并另存 Markdown。无效或截断的响应显式失败。旧文本结果仍可读和导出，旧文本格式的未完成任务需按新结构重新准备。 |
+| DW-07.3 | 比较范围/改动内容/QA、历史、Markdown 另存 | 验证 JSON 字段、本地合并、`save_export` | 将已完成批次按比较范围、模块归纳和 QA 场景合并，去重后可从历史查看并另存 Markdown。无效或截断的响应显式失败。旧文本结果仍可读和导出，旧文本格式的未完成任务需按新结构重新准备。另从设置导入的 WPF 报告副本在旧版归档中查看，不参与续跑。 |
 
 中止会关闭本地进行中的请求并阻止后续批次。已到达服务端的正文与计费由服务方处理。旧版 WPF 多模型目录元数据、Gemini 的旧凭据导入、当前桌面深浅主题的交互验收均未覆盖。
 
@@ -157,6 +159,8 @@ Office 单个 XML 最多读取 512 KiB，每侧累计 2 MiB。结构化展示每
 | DW-09.3 | F5/F7/Ctrl+F、平台快捷键及焦点 | React 和窗口事件 | 部分。F5、F7、Ctrl/Cmd+F。其余平台键盘流程待验。 |
 | DW-09.4 | 长列表、预览内存限制、取消与过期隔离 | 有界读入、虚拟化、无头用例 | 部分。差异 DOM 窗口化、部分列表分批及 CLI 限制；内存实测和取消待做。 |
 | DW-09.5 | CSP、最小 capabilities、无通用 shell/fs/network 桥 | Tauri 配置及命令边界用例 | 部分。仅注册的应用命令、每窗 capabilities 与 CSP。冲突编辑和 Git 历史操作只接受仓库绑定的相对路径及完整对象 ID，拒绝链接、特殊文件、任意参数、shell 拼接，并以一次性确认快照隔离并发、过期或重放状态。外部 CLI 并发目录替换等仍需加固。 |
-| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 部分。本分支通过 `pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo test --locked`（68 项，含 Git 历史成功、冲突与保护夹具）、绝对路径 `D:\Scoop\apps\rust\1.100.1\bin\cargo-fmt.exe --all -- --check`、`D:\Scoop\apps\rust\1.100.1\bin\cargo-clippy.exe --locked --all-targets -- -D warnings` 及 Windows x64 `pnpm tauri build -- --ci --no-sign --no-bundle`。Rust 使用临时 Git/SVN 与 Mock 数据。隔离 Edge Mock UI 在禁用扩展的测试副本中通过中英文深浅主题确认流程。真实 WebView2 冒烟、CI 矩阵和安装器验证待完成。 |
+| DW-09.6 | 前端、Rust、Windows Release、三平台打包、真实临时 Git/SVN | 锁定还原、自动测试、构建及隔离验收 | 部分。早期核心迁移版本通过 `pnpm typecheck`、`pnpm test`（4 项）、`pnpm build`、`cargo test --locked`（68 项，含 Git 历史成功、冲突与保护夹具）、绝对路径 `D:\Scoop\apps\rust\1.100.1\bin\cargo-fmt.exe --all -- --check`、`D:\Scoop\apps\rust\1.100.1\bin\cargo-clippy.exe --locked --all-targets -- -D warnings` 及 Windows x64 `pnpm tauri build -- --ci --no-sign --no-bundle`。Rust 使用临时 Git/SVN 与 Mock 数据。隔离 Edge Mock UI 在禁用扩展的测试副本中通过中英文深浅主题确认流程。真实 WebView2 冒烟、CI 矩阵和安装器验证待完成。 |
 
-在仓库根目录运行 `pnpm build` 后，使用 `node scripts/tests/stash_ui_smoke.mjs "<Chromium 可执行文件>"` 复验贮藏确认界面。脚本只在回环地址提供页面和 Mock IPC，并使用 `artifacts/stash-ui-smoke` 下的独立浏览器配置。
+归档集成版通过 `pnpm build`、`pnpm test`（8 项，含协议、Rust 注册、构建清单和本地主窗口权限一致性检查）、离线 `cargo check` 和严格 Clippy。无头 Edge 的深色中文、浅色英文场景均验证了贮藏确认和旧报告导入目标、显式确认、翻页、摘要传递和纯文本预览。此处用的是 Mock IPC，不是实际桌面权限验证。
+
+在仓库根目录运行 `pnpm build` 后，使用 `node scripts/tests/stash_ui_smoke.mjs "<Chromium 可执行文件>"` 复验。脚本只在回环地址提供页面和 Mock IPC，每次使用独立临时浏览器配置，禁用扩展并选取空白页面，结束后清理该配置。

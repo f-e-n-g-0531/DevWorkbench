@@ -3,6 +3,7 @@ import { api, type BranchReference, type Change, type ChangeSet, type DesktopToo
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
   type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo } from './protocol'
 import { DiffView } from './DiffView'
+import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
@@ -13,7 +14,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -195,6 +196,9 @@ export function App() {
   const [picker, setPicker] = useState<PickerPage | null>(null)
   const [importMode, setImportMode] = useState<ImportMode | null>(null)
   const [imported, setImported] = useState<ImportSummary | null>(null)
+  const [importTarget, setImportTarget] = useState<WorkspaceState['current']>(null)
+  const staleTarget = importMode === 'workspaceDocuments' && (!importTarget || importTarget.id !== workspace.current?.id || workspace.current.availability !== 'available')
+  const pickerRequest = useRef(0)
   const [exportSource, setExportSource] = useState<ExportSource | null>(null)
   const [exportName, setExportName] = useState('')
   const [savedFile, setSavedFile] = useState('')
@@ -340,6 +344,7 @@ export function App() {
     setPicker(null)
     setImported(null)
     setImportMode(mode)
+    setImportTarget(mode === 'workspaceDocuments' ? workspace.current : null)
     setExportSource(source)
     setExportName(source?.type === 'patch' ? 'changes.patch'
       : source?.type === 'svnFile' || source?.type === 'gitFile'
@@ -347,8 +352,17 @@ export function App() {
         : 'review.md')
     setSavedFile('')
     setModal('picker')
-    try { setPicker(await api.browse({ action: 'start' })) }
-    catch (reason) { report(reason) }
+    const request = ++pickerRequest.current
+    try {
+      const page = await api.browse({ action: 'start' })
+      if (request === pickerRequest.current) setPicker(page)
+    } catch (reason) { if (request === pickerRequest.current) report(reason) }
+  }
+
+  function closePicker() {
+    if (busy) return
+    pickerRequest.current++
+    setModal(null)
   }
 
   async function saveExport() {
@@ -365,10 +379,11 @@ export function App() {
   }
 
   async function importProfile() {
-    if (!picker || !importMode || busy) return
+    if (!picker?.location || !importMode || busy || staleTarget) return
     setBusy(true)
     try {
-      const summary = await api.importLegacy(picker.id, importMode, importMode === 'svnCredentials' ? repo?.id : undefined)
+      const summary = await api.importLegacy(picker.id, importMode,
+        importMode === 'svnCredentials' ? repo?.id : undefined, importTarget?.id)
       setImported(summary)
       setPicker(null)
       const [state, preferences] = await Promise.all([api.state(), api.preferences()])
@@ -808,17 +823,24 @@ export function App() {
       {busy && <span>{t('正在执行操作', 'Operation in progress')}</span>}
       <span className="spacer"/><span>{workspace.current && t('扫描深度 ', 'Scan depth ') + workspace.current.depth}</span>
     </footer>
-    {modal === 'picker' && <Dialog title={exportSource ? t('另存为', 'Save as') : importMode ? t('导入旧版配置', 'Import legacy settings') : t('打开工作区', 'Open workspace')} onClose={close} closeLabel={cancelLabel}>
+    {modal === 'legacyArchive' && workspace.current && <Dialog title={t('旧版归档', 'Legacy archive')} onClose={close} closeLabel={cancelLabel}>
+      <LegacyArchive key={workspace.current.id} workspace={workspace.current} t={t}/>
+    </Dialog>}
+    {modal === 'picker' && <Dialog title={exportSource ? t('另存为', 'Save as') : importMode ? t('导入旧版数据', 'Import legacy data') : t('打开工作区', 'Open workspace')} onClose={closePicker} closeLabel={cancelLabel}>
       {savedFile && <p role="status">{t('已保存', 'Saved')} {savedFile}</p>}
-      {importMode && <p>{importMode === 'profile'
-        ? t('选择旧版数据目录的副本，导入最近工作区、外观、语言和更新渠道。', 'Choose a copy of the legacy data directory to import recent workspaces, appearance, language and update channel.')
-        : importMode === 'svnCredentials'
-          ? t('选择旧版数据目录的副本，将同一 Windows 用户的 SVN 账号导入当前工作副本。', 'Choose a copy of the legacy data directory to import the same Windows user’s SVN account for this working copy.')
-          : t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
-      {imported && <p role="status">{imported.ai ? t('AI 配置已导入。', 'Imported the AI profile.')
-        : imported.svn ? t('已将 SVN 账号导入当前项目。', 'Imported the SVN account for this repository.')
-        : t(`导入 ${imported.workspaces} 个工作区，跳过 ${imported.skippedWorkspaces} 个。外观与语言${imported.preferences ? '已导入' : '保留当前值'}，更新渠道${imported.channel ? '已导入' : '保留当前值'}。`,
-          `Imported ${imported.workspaces} workspaces, skipped ${imported.skippedWorkspaces}. Appearance and language ${imported.preferences ? 'imported' : 'kept'}. Update channel ${imported.channel ? 'imported' : 'kept'}.`)}</p>}
+      {importTarget && <p className="field">{t('目标工作区：', 'Destination workspace: ')}<strong>{importTarget.path}</strong></p>}
+      {staleTarget && <p className="error-text" role="alert">{t('工作区已更改，请重新选择。', 'The workspace changed. Select it again.')}</p>}
+      {imported && importMode ? <>
+        <ImportResult mode={importMode} summary={imported} t={t}/>
+        <div className="dialog-actions">
+          {importTarget && !staleTarget && <button disabled={busy} onClick={() => setModal('legacyArchive')}>{t('查看旧版归档', 'View legacy archive')}</button>}
+          <button disabled={busy} onClick={closePicker}>{t('完成', 'Done')}</button>
+        </div>
+      </> : <>
+      {importMode === 'profile' && <p className="field">{t('选择旧版数据目录副本，导入最近工作区、外观、语言、更新渠道和窗口布局，并归档有关联的历史任务和文档。', 'Choose a copy of the legacy data directory to import recent workspaces, appearance, language, update channel and window layout, and archive associated tasks and documents.')}</p>}
+      {importMode === 'workspaceDocuments' && <p className="field">{t('选择包含 .devworkbench/code-reports/ 的工作区副本。报告和证据可能含源码，只会归档到上面的工作区，不会发送给 AI。', 'Select a workspace copy containing .devworkbench/code-reports/. Reports and evidence may include source code. They are archived only in the workspace above, not sent to AI.')}</p>}
+      {importMode === 'svnCredentials' && <p className="field">{t('选择旧版数据目录的副本，将同一 Windows 用户的 SVN 账号导入当前工作副本。', 'Choose a copy of the legacy data directory to import the same Windows user’s SVN account for this working copy.')}</p>}
+      {importMode === 'aiCredentials' && <p className="field">{t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
       <div className="picker-location"><button disabled={!picker?.hasParent || busy} onClick={() => void navigate()}>↑</button>
         <span>{picker?.location ?? t('选择位置', 'Choose a location')}</span></div>
       <div className="picker-list">
@@ -827,10 +849,11 @@ export function App() {
       </div>
       {exportSource && !savedFile && <label className="field">{t('文件名', 'Filename')}
         <input value={exportName} onChange={event => setExportName(event.target.value)} maxLength={128}/></label>}
-      <div className="dialog-actions"><button onClick={close}>{t('取消', 'Cancel')}</button>
-        <button className="primary" disabled={!picker?.location || busy || Boolean(exportSource && !exportName)} onClick={() =>
+      <div className="dialog-actions"><button disabled={busy} onClick={closePicker}>{t('取消', 'Cancel')}</button>
+        <button className="primary" disabled={!picker?.location || busy || staleTarget || Boolean(exportSource && !exportName)} onClick={() =>
           exportSource ? void saveExport() : importMode ? void importProfile() : picker && void updateWorkspace(() => api.selectDirectory(picker.id))}>
           {exportSource ? t('保存新文件', 'Save new file') : importMode ? t('确认导入', 'Confirm import') : t('选择此目录', 'Use this directory')}</button></div>
+      </>}
     </Dialog>}
     {modal === 'preferences' && <Dialog title={t('设置', 'Settings')} onClose={close} closeLabel={cancelLabel}>
       <form onSubmit={savePreferences}>
@@ -856,6 +879,10 @@ export function App() {
         </fieldset>
         <fieldset><legend>{t('旧版 v0.2.11', 'Legacy v0.2.11')}</legend>
           <button type="button" onClick={() => void openPicker('profile')}>{t('导入工作区与偏好…', 'Import workspaces and preferences…')}</button>
+          {workspace.current?.availability === 'available' && <>
+            <button type="button" onClick={() => void openPicker('workspaceDocuments')}>{t('导入旧报告副本…', 'Import legacy report copy…')}</button>
+            <button type="button" onClick={() => setModal('legacyArchive')}>{t('查看旧版归档', 'View legacy archive')}</button>
+          </>}
           <button type="button" onClick={() => void openPicker('aiCredentials')}>{t('导入 Windows AI 凭据…', 'Import Windows AI credentials…')}</button>
           {repo?.kind === 'svn' && <button type="button" onClick={() => void openPicker('svnCredentials')}>{t('将旧 Windows SVN 账号导入当前项目…', 'Import old Windows SVN account for this repository…')}</button>}
         </fieldset>

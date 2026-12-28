@@ -1247,5 +1247,89 @@ fn unprotect(encrypted: &mut [u8]) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     copy.ok_or_else(|| "The legacy credentials exceed the size limit".into())
 }
 
+#[derive(Serialize)]
+pub(crate) struct ArchivedItem {
+    kind: String,
+    item: String,
+    bytes: u32,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ArchivedReport {
+    text: String,
+    truncated: bool,
+}
+
+impl Workbench {
+    pub(crate) fn legacy_archive(&self, workspace: &str, offset: u32) -> Result<Vec<ArchivedItem>> {
+        self.open_current_directory(workspace)?;
+        let db = self.db()?;
+        // A data root with no imports does not have the archive table yet.
+        let exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='legacy_artifact')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        if !exists {
+            return Ok(Vec::new());
+        }
+        let mut statement = db
+            .prepare(
+                "SELECT kind,item,length(body),sha256 FROM legacy_artifact
+             WHERE workspace=?1 ORDER BY kind,item LIMIT 51 OFFSET ?2",
+            )
+            .map_err(database_error)?;
+        let items = statement
+            .query_map(params![workspace, offset], |row| {
+                Ok(ArchivedItem {
+                    kind: row.get(0)?,
+                    item: row.get(1)?,
+                    bytes: row.get(2)?,
+                    sha256: row.get(3)?,
+                })
+            })
+            .map_err(database_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(database_error)?;
+        self.require_current(workspace)?;
+        Ok(items)
+    }
+
+    pub(crate) fn legacy_report(
+        &self,
+        workspace: &str,
+        item: &str,
+        sha256: &str,
+    ) -> Result<ArchivedReport> {
+        const MAX_PREVIEW: usize = 512 * 1024;
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
+        self.open_current_directory(workspace)?;
+        // Never expose arbitrary task inputs, snapshot definitions or evidence blobs as reports.
+        let body: Vec<u8> = self
+            .db()?
+            .query_row(
+                "SELECT body FROM legacy_artifact WHERE workspace=?1 AND kind='document'
+             AND item=?2 AND sha256=?3 AND typeof(body)='blob' AND length(body)<=?4",
+                params![workspace, item, sha256, MAX_BODY as i64],
+                |row| row.get(0),
+            )
+            .map_err(|_| "The selected legacy report is unavailable")?;
+        if format!("{:x}", Sha256::digest(&body)) != sha256 {
+            return Err("The archived report does not match its saved digest".into());
+        }
+        let mut text = String::from_utf8(body).map_err(|_| "Invalid archived report encoding")?;
+        let truncated = text.len() > MAX_PREVIEW;
+        text.truncate(text.floor_char_boundary(MAX_PREVIEW));
+        self.require_current(workspace)?;
+        Ok(ArchivedReport { text, truncated })
+    }
+}
+
 #[cfg(test)]
 mod tests;

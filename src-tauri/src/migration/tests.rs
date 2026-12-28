@@ -215,6 +215,57 @@ fn imports_window_geometry_once_and_rejects_invalid_layout() {
 }
 
 #[test]
+fn archive_browser_scopes_and_verifies_reports_before_returning_bounded_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wb = Workbench::open(&tmp.path().join("data")).unwrap();
+    let first = tmp.path().join("first");
+    let other = tmp.path().join("other");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&other).unwrap();
+    let id = wb.open_workspace(&first).unwrap().current.unwrap().id;
+    assert!(wb.legacy_archive(&id, 0).unwrap().is_empty());
+    let db = wb.db().unwrap();
+    let mut summary = ImportSummary::default();
+    let mut archive = Archive::new(&db, &mut summary).unwrap();
+    let text = "中".repeat(180_000);
+    for i in 0..52 {
+        let bytes = if i == 0 { text.as_bytes() } else { b"fixture" };
+        archive
+            .add(&id, Artifact::Document, &format!("{i:02}.md"), "{}", bytes)
+            .unwrap();
+    }
+    let page = wb.legacy_archive(&id, 0).unwrap();
+    assert_eq!(page.len(), 51);
+    assert_eq!(wb.legacy_archive(&id, 50).unwrap().len(), 2);
+    let digest = &page[0].sha256;
+    let preview = wb.legacy_report(&id, "00.md", digest).unwrap();
+    assert!(preview.truncated && preview.text.len() == 512 * 1024 - 2);
+    assert!(text.starts_with(&preview.text));
+    assert!(wb.legacy_report(&id, "01.md", digest).is_err());
+    db.execute(
+        "UPDATE legacy_artifact SET body=x'41' WHERE item='00.md'",
+        [],
+    )
+    .unwrap();
+    assert!(wb.legacy_report(&id, "00.md", digest).is_err());
+    db.execute(
+        "UPDATE legacy_artifact SET kind='snapshot' WHERE item='01.md'",
+        [],
+    )
+    .unwrap();
+    assert!(wb.legacy_report(&id, "01.md", &page[1].sha256).is_err());
+    let second = wb.open_workspace(&other).unwrap().current.unwrap().id;
+    assert!(wb.legacy_archive(&second, 0).unwrap().is_empty());
+    assert!(wb.legacy_archive(&id, 0).is_err());
+    for workspace in [&id, &second] {
+        assert!(
+            wb.legacy_report(workspace, "02.md", &page[2].sha256)
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn imports_verified_workspace_documents_only_into_the_selected_workspace() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("copy");
@@ -250,6 +301,17 @@ fn imports_verified_workspace_documents_only_into_the_selected_workspace() {
     fs::remove_file(shared).unwrap();
     let summary = run().unwrap();
     assert_eq!((summary.documents, summary.skipped_artifacts), (3, 0));
+    let items = wb.legacy_archive(&id, 0).unwrap();
+    assert_eq!(items.len(), 3);
+    let current = items.iter().find(|row| row.item == "current.md").unwrap();
+    let read = || wb.legacy_report(&id, &current.item, &current.sha256);
+    {
+        let _busy = wb.preview_gate.lock().unwrap();
+        assert!(read().is_err());
+    }
+    let preview = read().unwrap();
+    assert!(!preview.truncated);
+    assert_eq!(preview.text.as_bytes(), report);
     let repeated = run().unwrap();
     assert_eq!((repeated.documents, repeated.skipped_artifacts), (0, 3));
     fs::write(history.join(name), b"different history").unwrap();
