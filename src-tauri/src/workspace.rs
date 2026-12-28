@@ -482,13 +482,21 @@ impl Workbench {
         } else {
             (Vec::new(), false)
         };
-        *lock(&self.active)? = Some(ActiveWorkspace {
+        let mut active = lock(&self.active)?;
+        if active
+            .as_ref()
+            .is_some_and(|workspace| workspace.item.id != id)
+        {
+            self.invalidate_ai_approval(true)?;
+        }
+        *active = Some(ActiveWorkspace {
             directory: PathBuf::from(&item.path),
             item,
             identity,
             repositories,
             scan_limited,
         });
+        drop(active);
         self.state()
     }
 

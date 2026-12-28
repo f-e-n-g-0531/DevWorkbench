@@ -21,7 +21,9 @@ quick-xml = { version = "0.39", features = ["serialize"] }
 percent-encoding = "2"
 url = "2"
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "linux-native-sync-persistent", "crypto-rust"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["sync"] }
 semver = "1"
 zeroize = "1"
 tempfile = "3"

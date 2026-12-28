@@ -105,14 +105,14 @@ pub struct HistoryItem {
 
 #[derive(Serialize)]
 pub struct RevisionDetails {
-    parents: Vec<String>,
-    files: Vec<RevisionFile>,
+    pub(crate) parents: Vec<String>,
+    pub(crate) files: Vec<RevisionFile>,
 }
 
 #[derive(Serialize)]
-struct RevisionFile {
+pub(crate) struct RevisionFile {
     action: String,
-    path: String,
+    pub(crate) path: String,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
@@ -1537,6 +1537,33 @@ impl Workbench {
         let mut diff = decode(&bytes);
         diff.sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
         Ok(diff)
+    }
+
+    pub(crate) fn git_root_commit_diff(
+        &self,
+        repo: &ScopedRepository,
+        revision: &str,
+        path: &str,
+    ) -> Result<Vec<u8>> {
+        self.require_git_commit(repo, revision)?;
+        relative_path(path)?;
+        self.git(
+            repo,
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-r",
+                "-p",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                revision,
+                "--",
+                path,
+            ],
+            MAX_TEXT,
+        )
     }
 
     pub(crate) fn comparison_paths(
