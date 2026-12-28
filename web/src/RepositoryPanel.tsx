@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, type BranchReference, type ConflictSide, type GitOperationKind, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
-  type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource } from './protocol'
+  type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource,
+  type SvnWorkingCopyPlan } from './protocol'
 import { PathRow } from './PathRow'
 import { FilePreviewSide } from './FilePreviewView'
 
@@ -139,7 +140,7 @@ export function SvnAccount({ id, t, onSaved }: { id?: string; t: Translate; onSa
   </>
 }
 
-export function SvnUpdates({ id, t }: { id: string; t: Translate }) {
+export function SvnUpdates({ id, t, busy, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'> & { busy: boolean }) {
   const [status, setStatus] = useState<SvnRemoteStatus | null>(null)
   const [error, setError] = useState('')
   const [limit, setLimit] = useState(150)
@@ -155,6 +156,9 @@ export function SvnUpdates({ id, t }: { id: string; t: Translate }) {
   if (!status) return <p role="status">{t('正在检查远端修订…', 'Checking remote revision…')}</p>
   return <>
     <p>{t('远端修订', 'Remote revision')} <code>r{status.revision}</code></p>
+    <button disabled={busy} onClick={() => onPrepare({ type: 'svnUpdateWorkingCopy', target: status.revision })}>
+      {t('审阅整个工作副本的更新…', 'Review entire working copy update…')}
+    </button>
     {status.changes.length === 0 && <p>{t('当前工作副本没有待更新路径。', 'No incoming changes for this working copy.')}</p>}
     <ul className="picker-items">{status.changes.slice(0, limit).map(change => <li key={change.path}>
       <code>{change.path}</code> · {change.item} · {t('属性', 'Properties')} {change.properties}
@@ -162,6 +166,32 @@ export function SvnUpdates({ id, t }: { id: string; t: Translate }) {
     </li>)}</ul>
     {status.changes.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('显示更多', 'Show more')}</button>}
   </>
+}
+
+export function SvnWorkingCopyReview({ plan, t }: { plan: SvnWorkingCopyPlan; t: Translate }) {
+  const operation = {
+    added: t('新增', 'Add'),
+    deleted: t('删除', 'Delete'),
+    modified: t('修改', 'Modify'),
+  }
+  return <div className="svn-working-copy-review">
+    <dl>
+      <dt>{t('当前目录与修订', 'Current directory and revision')}</dt>
+      <dd><code>{plan.currentUrl}</code> · r{plan.currentRevision}</dd>
+      <dt>{t('目标目录与固定修订', 'Target directory and fixed revision')}</dt>
+      <dd><code>{plan.targetUrl}</code> · r{plan.targetRevision}</dd>
+    </dl>
+    <p className="warning">{t(
+      '操作会改写整个本地工作副本的 SVN 元数据，并应用下列文件和属性变更。已跟踪的删除项会从磁盘移除。外部项会被忽略。',
+      'This changes SVN metadata throughout the local working copy and applies the file and property changes below. Listed tracked deletions are removed from disk. Externals are ignored.',
+    )}</p>
+    {plan.changes.length > 0
+      ? <ul>{plan.changes.map(change => <li key={change.path}>
+        {operation[change.operation]} · <code>{change.path}{change.kind === 'dir' && change.path !== '.' ? '/' : ''}</code>
+        {change.properties && <> · {t('属性', 'Properties')}</>}
+      </li>)}</ul>
+      : <p>{t('工作文件与属性没有差异。', 'Working files and properties have no differences.')}</p>}
+  </div>
 }
 
 export function IgnoredPaths({ id, t }: { id: string; t: Translate }) {
@@ -784,8 +814,8 @@ export function SvnWorkingFile({ path, ...props }: Common & { path: string }) {
   </div>
 }
 
-export function SvnBrowser({ id, t, onExport }: {
-  id: string; t: Translate; onExport: (source: ExportSource) => void
+export function SvnBrowser({ id, t, busy, onExport, onPrepare }: {
+  id: string; t: Translate; busy: boolean; onExport: (source: ExportSource) => void; onPrepare: (action: WriteAction) => void
 }) {
   const [directory, setDirectory] = useState<SvnRemotePath>()
   const [listing, setListing] = useState<SvnListing>()
@@ -814,7 +844,7 @@ export function SvnBrowser({ id, t, onExport }: {
   }, [id, selected])
 
   function navigate(target: SvnRemotePath | undefined) {
-    setSelected(undefined); setPreview(undefined); setError(''); setReading(true)
+    setListing(undefined); setSelected(undefined); setPreview(undefined); setError(''); setReading(true)
     setFilter(''); setLimit(150); setDirectory(target)
   }
 
@@ -829,6 +859,9 @@ export function SvnBrowser({ id, t, onExport }: {
         }>{t('上一级', 'Parent directory')}</button>
         <button disabled={reading || !directory} onClick={() => navigate(undefined)}>
           {t('返回最新仓库根目录', 'Return to latest repository root')}
+        </button>
+        <button disabled={busy || reading || listing.truncated} onClick={() => onPrepare({ type: 'svnSwitch', location: current })}>
+          {t('审阅切换到此目录…', 'Review switch to this directory…')}
         </button>
       </div>
       <label className="field">{t('筛选目录条目', 'Filter directory entries')}

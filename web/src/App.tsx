@@ -8,14 +8,14 @@ import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingCopyReview, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -234,6 +234,7 @@ export function App() {
   const searchInput = useRef<HTMLInputElement>(null)
   const switching = useRef(false)
   const statusEpoch = useRef(0)
+  const selectedRepository = useRef(repoId)
   const repo = workspace.repositories.find(item => item.id === repoId)
   const t: Translate = (chinese, english) => preferences.language === 'zh-CN' ? chinese : english
 
@@ -246,6 +247,27 @@ export function App() {
       : message === 'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping'
       ? t('此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。', message)
       : message)
+  }
+
+  function reportSvnWorkingCopy(reason: unknown) {
+    const message = reason instanceof Error ? reason.message : String(reason)
+    const messages: Record<string, string> = {
+      'Choose a clean, complete SVN working copy at a single revision': '请选择干净、完整且处于同一修订的 SVN 工作副本。',
+      'The SVN working copy contains a linked, mounted, aliased or special entry': 'SVN 工作副本含有链接、挂载、路径别名或特殊条目。',
+      'The SVN working copy or target exceeds the review limits': 'SVN 工作副本或目标超出审阅上限。',
+      'The SVN target would replace a directory or overwrite an untracked or aliased path': 'SVN 目标会替换目录，或覆盖未跟踪路径或路径别名。',
+      'The SVN working copy or target uses unsupported properties': 'SVN 工作副本或目标使用了暂不支持的属性。',
+      'The SVN directories do not have a verified common ancestor': '无法验证两个 SVN 目录有共同祖先。',
+      'Choose a different SVN directory in the repository browser': '请在仓库浏览器中选择其他 SVN 目录。',
+      'Choose a newer numeric SVN revision': '请选择较新的 SVN 数字修订。',
+      'Confirmation has expired': '确认已过期，请重新审阅。',
+      'The repository changed. Review the selection again': '仓库已变化，请重新审阅。',
+      'The SVN working copy changed. Review the operation again': 'SVN 工作副本已变化，请重新审阅。',
+      'The SVN account changed. Review the operation again': 'SVN 账号已变化，请重新审阅。',
+      'SVN did not complete the operation. Inspect the refreshed working copy': 'SVN 未完成操作，请检查刷新后的工作副本。',
+      'SVN could not verify the final working copy. Inspect the refreshed working copy': '未能验证操作后的 SVN 工作副本，请检查刷新结果。',
+    }
+    setError(t(messages[message] ?? `无法完成 SVN 操作。详细信息：${message}`, message))
   }
 
   function applyWorkspace(next: WorkspaceState) {
@@ -286,6 +308,7 @@ export function App() {
     document.documentElement.lang = preferences.language
   }, [preferences])
   useEffect(() => {
+    selectedRepository.current = repoId
     setStatus(none)
     setSource(null)
     setDiff(null)
@@ -412,12 +435,20 @@ export function App() {
 
   async function prepare(action: WriteAction) {
     if (!repo || busy) return
+    const reviewsSvnCopy = action.type === 'svnUpdateWorkingCopy' || action.type === 'svnSwitch'
     setBusy(true)
     try {
       if (action.type !== 'resolveGitConflict' && action.type !== 'startGitRebase') setModal(null)
-      setApproval(await api.prepareWrite(repo.id, action))
+      const next = await api.prepareWrite(repo.id, action)
+      if (reviewsSvnCopy && selectedRepository.current !== next.repositoryId) return
+      setApproval(next)
       setHardResetConfirmed(false)
-    } catch (reason) { report(reason) }
+    } catch (reason) {
+      if (reviewsSvnCopy) {
+        if (selectedRepository.current === repo.id) reportSvnWorkingCopy(reason)
+      }
+      else report(reason)
+    }
     finally { setBusy(false) }
   }
 
@@ -434,20 +465,37 @@ export function App() {
     if (!approval || busy) return
     const type = approval.action.type
     const changesHistory = type === 'gitHistory' || type === 'startGitRebase' || type === 'finishGitOperation'
+    const updatesSvnCopy = type === 'svnUpdateWorkingCopy' || type === 'svnSwitch'
     setBusy(true)
     setApproval(null)
     if (type === 'startGitRebase') setModal(null)
     try {
       await api.executeWrite(approval.id, repoId)
+      if (updatesSvnCopy && selectedRepository.current !== approval.repositoryId) return
       if (approval.action.type === 'resolveGitConflict') setModal(null)
       else setSelection([])
       setIndexSelection([])
       setSource(null)
       setDiff(null)
-      if (changesHistory) setOffset(0)
+      if (changesHistory || updatesSvnCopy) setOffset(0)
+      if (updatesSvnCopy) {
+        setPane('changes')
+        setHistory([])
+        setHistoryPath(undefined)
+        setRevision(null)
+      }
       await refreshStatus(repoId)
     } catch (reason) {
-      report(reason)
+      if (updatesSvnCopy) {
+        if (selectedRepository.current !== approval.repositoryId) return
+        await refreshStatus(repoId)
+        if (selectedRepository.current !== approval.repositoryId) return
+        setPane('changes')
+        setRevision(null)
+        setSource(null)
+        setDiff(null)
+        reportSvnWorkingCopy(reason)
+      } else report(reason)
       if (changesHistory) {
         setPane('changes')
         setOffset(0)
@@ -578,6 +626,8 @@ export function App() {
     svnIgnore: t('修改工作副本忽略属性', 'Change working copy ignore property'),
     svnChangelist: t('修改 SVN 变更列表', 'Change SVN changelist'),
     svnUpdate: t('更新所选 SVN 文件', 'Update selected SVN files'),
+    svnUpdateWorkingCopy: t('更新整个 SVN 工作副本', 'Update entire SVN working copy'),
+    svnSwitch: t('切换 SVN 工作副本', 'Switch SVN working copy'),
     svnReverseFile: t('反向合并 SVN 文件', 'Reverse merge SVN file'),
     svnCleanup: t('清理 SVN 工作副本', 'Clean up SVN working copy'),
   }
@@ -637,6 +687,7 @@ export function App() {
               <button onClick={() => { setMenu(''); setModal('svnBrowser') }}>
                 {t('浏览 SVN 仓库…', 'Browse SVN repository…')}</button>
               <button onClick={() => { setMenu(''); setModal('svnUpdate') }}>{actions.svnUpdate}…</button>
+              <button disabled={busy} onClick={() => { setMenu(''); setModal('svnUpdateWorkingCopy') }}>{actions.svnUpdateWorkingCopy}…</button>
               <button onClick={() => { setMenu(''); setModal('svnRemoteStatus') }}>{t('检查远端更新…', 'Check for incoming changes…')}</button>
               <button disabled={busy} onClick={() => { setMenu(''); void prepare({ type: 'svnCleanup' }) }}>{actions.svnCleanup}…</button>
               <button onClick={() => { setMenu(''); setSvnPropertyPath('.'); setModal('svnProperties') }}>
@@ -971,7 +1022,7 @@ export function App() {
       <IgnoredPaths key={repo.id} id={repo.id} t={t}/>
     </Dialog>}
     {modal === 'svnRemoteStatus' && repo?.kind === 'svn' && <Dialog title={t('远端更新', 'Incoming changes')} onClose={close} closeLabel={cancelLabel}>
-      <SvnUpdates key={repo.id} id={repo.id} t={t}/>
+      <SvnUpdates key={repo.id} id={repo.id} t={t} busy={busy} onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitHeadLog' && repo?.kind === 'git' && <Dialog title={t('HEAD 引用日志与恢复', 'HEAD reflog and recovery')} onClose={close} closeLabel={cancelLabel}>
       <GitHeadLog key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
@@ -998,7 +1049,24 @@ export function App() {
         : <SvnWorkingFile id={repo.id} path={svnPropertyPath} t={t} onError={report} onPrepare={action => void prepare(action)}/>}
     </Dialog>}
     {modal === 'svnBrowser' && repo?.kind === 'svn' && <Dialog title={t('浏览 SVN 仓库', 'Browse SVN repository')} onClose={close} closeLabel={cancelLabel}>
-      <SvnBrowser key={repo.id} id={repo.id} t={t} onExport={source => void openPicker(null, source)}/>
+      <SvnBrowser key={repo.id} id={repo.id} t={t} busy={busy}
+        onExport={source => void openPicker(null, source)} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'svnUpdateWorkingCopy' && repo?.kind === 'svn' && <Dialog title={actions.svnUpdateWorkingCopy} onClose={close} closeLabel={cancelLabel}>
+      <form onSubmit={event => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        void prepare({ type: 'svnUpdateWorkingCopy', target: String(data.get('target')) })
+      }}>
+        <p>{t('当前修订', 'Current revision')} <code>{status.version ? `r${status.version}` : '—'}</code></p>
+        <label className="field">{t('目标数字修订', 'Target revision number')}
+          <input name="target" required inputMode="numeric" pattern="[1-9][0-9]*" maxLength={18}/>
+        </label>
+        <div className="dialog-actions">
+          <button type="button" onClick={close}>{cancelLabel}</button>
+          <button type="submit" disabled={busy}>{t('审阅整个工作副本的更新…', 'Review entire working copy update…')}</button>
+        </div>
+      </form>
     </Dialog>}
     {modal === 'svnUpdate' && repo?.kind === 'svn' && <Dialog title={actions.svnUpdate} onClose={close} closeLabel={cancelLabel}>
       <form onSubmit={event => {
@@ -1168,7 +1236,9 @@ export function App() {
           <ol>{approval.gitSequence.commits.map((commit, index) =>
             <li key={commit.id + '/' + index}><code>{commit.id}</code> {commit.message}</li>)}</ol>
         </>}
-        {approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
+        {approval.svnWorkingCopy
+          ? <SvnWorkingCopyReview plan={approval.svnWorkingCopy} t={t}/>
+          : approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'svnIgnore' && <>
           <p><code>./ · svn:ignore</code></p>
           {approval.action.value === null ? <p>{t('删除此属性', 'Remove this property')}</p> : <pre>{approval.action.value}</pre>}

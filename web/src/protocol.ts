@@ -132,6 +132,8 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnIgnore'; value: string | null }
   | { type: 'svnChangelist'; paths: string[]; name: string | null }
   | { type: 'svnUpdate'; paths: string[]; target: string }
+  | { type: 'svnUpdateWorkingCopy'; target: string }
+  | { type: 'svnSwitch'; location: SvnRemotePath }
   | { type: 'svnReverseFile'; path: string; change: string }
   | { type: 'svnCleanup' }
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
@@ -139,6 +141,14 @@ export interface WriteApproval {
   id: string; repositoryId: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
   conflict?: { workingSha256: string; format: ConflictTextFormat | null }
   gitSequence?: { kind: GitOperationKind; branch: string; target: string; commits: HistoryItem[] }
+  svnWorkingCopy?: SvnWorkingCopyPlan
+}
+export interface SvnWorkingCopyPlan {
+  currentUrl: string
+  currentRevision: string
+  targetUrl: string
+  targetRevision: string
+  changes: { path: string; kind: 'dir' | 'file'; operation: 'added' | 'deleted' | 'modified'; properties: boolean }[]
 }
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {

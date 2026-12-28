@@ -62,11 +62,11 @@ struct SvnPropertyName {
     name: String,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SvnRemotePath {
     repository_key: String,
-    revision: String,
+    pub(crate) revision: String,
     pub path: String,
 }
 
@@ -541,7 +541,7 @@ impl Workbench {
     }
 }
 
-fn same_svn_url(actual: &str, expected: &Url) -> bool {
+pub(crate) fn same_svn_url(actual: &str, expected: &Url) -> bool {
     Url::parse(actual).is_ok_and(|actual| {
         actual.scheme() == expected.scheme()
             && actual.host_str() == expected.host_str()
@@ -564,7 +564,7 @@ fn same_svn_url(actual: &str, expected: &Url) -> bool {
     })
 }
 
-fn svn_remote_url(mut root: Url, key: &str, location: &SvnRemotePath) -> Result<Url> {
+pub(crate) fn svn_remote_url(mut root: Url, key: &str, location: &SvnRemotePath) -> Result<Url> {
     if location.repository_key != key {
         return Err("The SVN repository selection has expired".into());
     }

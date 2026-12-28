@@ -17,6 +17,10 @@ use crate::workspace::{
     Kind, Result, ScopedRepository, Workbench, canonical_unlinked, display_path, is_link,
 };
 
+#[path = "svn_working_copy.rs"]
+mod svn_working_copy;
+use svn_working_copy::SvnWorkingCopyPreview;
+
 #[path = "git_sync.rs"]
 mod git_sync;
 pub use git_sync::{GitRemoteStatus, GitSyncOperation};
@@ -46,6 +50,7 @@ const MAX_TEXT: usize = 2 * 1024 * 1024;
 const MAX_STATUS: usize = 6 * 1024 * 1024;
 const MAX_SELECTION: usize = 256;
 const TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_APPROVAL_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -379,6 +384,12 @@ pub enum WriteAction {
         paths: Vec<String>,
         target: String,
     },
+    SvnUpdateWorkingCopy {
+        target: String,
+    },
+    SvnSwitch {
+        location: crate::svn_browser::SvnRemotePath,
+    },
     SvnReverseFile {
         path: String,
         change: String,
@@ -490,6 +501,8 @@ impl WriteAction {
             Self::SvnIgnore { .. } => "svnIgnore",
             Self::SvnChangelist { .. } => "svnChangelist",
             Self::SvnUpdate { .. } => "svnUpdate",
+            Self::SvnUpdateWorkingCopy { .. } => "svnUpdateWorkingCopy",
+            Self::SvnSwitch { .. } => "svnSwitch",
             Self::SvnReverseFile { .. } => "svnReverseFile",
             Self::SvnCleanup => "svnCleanup",
             Self::SvnLock { unlock: false, .. } => "svnLock",
@@ -541,6 +554,8 @@ impl WriteAction {
             | Self::StartGitRebase { .. }
             | Self::FinishGitOperation { .. }
             | Self::SvnCleanup
+            | Self::SvnUpdateWorkingCopy { .. }
+            | Self::SvnSwitch { .. }
             | Self::SvnIgnore { .. } => &[],
         }
     }
@@ -568,6 +583,8 @@ pub struct WriteApproval {
     conflict: Option<ConflictWritePreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     git_sequence: Option<GitSequencePreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    svn_working_copy: Option<SvnWorkingCopyPreview>,
 }
 
 pub(crate) struct ApprovedWrite {
@@ -2039,6 +2056,7 @@ impl Workbench {
             .lock()
             .map_err(|_| "Workbench state is unavailable")?;
         let repo = self.repository(id)?;
+        let svn_working_copy = self.svn_working_copy_plan(&repo, &action)?;
         let status = self.read_status(&repo)?;
         let history_plan = if matches!(action, WriteAction::GitHistory { .. }) {
             Some(self.git_history_plan(&repo, &status, &action)?)
@@ -2047,7 +2065,16 @@ impl Workbench {
         };
         let conflict = self.conflict_write_plan(&repo, &status, &action)?;
         let sequence = self.git_sequence_plan(&repo, &status, &action)?;
-        let (fingerprint, affected_paths) = if let Some(plan) = &sequence {
+        let (fingerprint, affected_paths) = if let Some(plan) = &svn_working_copy {
+            (
+                plan.fingerprint,
+                plan.preview
+                    .changes
+                    .iter()
+                    .map(|change| change.path.clone())
+                    .collect(),
+            )
+        } else if let Some(plan) = &sequence {
             (plan.fingerprint, plan.paths.clone())
         } else if let Some((fingerprint, paths, _)) = &history_plan {
             (*fingerprint, paths.clone())
@@ -2087,6 +2114,7 @@ impl Workbench {
             affected_paths,
             conflict: conflict.map(|plan| plan.preview),
             git_sequence: sequence.map(|plan| plan.preview),
+            svn_working_copy: svn_working_copy.map(|plan| plan.preview),
         };
         let mut pending = self
             .approvals
@@ -2123,7 +2151,7 @@ impl Workbench {
             .map_err(|_| "Workbench state is unavailable")?
             .remove(approval_id)
             .ok_or("Confirmation has expired")?;
-        if approved.created.elapsed() > Duration::from_secs(120) {
+        if approved.created.elapsed() > WRITE_APPROVAL_TTL {
             return Err("Confirmation has expired".into());
         }
         if repository_id.is_some_and(|id| id != approved.repository_id) {
@@ -2134,6 +2162,19 @@ impl Workbench {
             && self.svn_account_revision(&repo)? != approved.svn_account_revision
         {
             return Err("The SVN account changed. Review the operation again".into());
+        }
+        if let Some(plan) = self.svn_working_copy_plan(&repo, &approved.action)? {
+            if plan.fingerprint != approved.fingerprint {
+                return Err("The repository changed. Review the selection again".into());
+            }
+            let result = self.execute_svn_working_copy(
+                &repo,
+                &approved.action,
+                plan,
+                approved.created + WRITE_APPROVAL_TTL,
+            );
+            self.record(repo.item.kind, approved.action.label(), result.is_ok())?;
+            return result;
         }
         let status = self.read_status(&repo)?;
         let history_plan = if matches!(approved.action, WriteAction::GitHistory { .. }) {
@@ -3154,7 +3195,15 @@ impl Workbench {
             canonical_unlinked(&repo.directory.join(".svn/wc.db"))?;
         }
         command.args(["--non-interactive", "--no-auth-cache", "--config-dir"]);
-        if let Some((login, origin)) = self.svn_login(repo, arguments)? {
+        let switch_login_arguments;
+        let login_arguments: &[&str] = if let ["switch", rest @ ..] = arguments {
+            // Switch authenticates against its verified target, just like update.
+            switch_login_arguments = [&["update"][..], rest].concat();
+            &switch_login_arguments
+        } else {
+            arguments
+        };
+        if let Some((login, origin)) = self.svn_login(repo, login_arguments)? {
             let config = tempfile::tempdir_in(&self.root)
                 .map_err(|_| "Cannot allocate SVN configuration")?;
             let tunnel = crate::svn_tunnel::SvnTunnel::start(&origin)?;
@@ -3559,6 +3608,15 @@ struct SvnWorkingStatus {
     properties: String,
     #[serde(rename = "@tree-conflicted", default)]
     tree_conflicted: bool,
+    #[serde(rename = "@wc-locked", default)]
+    wc_locked: bool,
+    #[serde(rename = "@copied", default)]
+    copied: bool,
+    #[serde(rename = "@switched", default)]
+    switched: bool,
+    #[serde(rename = "@file-external", default)]
+    file_external: bool,
+    lock: Option<serde::de::IgnoredAny>,
 }
 
 fn svn_changes(raw: &str) -> Result<Vec<Change>> {
