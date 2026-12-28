@@ -106,19 +106,6 @@ async fn save_export(
 }
 
 #[tauri::command]
-async fn import_legacy(
-    state: State<'_, Arc<Workbench>>,
-    page_id: String,
-    mode: migration::ImportMode,
-    repository_id: Option<String>,
-) -> Result<migration::ImportSummary> {
-    run_local(state, move |workbench| {
-        workbench.import_legacy(&page_id, mode, repository_id.as_deref())
-    })
-    .await
-}
-
-#[tauri::command]
 async fn repository_status(state: State<'_, Arc<Workbench>>, id: String) -> Result<ChangeSet> {
     run_local(state, move |workbench| workbench.status(&id)).await
 }
@@ -668,7 +655,7 @@ pub fn run() {
             save_preferences,
             operation_log,
             save_export,
-            import_legacy,
+            migration::import_legacy,
             legacy_exclusions,
             repository_status,
             repository_ignored_paths,
