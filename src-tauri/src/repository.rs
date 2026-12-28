@@ -1511,8 +1511,17 @@ impl Workbench {
         self.git(
             repo,
             &[
-                "diff-tree", "--root", "--no-commit-id", "-r", "-p",
-                "--no-ext-diff", "--no-textconv", "--no-renames", revision, "--", path,
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-r",
+                "-p",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                revision,
+                "--",
+                path,
             ],
             MAX_TEXT,
         )

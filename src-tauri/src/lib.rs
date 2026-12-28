@@ -548,7 +548,11 @@ async fn save_ai_configuration(
 }
 
 #[tauri::command]
-async fn change_ai_profile(state: State<'_, Arc<Workbench>>, id: String, remove: bool) -> Result<()> {
+async fn change_ai_profile(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    remove: bool,
+) -> Result<()> {
     run_local(state, move |wb| wb.change_ai_profile(&id, remove)).await
 }
 

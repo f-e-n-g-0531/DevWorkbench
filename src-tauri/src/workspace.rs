@@ -481,7 +481,10 @@ impl Workbench {
             (Vec::new(), false)
         };
         let mut active = lock(&self.active)?;
-        if active.as_ref().is_some_and(|workspace| workspace.item.id != id) {
+        if active
+            .as_ref()
+            .is_some_and(|workspace| workspace.item.id != id)
+        {
             self.invalidate_ai_approval(true)?;
         }
         *active = Some(ActiveWorkspace {
