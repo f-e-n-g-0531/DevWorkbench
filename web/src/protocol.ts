@@ -78,10 +78,14 @@ export type ExportSource = { type: 'patch'; repositoryId: string; source: DiffSo
   | { type: 'svnFile'; repositoryId: string; location: SvnRemotePath; sha256: string }
   | { type: 'gitFile'; repositoryId: string; revision: string; path: string; sha256: string }
 export type TextEncoding = 'auto' | 'utf8' | 'utf16Le' | 'utf16Be' | 'utf32Le' | 'utf32Be' | 'gb18030'
+type DocumentSection = { kind: 'paragraphs'; name: string; paragraphs: string[] }
+  | { kind: 'table'; name: string; columns: number; rows: { number: number; cells: string[] }[] }
 export type FileContent = { kind: 'text'; text: string; encoding: string }
   | { kind: 'binary'; hex: string; truncated: boolean }
   | { kind: 'image'; png: string; width: number; height: number }
-  | { kind: 'archive'; entries: { name: string; bytes: number; packed: number | null; crc: string | null; sha256: string | null }[]; truncated: boolean; document: string }
+  | { kind: 'archive'; entries: { name: string; bytes: number; packed: number | null; crc: string | null; sha256: string | null }[]
+      truncated: boolean; document?: { sections: DocumentSection[]; truncated: boolean } }
+  | { kind: 'pdf' }
 export interface FileSide { bytes: number; sha256: string; content: FileContent }
 export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type ConflictSide = 'base' | 'ours' | 'theirs'
@@ -221,7 +225,10 @@ export const api = {
     invoke<HistoryItem[]>('repository_history', { id, offset, path, branch }),
   revisionDetails: (id: string, revision: string, parent?: string) =>
     invoke<RevisionDetails>('revision_details', { id, revision, parent }),
-  diff: (id: string, source: DiffSource) => invoke<Diff>('repository_diff', { id, source }),
+  diff: (id: string, source: DiffSource, encoding?: TextEncoding, sha256?: string) =>
+    invoke<Diff>('repository_diff', { id, source, encoding, sha256 }),
+  openPreviewPdf: (id: string, source: DiffSource, version: 'left' | 'right', sha256: string) =>
+    invoke<void>('open_preview_pdf', { id, source, version, sha256 }),
   preview: (id: string, source: DiffSource, encoding: TextEncoding) =>
     invoke<FilePreview>('repository_preview', { id, source, encoding }),
   prepareWrite: (id: string, action: WriteAction) =>

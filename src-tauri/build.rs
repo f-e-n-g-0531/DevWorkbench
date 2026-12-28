@@ -35,6 +35,7 @@ fn main() {
         "revision_details",
         "repository_diff",
         "repository_preview",
+        "open_preview_pdf",
         "prepare_write",
         "execute_write",
         "submit_capture",

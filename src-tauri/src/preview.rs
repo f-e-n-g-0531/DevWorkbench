@@ -2,18 +2,20 @@ use std::io::{self, Cursor, Read};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
-use quick_xml::{Reader, events::Event};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::{ZipReadOptions, unstable::read::ZipIterable};
 
+mod document;
+mod rar;
+
 use crate::{
-    repository::{ConflictSide, DiffSource, decode},
+    repository::{ConflictSide, Diff, DiffSource, decode},
     svn_browser::SvnRemotePath,
     workspace::{Result, Workbench},
 };
 
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const MAX_HEX: usize = 4 * 1024;
 const MAX_ARCHIVE_ROWS: usize = 1024;
@@ -66,8 +68,10 @@ enum Content {
     Archive {
         entries: Vec<ArchiveEntry>,
         truncated: bool,
-        document: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        document: Option<document::Preview>,
     },
+    Pdf,
     Binary {
         hex: String,
         truncated: bool,
@@ -84,6 +88,33 @@ struct ArchiveEntry {
 }
 
 impl Workbench {
+    pub(crate) fn diff_with_encoding(
+        &self,
+        id: &str,
+        source: &DiffSource,
+        encoding: TextEncoding,
+        expected: &str,
+    ) -> Result<Diff> {
+        let bytes = self.diff_bytes(id, source)?;
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        if sha256 != expected {
+            return Err("The diff changed. Open it again before changing its encoding".into());
+        }
+        let mut diff = match encoding {
+            TextEncoding::Auto => decode(&bytes),
+            _ => {
+                let (text, encoding) = text(&bytes, encoding).ok_or("Cannot decode the diff")?;
+                Diff {
+                    text,
+                    encoding,
+                    sha256: None,
+                }
+            }
+        };
+        diff.sha256 = Some(sha256);
+        Ok(diff)
+    }
+
     pub fn git_tree_preview(&self, id: &str, revision: &str, path: &str) -> Result<PreviewSide> {
         let _slot = self
             .preview_gate
@@ -165,6 +196,26 @@ fn preview_data(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Conte
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());
     let extension = extension.as_deref().unwrap_or_default();
+    // A Git LFS pointer remains a text file regardless of its extension.
+    if data.len() <= MAX_TEXT && data.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
+        return Ok(text(data, encoding).map_or_else(
+            || binary_preview(data),
+            |(text, encoding)| Content::Text { text, encoding },
+        ));
+    }
+    if extension == "pdf" {
+        return Ok(if is_pdf(path, data) {
+            Content::Pdf
+        } else {
+            binary_preview(data)
+        });
+    }
+    if extension == "rar" {
+        return Ok(rar::directory(data).unwrap_or_else(|_| binary_preview(data)));
+    }
+    if extension == "7z" {
+        return Ok(binary_preview(data));
+    }
     let image_format = match extension {
         "dds" => Some(ImageFormat::Dds),
         "png" => Some(ImageFormat::Png),
@@ -175,10 +226,7 @@ fn preview_data(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Conte
         _ => None,
     };
     if let Some(format) = image_format {
-        // LFS pointers have text content even when their filename is an image.
-        if !data.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
-            return Ok(image_preview(data, format).unwrap_or_else(|_| binary_preview(data)));
-        }
+        return Ok(image_preview(data, format).unwrap_or_else(|_| binary_preview(data)));
     }
     if matches!(
         extension,
@@ -200,6 +248,40 @@ fn preview_data(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Conte
         return Ok(Content::Text { text, encoding });
     }
     Ok(binary_preview(data))
+}
+
+pub(crate) fn is_pdf(path: &str, data: &[u8]) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+        && matches!(
+            data.get(..9),
+            Some(
+                [
+                    b'%',
+                    b'P',
+                    b'D',
+                    b'F',
+                    b'-',
+                    b'1',
+                    b'.',
+                    b'0'..=b'7',
+                    b'\r' | b'\n'
+                ] | [
+                    b'%',
+                    b'P',
+                    b'D',
+                    b'F',
+                    b'-',
+                    b'2',
+                    b'.',
+                    b'0',
+                    b'\r' | b'\n'
+                ]
+            )
+        )
+        && data[data.len().saturating_sub(1024)..]
+            .trim_ascii_end()
+            .ends_with(b"%%EOF")
 }
 
 fn binary_preview(data: &[u8]) -> Content {
@@ -335,8 +417,7 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
         .enforce_header_consistency(true);
     let truncated = archive.len() > MAX_ARCHIVE_ROWS;
     let mut entries = Vec::new();
-    let mut document = String::new();
-    let mut remaining_xml = MAX_TEXT as u64;
+    let mut document = document::Document::new(extension);
     let mut content_reader = Cursor::new(data);
     for entry in archive
         .files()
@@ -349,10 +430,9 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
                 .name()
                 .map_err(|_| "Invalid ZIP entry name")?
                 .chars()
-                .take(768)
                 .collect();
             entries.push(ArchiveEntry {
-                name: name.clone(),
+                name: name.chars().take(768).collect(),
                 bytes: entry.size(),
                 packed: Some(entry.compressed_size()),
                 crc: Some(format!("{:08x}", entry.crc32())),
@@ -360,11 +440,7 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
             });
             (name, entry.size())
         };
-        if size <= MAX_XML
-            && size <= remaining_xml
-            && document.len() < MAX_OUTPUT
-            && document_entry(extension, &name)
-        {
+        if document.wants(&name, size) {
             let entry = entry
                 .with_reader(&mut content_reader, ZipReadOptions::default())
                 .map_err(|_| "Cannot open the document section")?;
@@ -376,19 +452,13 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
             if xml.len() as u64 != size {
                 return Err("Document section has an invalid size".into());
             }
-            remaining_xml -= size;
-            if !document.is_empty() {
-                document.push('\n');
-            }
-            document.push_str(&name);
-            document.push('\n');
-            collect_xml_text(&xml, &mut document)?;
+            document.add(name, xml)?;
         }
     }
     Ok(Content::Archive {
         entries,
         truncated,
-        document,
+        document: document.finish(truncated)?,
     })
 }
 
@@ -435,7 +505,7 @@ fn stream_archive_preview(path: &str, extension: &str, data: &[u8]) -> Result<Co
     Ok(Content::Archive {
         entries,
         truncated,
-        document: String::new(),
+        document: None,
     })
 }
 
@@ -531,46 +601,6 @@ fn stream_sha256(reader: &mut impl Read) -> Result<(u64, String)> {
     Ok((bytes, format!("{:x}", hash.finalize())))
 }
 
-fn document_entry(extension: &str, name: &str) -> bool {
-    match extension {
-        "docx" => name == "word/document.xml",
-        "xlsx" => {
-            name == "xl/sharedStrings.xml"
-                || name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml")
-        }
-        "pptx" => name.starts_with("ppt/slides/slide") && name.ends_with(".xml"),
-        "odt" | "ods" | "odp" => name == "content.xml",
-        _ => false,
-    }
-}
-
-fn collect_xml_text(xml: &[u8], out: &mut String) -> Result<()> {
-    let mut reader = Reader::from_reader(xml);
-    reader.config_mut().trim_text(true);
-    while out.len() < MAX_OUTPUT {
-        match reader
-            .read_event()
-            .map_err(|_| "Cannot parse document XML")?
-        {
-            Event::Text(value) => {
-                let text = value.xml_content().map_err(|_| "Invalid document text")?;
-                let mut remaining = (MAX_OUTPUT - out.len()).min(text.len());
-                while !text.is_char_boundary(remaining) {
-                    remaining -= 1;
-                }
-                out.push_str(&text[..remaining]);
-                if out.len() < MAX_OUTPUT {
-                    out.push('\n');
-                }
-            }
-            Event::DocType(_) => return Err("Document declarations are unsupported".into()),
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,30 +619,84 @@ mod tests {
         assert!(truncated && hex.contains("00000ff0") && !hex.contains("00001000"));
     }
 
-    #[test]
-    fn reads_real_zip_entries_and_bounded_document_text() {
+    fn document_zip(parts: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write;
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        zip.start_file("word/document.xml", options).unwrap();
-        zip.write_all(b"<root><t>fixture text</t></root>").unwrap();
-        zip.start_file("ignore.xml", options).unwrap();
-        zip.write_all(b"<root>outside the document scope</root>")
-            .unwrap();
-        let buffer = zip.finish().unwrap().into_inner();
+        for (name, data) in parts {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn reads_real_zip_entries_and_bounded_document_text() {
+        let buffer = document_zip(&[
+            ("word/document.xml", b"<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body><w:p><w:r><w:t>fixture &amp; text</w:t></w:r><w:r><w:t>!</w:t></w:r></w:p></w:body></w:document>"),
+            ("ignore.xml", b"<root>outside the document scope</root>"),
+        ]);
         let Content::Archive {
-            entries, document, ..
+            entries,
+            document: Some(document),
+            ..
         } = preview_data("sample.docx", &buffer, TextEncoding::Auto).unwrap()
         else {
             panic!("expected document preview");
         };
         assert_eq!(entries.len(), 2);
-        assert!(document.contains("fixture text"));
-        assert!(!document.contains("outside the document scope"));
-        assert!(
-            collect_xml_text(b"<!DOCTYPE d SYSTEM 'external'><d></d>", &mut String::new()).is_err()
+        let document = serde_json::to_value(document).unwrap();
+        assert_eq!(
+            document["sections"][0]["paragraphs"],
+            serde_json::json!(["fixture & text!"])
         );
+        let invalid = document_zip(&[("word/document.xml", b"<!DOCTYPE d SYSTEM 'external'><d/>")]);
+        assert!(matches!(
+            preview_data("invalid.docx", &invalid, TextEncoding::Auto).unwrap(),
+            Content::Binary { .. }
+        ));
+    }
+
+    #[test]
+    fn previews_sparse_xlsx_cells_and_ods_repeats_under_separate_budgets() {
+        let oversized = vec![b'X'; MAX_XML as usize + 1];
+        let xlsx = document_zip(&[
+            ("xl/worksheets/sheet10.xml", &oversized),
+            ("xl/worksheets/sheet2.xml", b"<x:worksheet xmlns:x='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><x:sheetData><x:row r='4'><x:c r='B4' t='s'><x:v>0</x:v></x:c><x:c r='D4' t='inlineStr'><x:is><x:t>inline</x:t></x:is></x:c><x:c r='E4'><x:f>1+2</x:f><x:v>3</x:v></x:c></x:row></x:sheetData></x:worksheet>"),
+            ("xl/sharedStrings.xml", b"<sst><si><r><t>shared </t></r><r><t>&#x4e2d;</t></r></si></sst>"),
+            ("xl/worksheets/sheet1.xml", b"<worksheet><sheetData/></worksheet>"),
+        ]);
+        let ods = document_zip(&[("content.xml", b"<office:document-content><office:body><office:spreadsheet><table:table table:name='Sample'><table:table-row table:number-rows-repeated='900000000'><table:table-cell table:number-columns-repeated='2'/><table:table-cell office:value='2'/><table:table-cell table:number-columns-repeated='900000000'><text:p>&lt;test&gt;</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>")]);
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = |name, bytes: Vec<u8>| {
+            let path = scratch.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let file = std::fs::read(path).unwrap();
+            let Content::Archive {
+                document: Some(document),
+                ..
+            } = preview_data(name, &file, TextEncoding::Auto).unwrap()
+            else {
+                panic!("expected structured preview");
+            };
+            serde_json::to_value(document).unwrap()
+        };
+        let xlsx = fixture("data.xlsx", xlsx);
+        assert_eq!(xlsx["sections"][0]["name"], "xl/worksheets/sheet1.xml");
+        assert_eq!(
+            xlsx["sections"][1]["rows"][0],
+            serde_json::json!({
+                "number": 4, "cells": ["", "shared 中", "", "inline", "3"]
+            })
+        );
+        assert_eq!(xlsx["truncated"], true);
+        let ods = fixture("data.ods", ods);
+        assert_eq!(ods["sections"][0]["name"], "Sample");
+        assert_eq!(ods["sections"][0]["columns"], 32);
+        assert_eq!(ods["sections"][0]["rows"][0]["cells"][3], "<test>");
+        assert!(ods["sections"][0]["rows"].as_array().unwrap().len() <= 256);
+        assert_eq!(ods["truncated"], true);
     }
 
     #[test]

@@ -349,8 +349,19 @@ async fn repository_diff(
     state: State<'_, Arc<Workbench>>,
     id: String,
     source: DiffSource,
+    encoding: Option<preview::TextEncoding>,
+    sha256: Option<String>,
 ) -> Result<Diff> {
-    run_local(state, move |workbench| workbench.diff(&id, &source)).await
+    run_local(state, move |workbench| match encoding {
+        Some(encoding) => workbench.diff_with_encoding(
+            &id,
+            &source,
+            encoding,
+            sha256.as_deref().ok_or("Missing diff snapshot")?,
+        ),
+        None => workbench.diff(&id, &source),
+    })
+    .await
 }
 
 #[tauri::command]
@@ -361,6 +372,20 @@ async fn repository_preview(
     encoding: preview::TextEncoding,
 ) -> Result<preview::Preview> {
     run_local(state, move |wb| wb.preview(&id, &source, encoding)).await
+}
+
+#[tauri::command]
+async fn open_preview_pdf(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    source: DiffSource,
+    version: export::PreviewVersion,
+    sha256: String,
+) -> Result<()> {
+    run_local(state, move |workbench| {
+        workbench.open_preview_pdf(&id, &source, version, &sha256)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -693,6 +718,7 @@ pub fn run() {
             revision_details,
             repository_diff,
             repository_preview,
+            open_preview_pdf,
             prepare_write,
             execute_write,
             submit_capture,
@@ -713,8 +739,15 @@ pub fn run() {
             check_update,
             install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("DevWorkbench failed to start");
+        .build(tauri::generate_context!())
+        .expect("DevWorkbench failed to start")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Ok(mut copies) = app.state::<Arc<Workbench>>().preview_copies.lock()
+            {
+                copies.clear();
+            }
+        });
 }
 
 #[cfg(test)]

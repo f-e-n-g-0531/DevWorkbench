@@ -27,6 +27,7 @@ pub struct Workbench {
     pub(crate) ai_request: Mutex<Option<(String, crate::ai::AiRequest)>>,
     pub(crate) update_pending: Mutex<Option<crate::updates::PendingUpdate>>,
     pub(crate) preview_gate: Mutex<()>,
+    pub(crate) preview_copies: Mutex<Vec<tempfile::TempDir>>,
     _lock: File,
 }
 
@@ -290,6 +291,7 @@ impl Workbench {
             ai_request: Mutex::new(None),
             update_pending: Mutex::new(None),
             preview_gate: Mutex::new(()),
+            preview_copies: Mutex::new(Vec::new()),
             _lock: data_lock,
         };
         if let Some(id) = workbench.setting::<String>("workspace")? {

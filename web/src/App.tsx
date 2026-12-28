@@ -736,7 +736,6 @@ export function App() {
             <strong title={source && 'path' in source ? source.path : undefined}>
               {source && 'path' in source && source.path ? source.path : t('版本差异', 'Diff')}
             </strong>
-            {diff && !filePreview && <span className="muted">{diff.encoding}</span>}
             <div className="spacer"/>
             {source?.type === 'compare' && !filePreview && diff && <button onClick={() => void captureDiff()}>
               {t('采集差异证据', 'Capture evidence')}</button>}
@@ -765,7 +764,8 @@ export function App() {
             onExport={repo.kind === 'git' ? item => void openPicker(null, item) : undefined}
             onRestore={repo.kind === 'git' && !busy ? (path, revision, sha256) =>
               void prepare({ type: 'restoreHistoricalFile', path, source: revision, sha256 }) : undefined}/>
-            : diff ? <DiffView diff={diff} layout={layout} /> : <p className="muted empty">
+            : diff ? <DiffView key={repoId + JSON.stringify(source) + ':' + diff.sha256}
+              diff={diff} layout={layout} t={t} repositoryId={repoId} source={source ?? undefined}/> : <p className="muted empty">
             {source ? t('等待读取差异', 'Waiting for diff') : t('选中文件或比较两个版本', 'Select a file or compare revisions')}
           </p>}
         </section>

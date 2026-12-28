@@ -1,36 +1,75 @@
 import { useEffect, useState } from 'react'
 import { api, type Diff, type DiffSource, type ExportSource, type FilePreview, type FileSide, type TextEncoding } from './protocol'
-import { DiffView } from './DiffView'
+import { DiffView, EncodingSelect } from './DiffView'
 
 type Translate = (zh: string, en: string) => string
 type ImageMode = 'sideBySide' | 'overlay' | 'wipe' | 'difference'
 
-const encodings: [TextEncoding, string][] = [
-  ['auto', 'Auto'], ['utf8', 'UTF-8'], ['utf16Le', 'UTF-16LE'], ['utf16Be', 'UTF-16BE'],
-  ['utf32Le', 'UTF-32LE'], ['utf32Be', 'UTF-32BE'], ['gb18030', 'GBK / GB18030'],
-]
+let pendingPreview: Promise<void> = Promise.resolve()
 
 function imageUrl(data: string) {
   return 'data:image/png;base64,' + data
 }
 
-export function FilePreviewSide({ side, title, t }: { side: FileSide | null; title: string; t: Translate }) {
+export function FilePreviewSide({ side, title, t, openPdf }: {
+  side: FileSide | null; title: string; t: Translate; openPdf?: () => Promise<void>
+}) {
   const content = side?.content
+  const [opening, setOpening] = useState(false)
+  const [openError, setOpenError] = useState('')
+
+  async function launch() {
+    if (!openPdf) return
+    setOpening(true)
+    setOpenError('')
+    try {
+      await openPdf()
+    } catch (cause) {
+      setOpenError(String(cause))
+    } finally {
+      setOpening(false)
+    }
+  }
+
   return <article className="file-preview-side">
     <header><strong>{title}</strong>{side && <small title={side.sha256}>
       {side.bytes.toLocaleString()} B · SHA-256 {side.sha256.slice(0, 12)}
     </small>}</header>
     {!content && <p className="muted">{t('此版本没有文件。', 'This version has no file.')}</p>}
-    {content?.kind === 'text' && <DiffView diff={content} layout="unified"/>}
+    {content?.kind === 'text' && <DiffView diff={content} layout="unified" t={t} patch={false}/>}
     {content?.kind === 'image' && <img src={imageUrl(content.png)}
       alt={title + ' · ' + content.width + ' × ' + content.height} draggable={false}/>}
     {content?.kind === 'binary' && <div className="file-preview-scroll">
       {content.truncated && <p>{t('显示开头 4 KiB。', 'Showing the first 4 KiB.')}</p>}
       <pre>{content.hex}</pre>
     </div>}
+    {content?.kind === 'pdf' && <div className="file-preview-scroll">
+      {openPdf ? <p><button disabled={opening} onClick={() => void launch()}>
+        {opening ? t('正在打开 PDF…', 'Opening PDF…') : t('在系统应用中打开 PDF', 'Open PDF in system application')}
+      </button></p> : <p>{t('PDF · 可另存后查看。', 'PDF · Save a copy to view it.')}</p>}
+      {openError && <p className="error" role="alert">{openError}</p>}
+    </div>}
     {content?.kind === 'archive' && <div className="file-preview-scroll">
-      {content.document && <pre className="document-preview">{content.document}</pre>}
-      {content.truncated && <p>{t('只显示前 1024 个条目。', 'Showing the first 1,024 entries.')}</p>}
+      {content.document?.truncated && <p>{t('文档超出预览范围，部分内容已省略。', 'Some document content exceeded the preview limits.')}</p>}
+      {content.document?.sections.map((section, index) => <section key={index} aria-label={section.name}>
+        <h4>{section.name}</h4>
+        {section.kind === 'paragraphs' ? <div className="document-preview">
+          {section.paragraphs.map((paragraph, index) => <p key={index}>{paragraph || '\u00a0'}</p>)}
+        </div> : <table>
+          <thead><tr><th scope="col">{t('行', 'Row')}</th>
+            {Array.from({ length: section.columns }, (_, column) => {
+              const letter = String.fromCharCode(65 + column % 26)
+              return <th scope="col" key={column}>{column >= 26 ? 'A' + letter : letter}</th>
+            })}
+          </tr></thead>
+          <tbody>{section.rows.map((row, index) => <tr key={index}>
+            <th scope="row">{row.number}</th>
+            {Array.from({ length: section.columns }, (_, column) => <td key={column}>{row.cells[column]}</td>)}
+          </tr>)}</tbody>
+        </table>}
+      </section>)}
+      {content.truncated && <p>{t('归档目录仅显示预览范围内的条目（最多 1024 条）。',
+        'The preview shows a limited directory listing (up to 1,024 entries).')}</p>}
       <table>
         <thead><tr><th>{t('条目', 'Entry')}</th><th>{t('大小', 'Bytes')}</th>
           <th>{t('压缩后', 'Packed')}</th><th>{t('校验', 'Digest')}</th></tr></thead>
@@ -57,10 +96,15 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
   const [traceError, setTraceError] = useState('')
   useEffect(() => {
     let current = true
-    void api.preview(id, source, encoding).then(
-      result => { if (current) setPreview(result) },
-      cause => { if (current) setError(String(cause)) },
-    )
+    pendingPreview = pendingPreview.then(async () => {
+      if (!current) return
+      try {
+        const result = await api.preview(id, source, encoding)
+        if (current) setPreview(result)
+      } catch (cause) {
+        if (current) setError(String(cause))
+      }
+    })
     return () => { current = false }
   }, [id, source, encoding])
   useEffect(() => {
@@ -80,6 +124,8 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
   }
 
   const [left, right] = preview?.sides ?? [null, null]
+  const openPdf = (side: FileSide | null, version: 'left' | 'right') => side?.content.kind === 'pdf'
+    ? () => api.openPreviewPdf(id, source, version, side.sha256) : undefined
   const leftTitle = source.type === 'worktree' ? t('暂存区或 SVN 基线', 'Index or SVN base')
     : source.type === 'index' ? 'HEAD' : t('基线 A', 'Base A')
   const rightTitle = source.type === 'worktree' ? t('工作文件', 'Working file')
@@ -99,11 +145,11 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
 
   return <>
     <div className="preview-toolbar">
-      <label>{t('文本编码', 'Text encoding')} <select value={encoding} disabled={Boolean(traceRevision)} onChange={event => {
+      <EncodingSelect value={encoding} t={t} disabled={Boolean(traceRevision)} onChange={value => {
         setPreview(null)
         setError('')
-        setEncoding(event.target.value as TextEncoding)
-      }}>{encodings.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        setEncoding(value)
+      }}/>
       {historicalFiles.map(file => <button key={file.key} onClick={() => onExport?.(file.source)}>
         {t('另存', 'Save')} {file.key}…
       </button>)}
@@ -122,7 +168,7 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
           onChange={event => setAmount(Number(event.target.value))}/>}
     </div>
     {traceRevision ? (traceError ? <p className="error" role="alert">{traceError}</p>
-      : trace ? <DiffView diff={trace} layout="unified"/>
+      : trace ? <DiffView diff={trace} layout="unified" t={t} patch={false}/>
         : <p role="status">{t('正在读取逐行追踪…', 'Loading line history…')}</p>)
       : error ? <p className="error" role="alert">{error}</p> : !preview ? <p className="muted">
       {t('正在读取文件预览…', 'Loading the file preview…')}
@@ -135,8 +181,8 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
           mixBlendMode: imageMode === 'difference' ? 'difference' : undefined,
         }}/>
       </div> : <div className="file-preview-columns">
-        <FilePreviewSide side={left} title={leftTitle} t={t}/>
-        <FilePreviewSide side={right} title={rightTitle} t={t}/>
+        <FilePreviewSide key={'left:' + left?.sha256} side={left} title={leftTitle} t={t} openPdf={openPdf(left, 'left')}/>
+        <FilePreviewSide key={'right:' + right?.sha256} side={right} title={rightTitle} t={t} openPdf={openPdf(right, 'right')}/>
       </div>}
   </>
 }

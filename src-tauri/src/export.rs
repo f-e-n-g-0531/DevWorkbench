@@ -1,16 +1,28 @@
-use std::io::{ErrorKind, Write};
+use std::{
+    io::{ErrorKind, Write},
+    path::Path,
+};
 
 use cap_std::fs::{Dir, OpenOptions};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
+    preview::{MAX_BYTES, is_pdf},
     repository::DiffSource,
     svn_browser::SvnRemotePath,
     workspace::{Result, Workbench},
 };
 
 const MAX_EXPORT: usize = 16 * 1024 * 1024;
+const MAX_EXTERNAL_FILES: usize = 8;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewVersion {
+    Left,
+    Right,
+}
 
 #[derive(Deserialize)]
 #[serde(
@@ -42,6 +54,69 @@ pub enum ExportSource {
 }
 
 impl Workbench {
+    pub(crate) fn open_preview_pdf(
+        &self,
+        id: &str,
+        source: &DiffSource,
+        version: PreviewVersion,
+        digest: &str,
+    ) -> Result<()> {
+        self.open_preview_pdf_with(id, source, version, digest, launch_pdf)
+    }
+
+    fn open_preview_pdf_with(
+        &self,
+        id: &str,
+        source: &DiffSource,
+        version: PreviewVersion,
+        digest: &str,
+        launch: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
+        let mut copies = self
+            .preview_copies
+            .lock()
+            .map_err(|_| "Cannot access external previews")?;
+        if copies.len() == MAX_EXTERNAL_FILES {
+            return Err("The external preview limit for this session has been reached".into());
+        }
+        let selected = match version {
+            PreviewVersion::Left => 0,
+            PreviewVersion::Right => 1,
+        };
+        let mut snapshot = None;
+        self.preview_contents(id, source, MAX_BYTES, |index, name, bytes| {
+            if index == selected {
+                if format!("{:x}", Sha256::digest(bytes)) != digest {
+                    return Err("The file changed. Open the preview again".into());
+                }
+                if !is_pdf(name, bytes) {
+                    return Err("External preview only supports PDF files".into());
+                }
+                let directory = tempfile::Builder::new()
+                    .prefix("devworkbench-preview-")
+                    .tempdir()
+                    .map_err(|_| "Cannot create a private preview folder")?;
+                let path = directory.path().join("preview.pdf");
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .and_then(|mut file| file.write_all(bytes))
+                    .map_err(|_| "Cannot save the PDF preview copy")?;
+                snapshot = Some(directory);
+            }
+            Ok(())
+        })?;
+        let snapshot = snapshot.ok_or("This version has no file")?;
+        launch(&snapshot.path().join("preview.pdf"))?;
+        copies.push(snapshot);
+        Ok(())
+    }
+
     pub fn export(&self, page_id: &str, name: &str, source: ExportSource) -> Result<()> {
         let selected = self.take_directory(page_id)?;
         let contents = match source {
@@ -102,6 +177,56 @@ impl Workbench {
         let directory = selected.open_verified()?;
         save_new(&directory, name, &contents)
     }
+}
+
+#[cfg(windows)]
+fn launch_pdf(path: &Path) -> Result<()> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        ptr::{null, null_mut},
+    };
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // The association receives the generated PDF path as a separate argument.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            windows_sys::core::w!("open"),
+            path.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        return Err("Cannot open the PDF in its associated application".into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn launch_pdf(path: &Path) -> Result<()> {
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("/usr/bin/open");
+    #[cfg(target_os = "linux")]
+    let mut command = Command::new("/usr/bin/xdg-open");
+    #[cfg(target_os = "macos")]
+    command.arg("--");
+    let status = command
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Cannot start the system PDF opener")?;
+    std::thread::spawn(move || {
+        let mut child = status;
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn validate_name(name: &str, suffix: &str) -> Result<()> {
@@ -173,7 +298,7 @@ pub(crate) mod tests {
         repository::tests::run_fixture,
         workspace::{Navigate, display_path},
     };
-    use std::{fs, path::Path};
+    use std::fs;
 
     pub(crate) fn choose_export_directory(workbench: &Workbench, directory: &Path) -> String {
         let directory = display_path(&directory.canonicalize().unwrap());
@@ -266,5 +391,99 @@ pub(crate) mod tests {
         assert!(save_new(&directory, "test.patch", b"replacement").is_err());
         assert_eq!(directory.read("test.patch").unwrap(), b"original");
         assert_eq!(directory.entries().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn opens_only_a_bounded_verified_pdf_snapshot() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = scratch.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init"]);
+        let workbench = Workbench::open(&scratch.path().join("data")).unwrap();
+        let opened = workbench.open_workspace(&repo).unwrap();
+        let id = &opened.repositories[0].id;
+        let path = "report [current].PDF";
+        let source = DiffSource::Worktree { path: path.into() };
+        let pdf = b"%PDF-1.7\ntrailer\n%%EOF\n";
+        let digest = format!("{:x}", Sha256::digest(pdf));
+        fs::write(repo.join(path), pdf).unwrap();
+        let mut copy = None;
+        workbench
+            .open_preview_pdf_with(id, &source, PreviewVersion::Right, &digest, |path| {
+                assert!(path.is_absolute());
+                assert!(!path.starts_with(&repo));
+                assert_eq!(path.file_name().unwrap(), "preview.pdf");
+                assert_eq!(fs::read(path).unwrap(), pdf);
+                copy = Some(path.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        let copy = copy.unwrap();
+        assert!(copy.exists());
+        assert!(
+            workbench
+                .open_preview_pdf_with(id, &source, PreviewVersion::Left, &digest, |_| panic!(
+                    "missing side opened"
+                ))
+                .is_err()
+        );
+        fs::write(repo.join(path), b"not PDF").unwrap();
+        assert!(
+            workbench
+                .open_preview_pdf_with(id, &source, PreviewVersion::Right, &digest, |_| panic!(
+                    "stale file opened"
+                ))
+                .is_err()
+        );
+        let invalid = format!("{:x}", Sha256::digest(b"not PDF"));
+        assert!(
+            workbench
+                .open_preview_pdf_with(id, &source, PreviewVersion::Right, &invalid, |_| panic!(
+                    "invalid PDF opened"
+                ))
+                .is_err()
+        );
+        let escaped = DiffSource::Worktree {
+            path: format!("../{path}"),
+        };
+        fs::write(scratch.path().join(path), pdf).unwrap();
+        assert!(
+            workbench
+                .open_preview_pdf_with(id, &escaped, PreviewVersion::Right, &digest, |_| panic!(
+                    "outside PDF opened"
+                ))
+                .is_err()
+        );
+        drop(workbench);
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn explicit_diff_encoding_keeps_the_verified_raw_digest() {
+        use crate::preview::TextEncoding;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = scratch.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_fixture("git", &repo, &["init"]);
+        let workbench = Workbench::open(&scratch.path().join("data")).unwrap();
+        let opened = workbench.open_workspace(&repo).unwrap();
+        let id = &opened.repositories[0].id;
+        let path = "sample.txt";
+        fs::write(repo.join(path), [0x2d, 0x4e, 0x0a, 0]).unwrap();
+        let source = DiffSource::Worktree { path: path.into() };
+        let automatic = workbench.diff(id, &source).unwrap();
+        let digest = automatic.sha256.unwrap();
+        let decoded = workbench
+            .diff_with_encoding(id, &source, TextEncoding::Utf16Le, &digest)
+            .unwrap();
+        assert_eq!(decoded.text, "中\n");
+        assert_eq!(decoded.sha256.as_deref(), Some(digest.as_str()));
+        fs::write(repo.join(path), b"modified").unwrap();
+        assert!(
+            workbench
+                .diff_with_encoding(id, &source, TextEncoding::Utf16Le, &digest)
+                .is_err()
+        );
     }
 }
