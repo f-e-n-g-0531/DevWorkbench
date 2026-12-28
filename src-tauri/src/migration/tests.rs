@@ -234,6 +234,7 @@ fn archive_browser_scopes_and_verifies_reports_before_returning_bounded_text() {
             .add(&id, Artifact::Document, &format!("{i:02}.md"), "{}", bytes)
             .unwrap();
     }
+    drop(db); // The archive reader acquires the same connection lock.
     let page = wb.legacy_archive(&id, 0).unwrap();
     assert_eq!(page.len(), 51);
     assert_eq!(wb.legacy_archive(&id, 50).unwrap().len(), 2);
@@ -242,17 +243,21 @@ fn archive_browser_scopes_and_verifies_reports_before_returning_bounded_text() {
     assert!(preview.truncated && preview.text.len() == 512 * 1024 - 2);
     assert!(text.starts_with(&preview.text));
     assert!(wb.legacy_report(&id, "01.md", digest).is_err());
-    db.execute(
-        "UPDATE legacy_artifact SET body=x'41' WHERE item='00.md'",
-        [],
-    )
-    .unwrap();
+    wb.db()
+        .unwrap()
+        .execute(
+            "UPDATE legacy_artifact SET body=x'41' WHERE item='00.md'",
+            [],
+        )
+        .unwrap();
     assert!(wb.legacy_report(&id, "00.md", digest).is_err());
-    db.execute(
-        "UPDATE legacy_artifact SET kind='snapshot' WHERE item='01.md'",
-        [],
-    )
-    .unwrap();
+    wb.db()
+        .unwrap()
+        .execute(
+            "UPDATE legacy_artifact SET kind='snapshot' WHERE item='01.md'",
+            [],
+        )
+        .unwrap();
     assert!(wb.legacy_report(&id, "01.md", &page[1].sha256).is_err());
     let second = wb.open_workspace(&other).unwrap().current.unwrap().id;
     assert!(wb.legacy_archive(&second, 0).unwrap().is_empty());

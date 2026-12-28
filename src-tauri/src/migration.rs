@@ -1294,6 +1294,8 @@ impl Workbench {
             .map_err(database_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(database_error)?;
+        drop(statement);
+        drop(db);
         self.require_current(workspace)?;
         Ok(items)
     }
