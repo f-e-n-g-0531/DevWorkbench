@@ -1,10 +1,41 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type BranchReference, type ConflictSide, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
+import { api, type BranchReference, type ConflictSide, type GitOperationKind, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource } from './protocol'
 import { FilePreviewSide } from './FilePreviewView'
 
 type Translate = (zh: string, en: string) => string
 type Common = { id: string; t: Translate; onError: (reason: unknown) => void; onPrepare: (action: WriteAction) => void }
+
+export function gitOperationTitle(kind: GitOperationKind, t: Translate) {
+  switch (kind) {
+    case 'rebase': return t('变基', 'Rebase')
+    case 'merge': return t('合并', 'Merge')
+    case 'cherryPick': return t('拣选', 'Cherry-pick')
+    case 'revert': return t('反转提交', 'Revert commit')
+  }
+}
+
+export function GitRebase({ base, target, head, branch, t, busy, onPrepare }: {
+  base: string; target: string; head: string; branch: string; t: Translate; busy: boolean
+  onPrepare: (action: WriteAction) => void
+}) {
+  const [onto, setOnto] = useState(target || base)
+  const destination = onto.trim().toLowerCase()
+  return <form className="repository-panel" onSubmit={event => {
+    event.preventDefault()
+    onPrepare({ type: 'startGitRebase', base, onto: destination, head, branch })
+  }}>
+    <p>{t('将基线之后的当前分支提交按原顺序重放到目标提交。下一步可核对提交列表与文件范围。', 'Replay the current branch commits after the range base onto the target in their original order. Review the commits and affected paths in the next step.')}</p>
+    <p>{t('当前分支', 'Current branch')} <code>{branch} · {head}</code></p>
+    <p>{t('范围基线', 'Range base')} <code>{base}</code></p>
+    <label className="field">{t('目标提交（完整对象 ID）', 'Target commit (full object ID)')}
+      <input value={onto} onChange={event => setOnto(event.target.value)} maxLength={64} required spellCheck={false}/>
+    </label>
+    <div className="dialog-actions"><button className="primary" disabled={busy || !/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(destination)}>
+      {t('审阅变基计划', 'Review rebase plan')}
+    </button></div>
+  </form>
+}
 
 export function gitSyncTitle(operation: GitSyncOperation, t: Translate) {
   switch (operation) {
@@ -277,7 +308,9 @@ export function GitHeadLog({ id, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPr
   </div>
 }
 
-export function GitConflict({ id, path, t, onPrepare, busy }: Pick<Common, 'id' | 't' | 'onPrepare'> & { path: string; busy: boolean }) {
+export function GitConflict({ id, path, t, onPrepare, busy, rebasing }: Pick<Common, 'id' | 't' | 'onPrepare'> & {
+  path: string; busy: boolean; rebasing: boolean
+}) {
   const [side, setSide] = useState<ConflictSide>('ours')
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.gitConflictPreview>>>()
   const [error, setError] = useState('')
@@ -286,7 +319,11 @@ export function GitConflict({ id, path, t, onPrepare, busy }: Pick<Common, 'id' 
   const [editorError, setEditorError] = useState('')
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
-  const labels = { base: t('共同基线', 'Common base'), ours: t('当前侧', 'Current side'), theirs: t('传入侧', 'Incoming side') }
+  const labels = {
+    base: t('共同基线', 'Common base'),
+    ours: rebasing ? t('目标侧（含已重放提交）', 'Target side (with replayed commits)') : t('当前侧', 'Current side'),
+    theirs: rebasing ? t('正在重放的提交', 'Commit being replayed') : t('传入侧', 'Incoming side'),
+  }
   useEffect(() => {
     let current = true
     void api.gitConflictPreview(id, path, side).then(

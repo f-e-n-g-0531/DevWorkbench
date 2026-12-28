@@ -6,14 +6,14 @@ import { DiffView } from './DiffView'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -211,6 +211,7 @@ export function App() {
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [historyPath, setHistoryPath] = useState<string>()
   const [historyBranch, setHistoryBranch] = useState<BranchReference>()
+  const [rebaseBase, setRebaseBase] = useState('')
   const [revision, setRevision] = useState<HistoryItem | null>(null)
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
@@ -232,6 +233,8 @@ export function App() {
     const message = reason instanceof Error ? reason.message : String(reason)
     setError(message === 'The Git conflict or working file changed. Review it again'
       ? t('Git 冲突或工作文件已变化。请重新打开冲突并核对。', message)
+      : message === 'The Git operation has unresolved conflicts. Resolve and stage the files, or review an abort'
+      ? t('Git 操作因冲突暂停。请解决并暂存冲突文件，或审阅中止操作。', message)
       : message === 'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping'
       ? t('此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。', message)
       : message)
@@ -283,6 +286,7 @@ export function App() {
     setHistory([])
     setHistoryPath(undefined)
     setHistoryBranch(undefined)
+    setRebaseBase('')
     setRevision(null)
     setOffset(0)
     setBase('')
@@ -311,7 +315,7 @@ export function App() {
       reason => { if (live) report(reason) },
     )
     return () => { live = false }
-  }, [repoId, pane, offset, historyPath, historyBranch])
+  }, [repoId, pane, offset, historyPath, historyBranch, status.version])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMenu('')
@@ -391,7 +395,7 @@ export function App() {
     if (!repo || busy) return
     setBusy(true)
     try {
-      if (action.type !== 'resolveGitConflict') setModal(null)
+      if (action.type !== 'resolveGitConflict' && action.type !== 'startGitRebase') setModal(null)
       setApproval(await api.prepareWrite(repo.id, action))
       setHardResetConfirmed(false)
     } catch (reason) { report(reason) }
@@ -409,8 +413,11 @@ export function App() {
 
   async function execute() {
     if (!approval || busy) return
+    const type = approval.action.type
+    const changesHistory = type === 'gitHistory' || type === 'startGitRebase' || type === 'finishGitOperation'
     setBusy(true)
     setApproval(null)
+    if (type === 'startGitRebase') setModal(null)
     try {
       await api.executeWrite(approval.id, repoId)
       if (approval.action.type === 'resolveGitConflict') setModal(null)
@@ -418,10 +425,15 @@ export function App() {
       setIndexSelection([])
       setSource(null)
       setDiff(null)
+      if (changesHistory) setOffset(0)
       await refreshStatus(repoId)
     } catch (reason) {
       report(reason)
-      if (approval.action.type === 'applyStash' || approval.action.type === 'popStash') await refreshStatus(repoId)
+      if (changesHistory) {
+        setPane('changes')
+        setOffset(0)
+      }
+      if (changesHistory || type === 'applyStash' || type === 'popStash') await refreshStatus(repoId)
     }
     finally { setBusy(false) }
   }
@@ -525,6 +537,8 @@ export function App() {
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
     gitHistory: t('Git 历史操作', 'Git history operation'),
+    startGitRebase: t('确认线性变基', 'Confirm linear rebase'),
+    finishGitOperation: t('确认 Git 操作', 'Confirm Git operation'),
     createReference: t('新建 Git 引用', 'Create Git reference'),
     deleteReference: t('删除 Git 引用', 'Delete Git reference'),
     createAnnotatedTag: t('新建 Git 附注标签', 'Create annotated Git tag'),
@@ -550,6 +564,8 @@ export function App() {
   }
   const svnSelected = working.filter(change => selection.includes(change.path) && !change.untracked)
   const canCommit = repo?.kind === 'git' ? staged.length > 0 : selection.length > 0
+  const gitOperation = status.gitOperation
+  const gitOperationActive = !!(gitOperation || status.gitOperationError)
   const hunkAction = source?.type === 'index' ? 'unstageHunks' : 'stageHunks'
   const canSelectHunks = repo?.kind === 'git' && source && source.type !== 'compare' && !filePreview
     && diff?.sha256 && /^diff --git /u.test(diff.text) && /^@@ -/mu.test(diff.text)
@@ -616,7 +632,7 @@ export function App() {
               <button disabled={busy || !working.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: working.map(change => change.path) }) }}>{t('暂存全部待暂存文件…', 'Stage all working changes…')}</button>
               <button disabled={busy || !trackedWorking.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: trackedWorking.map(change => change.path) }) }}>{t('仅暂存已跟踪文件…', 'Stage tracked files only…')}</button>
               <button disabled={busy || !staged.length} onClick={() => { setMenu(''); void prepare({ type: 'unstage', paths: staged.map(change => change.path) }) }}>{t('取消全部暂存…', 'Unstage all…')}</button>
-              <button disabled={busy || !status.version} onClick={() => { setMenu(''); setModal('amend') }}>{actions.amend}…</button>
+              <button disabled={busy || !status.version || gitOperationActive} onClick={() => { setMenu(''); setModal('amend') }}>{actions.amend}…</button>
             </>}
           </div>}
         </div>}
@@ -663,6 +679,17 @@ export function App() {
         <button onClick={() => setModal('compare')}>{t('比较版本…', 'Compare…')}</button>
         <button onClick={() => void updateWorkspace(api.refresh)} disabled={busy}>{t('刷新', 'Refresh')}</button>
       </div>
+      {gitOperation && <div className="toolbar">
+        <strong>{gitOperationTitle(gitOperation.kind, t)}</strong>
+        <button disabled={busy || !gitOperation.canContinue} onClick={() =>
+          void prepare({ type: 'finishGitOperation', mode: 'continue', snapshot: gitOperation.snapshot })
+        }>{t('继续…', 'Continue…')}</button>
+        <button disabled={busy} onClick={() =>
+          void prepare({ type: 'finishGitOperation', mode: 'abort', snapshot: gitOperation.snapshot })
+        }>{t('中止…', 'Abort…')}</button>
+        {!gitOperation.canContinue && <span>{t('解决并暂存所有冲突，清理未暂存的受控改动后可继续。', 'Resolve and stage all conflicts and clear unstaged tracked changes before continuing.')}</span>}
+      </div>}
+      {status.gitOperationError && <p className="warning" role="status">{t('当前 Git 操作无法在此继续或中止。', 'This Git operation cannot be continued or aborted here.')} {status.gitOperationError}</p>}
       <main className={'work-area ' + (focus ? 'focused' : '')}>
         {!focus && <aside className="sidebar">
           {pane === 'changes' ? <>
@@ -699,7 +726,7 @@ export function App() {
               <div className="actions"><button disabled={!indexSelection.length || busy} onClick={() =>
                 void prepare({ type: 'unstage', paths: indexSelection })}>{actions.unstage}</button></div>
             </>}
-            <div className="actions"><button className="primary" disabled={!canCommit || busy}
+            <div className="actions"><button className="primary" disabled={!canCommit || busy || gitOperationActive}
               onClick={() => setModal('commit')}>{actions.commit}…</button></div>
           </> : <>
             <div className="section-title"><strong>{t('提交历史', 'History')}</strong><span>{history.length}</span></div>
@@ -722,6 +749,8 @@ export function App() {
                     <button onClick={() => prepareHistory('resetSoft', item.id)}>{t('软重置…', 'Soft reset…')}</button>
                     <button onClick={() => prepareHistory('resetMixed', item.id)}>{t('混合重置…', 'Mixed reset…')}</button>
                     <button onClick={() => prepareHistory('resetHard', item.id)}>{t('硬重置…', 'Hard reset…')}</button>
+                    <button disabled={busy || !status.branch || item.id === status.version || gitOperationActive}
+                      onClick={() => { setRebaseBase(item.id); setModal('gitRebase') }}>{t('以此为基线变基…', 'Rebase commits after this…')}</button>
                   </>}
                   <button onClick={() => { setRevision(item); setModal('revision') }}>{t('详情…', 'Details…')}</button>
                 </div>
@@ -917,7 +946,12 @@ export function App() {
       <GitHeadLog key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitConflict' && repo && conflictPath && <Dialog title={t('Git 文件冲突', 'Git file conflict')} onClose={close} closeLabel={cancelLabel}>
-      <GitConflict key={repo.id + '/' + conflictPath} id={repo.id} path={conflictPath} t={t} busy={busy} onPrepare={action => void prepare(action)}/>
+      <GitConflict key={repo.id + '/' + conflictPath} id={repo.id} path={conflictPath} t={t} busy={busy}
+        rebasing={gitOperation?.kind === 'rebase'} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'gitRebase' && repo?.kind === 'git' && rebaseBase && <Dialog title={t('审阅式变基', 'Review and rebase')} onClose={close} closeLabel={cancelLabel}>
+      <GitRebase base={rebaseBase} target={target} head={status.version} branch={status.branch} t={t} busy={busy}
+        onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitStashes' && repo?.kind === 'git' && <Dialog title={t('Git 贮藏', 'Git stashes')} onClose={close} closeLabel={cancelLabel}>
       <GitStashes key={repo.id} id={repo.id} t={t} canStashAll={Boolean(status.version && status.changes.length &&
@@ -1089,6 +1123,19 @@ export function App() {
             <label><input type="checkbox" checked={hardResetConfirmed} onChange={event => setHardResetConfirmed(event.target.checked)}/>
               {t('我已核对丢失范围并明确确认硬重置', 'I reviewed the loss scope and explicitly confirm the hard reset')}</label>
           </>}
+        </>}
+        {approval.gitSequence && <>
+          <p>{gitOperationTitle(approval.gitSequence.kind, t)} · <code>{approval.gitSequence.branch}</code></p>
+          <p>{t('目标提交', 'Target commit')} <code>{approval.gitSequence.target}</code></p>
+          {approval.action.type === 'startGitRebase' && <>
+            <p>{t('范围基线', 'Range base')} <code>{approval.action.base}</code></p>
+            <p className="warning">{t('变基会重写当前分支上的提交 ID。遇到冲突时会暂停，等待单独批准继续或中止。', 'Rebase rewrites commit IDs on the current branch. If it stops at conflicts, continuing or aborting requires a separate approval.')}</p>
+          </>}
+          {approval.action.type === 'finishGitOperation' && (approval.action.mode === 'abort'
+            ? <p className="warning">{t('中止当前操作并丢弃下列文件中为此次操作暂存或编辑的内容。', 'Abort the current operation and discard its staged changes and worktree edits in the listed files.')}</p>
+            : <p>{t('使用当前暂存结果继续。若后续提交再次冲突，操作会再次暂停。', 'Continue with the current staged resolution. A later conflict pauses the operation again.')}</p>)}
+          <ol>{approval.gitSequence.commits.map((commit, index) =>
+            <li key={commit.id + '/' + index}><code>{commit.id}</code> {commit.message}</li>)}</ol>
         </>}
         {approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'svnIgnore' && <>

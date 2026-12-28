@@ -33,7 +33,12 @@ export interface Change {
   conflicted: boolean
   changelist?: string
 }
-export interface ChangeSet { changes: Change[]; version: string; branch: string }
+export type GitOperationKind = 'rebase' | 'merge' | 'cherryPick' | 'revert'
+export interface GitOperationState { kind: GitOperationKind; snapshot: string; canContinue: boolean }
+export interface ChangeSet {
+  changes: Change[]; version: string; branch: string
+  gitOperation?: GitOperationState; gitOperationError?: string
+}
 export interface HistoryItem { id: string; author: string; date: string; message: string }
 export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
 export type RefKind = 'branch' | 'tag'
@@ -109,6 +114,8 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'renameStash'; stash: StashTarget; message: string }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'gitHistory'; operation: GitHistoryOperation; target: string; head: string; branch: string; paths: string[]; hardConfirmed: boolean }
+  | { type: 'startGitRebase'; base: string; onto: string; head: string; branch: string }
+  | { type: 'finishGitOperation'; mode: 'continue' | 'abort'; snapshot: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
   | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }
   | { type: 'editLines'; operation: 'stage' | 'unstage' | 'restore'; paths: string[]; lines: number[]; sha256: string }
@@ -131,6 +138,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
 export interface WriteApproval {
   id: string; repositoryId: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
   conflict?: { workingSha256: string; format: ConflictTextFormat | null }
+  gitSequence?: { kind: GitOperationKind; branch: string; target: string; commits: HistoryItem[] }
 }
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
