@@ -295,8 +295,11 @@ impl Workbench {
         if body.len() as i64 != length || format!("{:x}", Sha256::digest(&body)) != sha256 {
             return Err("Evidence length or digest does not match".into());
         }
-        let definition =
+        let definition: Capture =
             serde_json::from_str(&definition).map_err(|_| "Invalid evidence definition")?;
+        if definition.id != id || definition.workspace_id != workspace {
+            return Err("Evidence does not match the selected capture or workspace".into());
+        }
         Ok((definition, sha256, body))
     }
 

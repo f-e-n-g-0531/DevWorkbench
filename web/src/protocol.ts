@@ -150,24 +150,47 @@ export interface TaskPage { tasks: Task[]; next: string | null }
 export interface SnapshotInfo { definition: Capture; length: number; sha256: string }
 export interface Evidence extends SnapshotInfo { body: string }
 export interface AiSettings {
+  name: string
   endpoint: string
-  protocol: 'chatCompletions' | 'responses' | 'messages'
+  protocol: 'chatCompletions' | 'responses' | 'messages' | 'geminiGenerateContent'
   model: string
   contextTokens: number
   outputTokens: number
+  budget: {
+    maxInputTokens: number | null
+    maxTotalTokens: number | null
+    maxBatches: number
+    maxRequestBytes: number
+    reasoningEffort: 'minimal' | 'low' | 'medium' | 'high' | null
+    chatLegacyMaxTokens: boolean
+  }
 }
+export interface AiProfile { id: string; value: AiSettings; hasToken: boolean }
+export interface AiConfiguration { activeId: string | null; profiles: AiProfile[] }
 export interface ReviewPath { path: string; staged: boolean }
+export interface ReviewCommit { revision: string; parent?: string }
 export type AiScope = { type: 'review'; repositoryId: string; paths: ReviewPath[] }
   | { type: 'historicalReview'; repositoryId: string; base: string; target: string; path?: string }
+  | { type: 'commitReview'; repositoryId: string; commits: ReviewCommit[] }
   | { type: 'report'; projects: { repositoryId: string; base: string; target: string }[] }
   | { type: 'evidenceReport'; ids: string[] }
 export interface AiApproval {
-  id: string; endpoint: string; model: string; batches: number; estimatedTokens: number
+  id: string; endpoint: string; profileName: string; protocol: AiSettings['protocol']; model: string
+  batches: number; estimatedTokens: number; reservedOutputTokens: number; estimatedRemainingTotalTokens: number
   bytes: number; completedBatches: number; scope: string[]; payloads: string[]
+}
+export interface AiFinding {
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info'
+  title: string; path: string; line: number | null; explanation: string; suggestion: string
+}
+export interface AiOutput {
+  legacyParts: string[]
+  structured: { type: 'review'; findings: AiFinding[] } |
+    { type: 'report'; scope: string[]; modules: { name: string; changes: string[] }[]; qa: string[] } | null
 }
 export interface AiResult {
   id: string; report: boolean; model: string; completedBatches: number; batches: number
-  parts: string[]; incomplete: boolean; paused: boolean
+  incomplete: boolean; paused: boolean; error: string | null; output: AiOutput
 }
 export type UpdateChannel = 'release' | 'preview'
 export interface UpdateSettings {
@@ -232,16 +255,18 @@ export const api = {
   cancelCapture: (workspaceId: string, id: string) => invoke<void>('cancel_capture', { workspaceId, id }),
   evidence: (workspaceId: string, id: string) => invoke<Evidence>('read_evidence', { workspaceId, id }),
   captureSnapshot: (workspaceId: string, id: string) => invoke<SnapshotInfo>('read_capture_snapshot', { workspaceId, id }),
-  aiConfiguration: () => invoke<{ settings: AiSettings | null; hasToken: boolean }>('ai_configuration'),
-  saveAiConfiguration: (value: AiSettings, token: string | null) =>
-    invoke<void>('save_ai_configuration', { value, token }),
-  listAiModels: () => invoke<string[]>('list_ai_models'),
+  aiConfiguration: () => invoke<AiConfiguration>('ai_configuration'),
+  saveAiConfiguration: (id: string | null, value: AiSettings, token: string | null) =>
+    invoke<void>('save_ai_configuration', { id, value, token }),
+  changeAiProfile: (id: string, remove: boolean) => invoke<void>('change_ai_profile', { id, remove }),
+  listAiModels: (id: string) => invoke<string[]>('list_ai_models', { id }),
   prepareAi: (workspaceId: string, scope: AiScope, excludes: string[]) =>
     invoke<AiApproval>('prepare_ai', { workspaceId, scope, excludes }),
   executeAi: (id: string) => invoke<AiResult>('execute_ai', { id }),
   pauseAi: (id: string) => invoke<boolean>('pause_ai', { id }),
+  cancelAi: (id: string, discard = false) => invoke<boolean>('cancel_ai', { id, discard }),
   aiHistory: (workspaceId: string) => invoke<AiResult[]>('ai_history', { workspaceId }),
-  readAiResult: (workspaceId: string, id: string) => invoke<string[]>('read_ai_result', { workspaceId, id }),
+  readAiResult: (workspaceId: string, id: string) => invoke<AiOutput>('read_ai_result', { workspaceId, id }),
   updateSettings: () => invoke<UpdateSettings>('update_settings'),
   saveUpdateChannel: (channel: UpdateChannel) => invoke<UpdateSettings>('save_update_channel', { channel }),
   checkUpdate: () => invoke<UpdateOffer | null>('check_update'),

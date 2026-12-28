@@ -540,15 +540,21 @@ async fn ai_configuration(state: State<'_, Arc<Workbench>>) -> Result<ai::AiConf
 #[tauri::command]
 async fn save_ai_configuration(
     state: State<'_, Arc<Workbench>>,
-    value: ai::AiSettings,
+    id: Option<String>,
+    value: ai::AiProfileSettings,
     token: Option<String>,
 ) -> Result<()> {
-    run_local(state, move |wb| wb.save_ai_settings(value, token)).await
+    run_local(state, move |wb| wb.save_ai_settings(id, value, token)).await
 }
 
 #[tauri::command]
-async fn list_ai_models(state: State<'_, Arc<Workbench>>) -> Result<Vec<String>> {
-    run_local(state, Workbench::ai_models).await
+async fn change_ai_profile(state: State<'_, Arc<Workbench>>, id: String, remove: bool) -> Result<()> {
+    run_local(state, move |wb| wb.change_ai_profile(&id, remove)).await
+}
+
+#[tauri::command]
+async fn list_ai_models(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<String>> {
+    run_local(state, move |wb| wb.ai_models(&id)).await
 }
 
 #[tauri::command]
@@ -575,6 +581,11 @@ async fn pause_ai(state: State<'_, Arc<Workbench>>, id: String) -> Result<bool> 
 }
 
 #[tauri::command]
+async fn cancel_ai(state: State<'_, Arc<Workbench>>, id: String, discard: bool) -> Result<bool> {
+    run_local(state, move |wb| wb.cancel_ai(&id, discard)).await
+}
+
+#[tauri::command]
 async fn ai_history(
     state: State<'_, Arc<Workbench>>,
     workspace_id: String,
@@ -587,8 +598,8 @@ async fn read_ai_result(
     state: State<'_, Arc<Workbench>>,
     workspace_id: String,
     id: String,
-) -> Result<Vec<String>> {
-    run_local(state, move |wb| wb.read_ai_result(&workspace_id, &id)).await
+) -> Result<ai::AiOutput> {
+    run_local(state, move |wb| wb.read_ai_output(&workspace_id, &id)).await
 }
 
 #[tauri::command]
@@ -702,10 +713,12 @@ pub fn run() {
             read_capture_snapshot,
             ai_configuration,
             save_ai_configuration,
+            change_ai_profile,
             list_ai_models,
             prepare_ai,
             execute_ai,
             pause_ai,
+            cancel_ai,
             ai_history,
             read_ai_result,
             update_settings,
