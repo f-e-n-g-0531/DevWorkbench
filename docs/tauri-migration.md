@@ -163,6 +163,8 @@ Office 单个 XML 最多读取 512 KiB，每侧累计 2 MiB。结构化展示每
 
 归档集成版通过 `pnpm build`、`pnpm test`（8 项，含协议、Rust 注册、构建清单和本地主窗口权限一致性检查）、离线 `cargo check` 和严格 Clippy。无头 Edge 的深色中文、浅色英文场景均验证了贮藏确认和旧报告导入目标、显式确认、翻页、摘要传递和纯文本预览。此处用的是 Mock IPC，不是实际桌面权限验证。
 
-路径复制集成版通过 `pnpm build`、`pnpm test`（14 项）及 Rust 迁移专测（9 项）。无头 Edge 的上述两组主题和语言使用页面内模拟剪贴板验证 Git/SVN 路径、选中与未选中行、目录、暂存区、快捷键、文本选区、拒绝写入、修订详情内 Esc 与焦点恢复，并回归点击预览、双击暂存与取消暂存的确认和取消。未读写系统剪贴板，真实 WebView 对剪贴板 API 的支持待验。
+路径复制集成版（`6cd46fb`）通过 `pnpm build`、`pnpm test`（14 项）、Rust 格式检查、严格 Clippy、`cargo test --locked --offline`（90 项，含 9 项迁移测试，无忽略项）及 `scripts/tests/test_tauri_release.py`（10 项）。使用 Rust 1.100.1 离线构建 Windows x64 Release 可执行文件成功（`--no-bundle --no-sign`），未运行安装器或验证正式签名。
+
+无头 Edge 的上述两组主题和语言使用页面内模拟剪贴板验证 Git/SVN 路径、选中与未选中行、目录、暂存区、快捷键、文本选区、拒绝写入、修订详情内 Esc 与焦点恢复，并回归点击预览、双击暂存与取消暂存的确认和取消。未读写系统剪贴板，真实 WebView 对剪贴板 API 的支持待验。
 
 在仓库根目录运行 `pnpm build` 后，使用 `node scripts/tests/stash_ui_smoke.mjs "<Chromium 可执行文件>"` 复验。脚本只在回环地址提供页面和 Mock IPC，每次使用独立临时浏览器配置，禁用扩展并选取空白页面，结束后清理该配置。
