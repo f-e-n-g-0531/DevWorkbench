@@ -34,6 +34,10 @@ mod git_conflict;
 use git_conflict::{ConflictStages, ConflictWritePreview};
 pub use git_conflict::{GitConflictEditor, GitConflictResolution};
 
+#[path = "git_sequence.rs"]
+mod git_sequence;
+pub use git_sequence::{GitOperationMode, GitOperationState, GitSequencePreview};
+
 #[cfg(test)]
 #[path = "git_reference_tests.rs"]
 mod git_reference_tests;
@@ -63,6 +67,10 @@ pub struct ChangeSet {
     pub changes: Vec<Change>,
     pub version: String,
     pub branch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_operation: Option<GitOperationState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_operation_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -199,6 +207,16 @@ pub struct Diff {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum WriteAction {
+    StartGitRebase {
+        base: String,
+        onto: String,
+        head: String,
+        branch: String,
+    },
+    FinishGitOperation {
+        mode: GitOperationMode,
+        snapshot: String,
+    },
     Stage {
         paths: Vec<String>,
     },
@@ -452,6 +470,11 @@ impl WriteAction {
                 GitHistoryOperation::ResetMixed => "resetMixed",
                 GitHistoryOperation::ResetHard => "resetHard",
             },
+            Self::StartGitRebase { .. } => "startGitRebase",
+            Self::FinishGitOperation { mode, .. } => match mode {
+                GitOperationMode::Continue => "continueGitOperation",
+                GitOperationMode::Abort => "abortGitOperation",
+            },
             Self::CreateReference { .. } => "createReference",
             Self::DeleteReference { .. } => "deleteReference",
             Self::CreateAnnotatedTag { .. } => "createAnnotatedTag",
@@ -515,6 +538,8 @@ impl WriteAction {
             | Self::RenameBranch { .. }
             | Self::SetUpstream { .. }
             | Self::GitSync { .. }
+            | Self::StartGitRebase { .. }
+            | Self::FinishGitOperation { .. }
             | Self::SvnCleanup
             | Self::SvnIgnore { .. } => &[],
         }
@@ -541,6 +566,8 @@ pub struct WriteApproval {
     pub affected_paths: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     conflict: Option<ConflictWritePreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git_sequence: Option<GitSequencePreview>,
 }
 
 pub(crate) struct ApprovedWrite {
@@ -1170,7 +1197,15 @@ impl Workbench {
     }
 
     pub fn status(&self, id: &str) -> Result<ChangeSet> {
-        self.read_status(&self.repository(id)?)
+        let repo = self.repository(id)?;
+        let mut status = self.read_status(&repo)?;
+        if repo.item.kind == Kind::Git {
+            match self.git_operation_state(&repo, &status) {
+                Ok(operation) => status.git_operation = operation,
+                Err(error) => status.git_operation_error = Some(error),
+            }
+        }
+        Ok(status)
     }
 
     pub fn ignored_paths(&self, id: &str) -> Result<IgnoredPaths> {
@@ -1256,6 +1291,8 @@ impl Workbench {
                     changes: git_changes(&raw)?,
                     version,
                     branch,
+                    git_operation: None,
+                    git_operation_error: None,
                 })
             }
             Kind::Svn => {
@@ -1270,6 +1307,8 @@ impl Workbench {
                     changes: svn_changes(utf8(&raw)?)?,
                     version: utf8(&version)?.trim().into(),
                     branch: utf8(&branch)?.trim().into(),
+                    git_operation: None,
+                    git_operation_error: None,
                 })
             }
         }
@@ -1980,7 +2019,10 @@ impl Workbench {
             None
         };
         let conflict = self.conflict_write_plan(&repo, &status, &action)?;
-        let (fingerprint, affected_paths) = if let Some((fingerprint, paths, _)) = &history_plan {
+        let sequence = self.git_sequence_plan(&repo, &status, &action)?;
+        let (fingerprint, affected_paths) = if let Some(plan) = &sequence {
+            (plan.fingerprint, plan.paths.clone())
+        } else if let Some((fingerprint, paths, _)) = &history_plan {
             (*fingerprint, paths.clone())
         } else if let Some(plan) = &conflict {
             (plan.fingerprint, action.paths().to_vec())
@@ -1999,7 +2041,9 @@ impl Workbench {
         } else {
             None
         };
-        let patch = if let Some((_, _, patch)) = history_plan {
+        let patch = if let Some(plan) = &sequence {
+            plan.patch.clone()
+        } else if let Some((_, _, patch)) = history_plan {
             Some(patch)
         } else {
             self.selection_patch(&repo, &action)?
@@ -2015,6 +2059,7 @@ impl Workbench {
             patch: patch.as_deref().map(|bytes| decode(bytes).text),
             affected_paths,
             conflict: conflict.map(|plan| plan.preview),
+            git_sequence: sequence.map(|plan| plan.preview),
         };
         let mut pending = self
             .approvals
@@ -2069,7 +2114,10 @@ impl Workbench {
         } else {
             None
         };
-        let (fingerprint, stash_paths) = if let Some((fingerprint, _, _)) = &history_plan {
+        let sequence = self.git_sequence_plan(&repo, &status, &approved.action)?;
+        let (fingerprint, stash_paths) = if let Some(plan) = &sequence {
+            (plan.fingerprint, Vec::new())
+        } else if let Some((fingerprint, _, _)) = &history_plan {
             (*fingerprint, Vec::new())
         } else if let Some(plan) = self.conflict_write_plan(&repo, &status, &approved.action)? {
             (plan.fingerprint, Vec::new())
@@ -2084,7 +2132,9 @@ impl Workbench {
         if fingerprint != approved.fingerprint {
             return Err("The repository changed. Review the selection again".into());
         }
-        let result = if let WriteAction::GitHistory { .. } = &approved.action {
+        let result = if let Some(plan) = sequence {
+            self.execute_git_sequence(&repo, &approved.action, plan.preview.kind)
+        } else if let WriteAction::GitHistory { .. } = &approved.action {
             self.execute_git_history(&repo, &approved.action)
         } else if let WriteAction::ResolveGitConflict {
             path,
@@ -2141,6 +2191,7 @@ impl Workbench {
         }
         validate_git_revision(head)?;
         validate_git_revision(target)?;
+        self.require_no_git_operation(repo)?;
         if head == target {
             return Err("Choose a target commit different from the current HEAD".into());
         }
@@ -2627,6 +2678,9 @@ impl Workbench {
         }
         if action.commit_message().is_some() {
             check_commit_message(action)?;
+            if repo.item.kind == Kind::Git {
+                self.require_no_git_operation(repo)?;
+            }
             if repo.item.kind == Kind::Git
                 && status.changes.iter().any(|item| {
                     !item.untracked && item.index != " " && !unique.contains(&item.path)
@@ -3042,6 +3096,8 @@ impl Workbench {
             .env("GIT_DIR", display_path(&metadata))
             .env("GIT_WORK_TREE", display_path(&repo.directory))
             .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_SEQUENCE_EDITOR", ":")
             .args([
                 "--no-pager",
                 "--literal-pathspecs",

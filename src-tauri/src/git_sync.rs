@@ -461,7 +461,7 @@ impl Workbench {
             tracked.insert(path);
         }
         let mut paths = BTreeSet::new();
-        self.collect_git_pull_paths(repo, &state.head, &state.remote_head, &mut paths)?;
+        self.collect_git_changed_paths(repo, &state.head, &state.remote_head, &mut paths)?;
         if operation == GitSyncOperation::PullRebase {
             let base = state
                 .merge_base
@@ -478,7 +478,7 @@ impl Workbench {
             {
                 return Err("Rebase pull supports a linear local commit sequence".into());
             }
-            self.collect_git_pull_paths(repo, base, &state.remote_head, &mut paths)?;
+            self.collect_git_changed_paths(repo, base, &state.remote_head, &mut paths)?;
             let commits = self.git(repo, &["rev-list", "--max-count=257", &range], 32 * 1024)?;
             let commits: Vec<_> = utf8(&commits)?.lines().collect();
             if commits.len() > MAX_SELECTION {
@@ -486,7 +486,7 @@ impl Workbench {
             }
             for commit in commits {
                 validate_git_revision(commit)?;
-                self.collect_git_pull_paths(repo, &format!("{commit}^"), commit, &mut paths)?;
+                self.collect_git_changed_paths(repo, &format!("{commit}^"), commit, &mut paths)?;
             }
         }
         for path in &paths {
@@ -507,7 +507,7 @@ impl Workbench {
         Ok(paths.into_iter().collect())
     }
 
-    fn collect_git_pull_paths(
+    pub(super) fn collect_git_changed_paths(
         &self,
         repo: &ScopedRepository,
         base: &str,
@@ -533,7 +533,7 @@ impl Workbench {
         let records: Vec<_> = utf8(&bytes)?.split_terminator('\0').collect();
         let (entries, remaining) = records.as_chunks::<2>();
         if !remaining.is_empty() {
-            return Err("Invalid Git pull differences".into());
+            return Err("Invalid Git tree differences".into());
         }
         for [header, path] in entries {
             let modes: Vec<_> = header
@@ -548,12 +548,14 @@ impl Workbench {
                     "000000" | "100644" | "100755"
                 ]
             ) {
-                return Err("Pull includes a symbolic link, submodule, or special entry".into());
+                return Err(
+                    "The Git changes include a symbolic link, submodule, or special entry".into(),
+                );
             }
             relative_path(path)?;
             paths.insert((*path).into());
             if paths.len() > MAX_SELECTION {
-                return Err("Pull exceeds the confirmation path limit".into());
+                return Err("The Git changes exceed the confirmation path limit".into());
             }
         }
         Ok(())
@@ -747,7 +749,7 @@ fn validate_git_metadata_file(_path: &Path, metadata: &fs::Metadata) -> Result<(
     Ok(())
 }
 
-fn validate_git_storage(metadata: &Path) -> Result<()> {
+pub(super) fn validate_git_storage(metadata: &Path) -> Result<()> {
     canonical_unlinked(metadata)?;
     let info = metadata.join("info");
     match fs::symlink_metadata(&info) {
@@ -806,7 +808,7 @@ fn validate_git_storage(metadata: &Path) -> Result<()> {
         for entry in fs::read_dir(directory).map_err(|_| "Cannot inspect Git storage")? {
             count += 1;
             if count > 250_000 {
-                return Err("Git storage exceeds the synchronization inspection limit".into());
+                return Err("Git storage exceeds the inspection limit".into());
             }
             let entry = entry.map_err(|_| "Cannot inspect Git storage")?;
             let info =

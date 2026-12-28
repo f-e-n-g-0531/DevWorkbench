@@ -204,24 +204,26 @@ impl Workbench {
     ) -> Result<(GitConflictEditor, Option<Vec<u8>>)> {
         let stages = self.git_conflict_stages(repo, path)?;
         let metadata = repo.directory.join(".git");
-        for marker in [
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "rebase-merge",
-            "rebase-apply",
-            "sequencer",
-        ] {
-            match fs::symlink_metadata(metadata.join(marker)) {
-                Ok(_) => {
-                    return Err(
-                        "Conflict editing is available for merge and standalone Git conflicts"
-                            .into(),
-                    );
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => (),
-                Err(_) => return Err("Cannot inspect the Git operation state".into()),
-            }
-        }
+        let sequenced = git_sequence::operation_markers_for(
+            &metadata,
+            &[
+                "CHERRY_PICK_HEAD",
+                "REVERT_HEAD",
+                "REBASE_HEAD",
+                "rebase-merge",
+                "rebase-apply",
+                "sequencer",
+            ],
+        )?;
+        let operation = if !sequenced.is_empty() {
+            Some(
+                self.git_operation_state(repo, &self.read_status(repo)?)?
+                    .ok_or(CHANGED)?
+                    .snapshot,
+            )
+        } else {
+            None
+        };
         let merge = match fs::symlink_metadata(metadata.join("MERGE_HEAD")) {
             Ok(_) => Some(read_file(&metadata.join("MERGE_HEAD"), 16_384)?),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -242,6 +244,7 @@ impl Workbench {
             head,
             revision,
             merge,
+            operation,
             &working_sha256,
         ))
         .map_err(|_| "Invalid Git conflict state")?;
