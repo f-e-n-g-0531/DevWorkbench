@@ -1,19 +1,26 @@
 #[cfg(windows)]
-use std::io::Write;
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::PathBuf};
+use std::{io::ErrorKind, path::Path, sync::Arc};
 
+use cap_std::fs::{Dir, OpenOptions, OpenOptionsExt};
+#[cfg(windows)]
+use rusqlite::OptionalExtension;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-#[cfg(windows)]
+use sha2::{Digest, Sha256};
+use tauri::State;
 use uuid::Uuid;
 
 use crate::{
-    repository::{read_file, read_open_file},
+    repository::read_open_file,
     updates::Channel,
-    workspace::{Language, Preferences, Result, Theme, Workbench, database_error},
+    workspace::{Language, Preferences, Result, Theme, WindowGeometry, Workbench, database_error},
 };
 
 const MAX_SETTING: usize = 256 * 1024;
+const MAX_BODY: usize = 32 * 1024 * 1024;
+const MAX_ARCHIVE_ITEMS: usize = 1_000;
+const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 #[cfg(windows)]
 const MAX_DB: usize = 32 * 1024 * 1024;
 
@@ -23,6 +30,9 @@ pub enum ImportMode {
     Profile,
     AiCredentials,
     SvnCredentials,
+    WorkspaceDocuments,
+    GitSsh,
+    HostConnection,
 }
 
 #[derive(Deserialize)]
@@ -47,8 +57,51 @@ pub struct ImportSummary {
     skipped_workspaces: usize,
     preferences: bool,
     channel: bool,
+    pub(crate) window: bool,
     ai: bool,
     svn: bool,
+    documents: usize,
+    tasks: usize,
+    snapshots: usize,
+    evidence: usize,
+    skipped_artifacts: usize,
+    unbound_snapshots: usize,
+}
+
+#[tauri::command]
+pub(crate) async fn import_legacy(
+    state: State<'_, Arc<Workbench>>,
+    window: tauri::WebviewWindow,
+    page_id: String,
+    mode: ImportMode,
+    repository_id: Option<String>,
+    workspace_id: Option<String>,
+) -> Result<ImportSummary> {
+    let scale = if matches!(mode, ImportMode::Profile) {
+        window
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map_or(1.0, |monitor| monitor.scale_factor())
+    } else {
+        1.0
+    };
+    let workbench = Arc::clone(&state);
+    let summary = crate::run_local(state, move |workbench| {
+        workbench.import_legacy(
+            &page_id,
+            mode,
+            repository_id.as_deref(),
+            workspace_id.as_deref(),
+            scale,
+        )
+    })
+    .await?;
+    if summary.window {
+        crate::restore_window(&window, &workbench)
+            .map_err(|_| "The profile was imported, but the window layout could not be applied to this display")?;
+    }
+    Ok(summary)
 }
 
 impl Workbench {
@@ -68,17 +121,8 @@ impl Workbench {
             LegacyFilterScope::Review => "ai-review-filters.json",
             LegacyFilterScope::Report => "code-report-filters.json",
         };
-        let mut options = cap_std::fs::OpenOptions::new();
-        options.read(true);
-        use cap_std::fs::OpenOptionsExt;
-        #[cfg(unix)]
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        #[cfg(windows)]
-        options.custom_flags(0x00200000);
-        let file = directory
-            .open_with(filename, &options)
-            .map_err(|_| "No readable legacy exclusion file for this scope")?;
-        let data = read_open_file(file.into_std(), MAX_SETTING)?;
+        let data = optional_file(&directory, filename, MAX_SETTING)?
+            .ok_or("No readable legacy exclusion file for this scope")?;
         let json = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&data);
         let filters: LegacyFilters =
             serde_json::from_slice(json).map_err(|_| "Invalid legacy exclusion file")?;
@@ -109,16 +153,64 @@ impl Workbench {
         page_id: &str,
         mode: ImportMode,
         repository_id: Option<&str>,
+        workspace_id: Option<&str>,
+        window_scale: f64,
     ) -> Result<ImportSummary> {
         let directory = self.take_directory(page_id)?;
-        let source = directory.verified()?;
+        let source = directory.open_verified()?;
+        self.import_selected(
+            &source,
+            || directory.verified().map(|_| ()),
+            mode,
+            repository_id,
+            workspace_id,
+            window_scale,
+        )
+    }
+
+    fn import_selected(
+        &self,
+        source: &Dir,
+        verify: impl FnOnce() -> Result<()>,
+        mode: ImportMode,
+        repository_id: Option<&str>,
+        workspace_id: Option<&str>,
+        window_scale: f64,
+    ) -> Result<ImportSummary> {
         match mode {
-            ImportMode::Profile => self.import_profile(source),
+            ImportMode::Profile => self.import_profile(source, verify, window_scale),
+            ImportMode::WorkspaceDocuments => self.import_documents(
+                source,
+                verify,
+                workspace_id.ok_or("Choose the target workspace before importing its report copy")?,
+            ),
+            ImportMode::GitSsh => {
+                #[cfg(windows)]
+                {
+                    use crate::workspace::Kind;
+                    let _guard = self
+                        .mutations
+                        .lock()
+                        .map_err(|_| "Workbench state is unavailable")?;
+                    let repo = repository_id.map(|id| self.repository(id)).transpose()?;
+                    if let Some(repo) = &repo
+                        && repo.item.kind != Kind::Git
+                    {
+                        return Err("Choose the target Git working tree".into());
+                    }
+                    old_git_ssh(source, repo.as_ref().map(|repo| repo.item.path.as_str()))?;
+                    verify()?;
+                    Err("Git SSH settings cannot be activated by this version. Configure the key in OpenSSH for the intended host or ask your administrator to re-provision it.".into())
+                }
+                #[cfg(not(windows))]
+                Err("Old Git SSH settings require the original Windows user. Use that account to identify the key, then configure it in OpenSSH for the intended host.".into())
+            }
+            ImportMode::HostConnection => Err("The old host connection is bound to the Windows user and data directory. Start this version with its own --data-root and open the workspace locally.".into()),
             ImportMode::AiCredentials => {
                 #[cfg(windows)]
                 {
                     let (settings, token) = old_ai(source)?;
-                    directory.verified()?;
+                    verify()?;
                     self.import_ai_settings(settings, token)?;
                     Ok(ImportSummary {
                         ai: true,
@@ -139,7 +231,7 @@ impl Workbench {
                     let repo = self.repository(id)?;
                     self.svn_remote_origin(&repo)?;
                     let login = old_svn(source, &repo.item.path)?;
-                    directory.verified()?;
+                    verify()?;
                     self.repository(id)?;
                     self.store_svn_account(Some(&repo), None, Some(login))?;
                     Ok(ImportSummary {
@@ -156,12 +248,37 @@ impl Workbench {
         }
     }
 
-    fn import_profile(&self, source: &Path) -> Result<ImportSummary> {
+    fn import_profile(
+        &self,
+        source: &Dir,
+        verify: impl FnOnce() -> Result<()>,
+        window_scale: f64,
+    ) -> Result<ImportSummary> {
         let theme = optional_text(source, "desktop-theme.txt")?;
         let language = optional_text(source, "desktop-language.txt")?;
         let channel = optional_text(source, "desktop-update-channel.txt")?;
+        let window = old_window(source, window_scale)?;
         let mut summary = ImportSummary::default();
-        let recent = old_workspaces(source, &self.root, &mut summary)?;
+        let _guard = self
+            .mutations
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?;
+        #[cfg(windows)]
+        let old_db = old_database(source, &self.root)?;
+        #[cfg(not(windows))]
+        match source.symlink_metadata("workbench.sqlite3") {
+            Ok(_) => return Err("Legacy workspace and task identities require the original Windows volume. Import the profile there or open the workspaces and import their report copies separately.".into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err("Cannot inspect the legacy database".into()),
+        }
+        #[cfg(windows)]
+        let has_db = old_db.is_some();
+        #[cfg(not(windows))]
+        let has_db = false;
+        if theme.is_none() && language.is_none() && channel.is_none() && window.is_none() && !has_db
+        {
+            return Err("No legacy profile data was found. Select a copy of the old application data directory.".into());
+        }
         let mut db = self.db()?;
         let transaction = db.transaction().map_err(database_error)?;
         if theme.is_some() || language.is_some() {
@@ -187,17 +304,48 @@ impl Workbench {
             };
             summary.channel = add_setting(&transaction, "update-channel", &value)?;
         }
-        for (id, identity, path, depth) in recent.iter().rev() {
-            let inserted = transaction
-                .execute(
-                    "INSERT INTO workspace VALUES(?1,?2,?3,?4,0) ON CONFLICT DO NOTHING",
-                    params![id, identity, path, depth],
-                )
-                .map_err(database_error)?;
-            summary.workspaces += inserted;
-            summary.skipped_workspaces += 1 - inserted;
+        if let Some(window) = window {
+            summary.window = add_setting(&transaction, "window", &window)?;
         }
+        #[cfg(windows)]
+        if let Some(old_db) = &old_db {
+            let mut archive = Archive::new(&transaction, &mut summary)?;
+            import_workspaces(&old_db.connection, source, &self.root, &mut archive)?;
+            ensure_settled(source)?;
+        }
+        verify()?;
         transaction.commit().map_err(database_error)?;
+        Ok(summary)
+    }
+
+    fn import_documents(
+        &self,
+        source: &Dir,
+        verify: impl FnOnce() -> Result<()>,
+        workspace: &str,
+    ) -> Result<ImportSummary> {
+        let _guard = self
+            .mutations
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?;
+        self.open_current_directory(workspace)?;
+        let private = optional_dir(source, ".devworkbench")?
+            .ok_or("Choose a copy of the workspace containing .devworkbench")?;
+        let reports = optional_dir(&private, "code-reports")?
+            .ok_or("No legacy code reports were found in the selected workspace copy")?;
+        let mut summary = ImportSummary::default();
+        let mut db = self.db()?;
+        let tx = db.transaction().map_err(database_error)?;
+        let mut archive = Archive::new(&tx, &mut summary)?;
+        archive_reports(&mut archive, workspace, &reports)?;
+        if archive.items == 0 {
+            return Err(
+                "No archived report or complete current report was found in the copy".into(),
+            );
+        }
+        verify()?;
+        self.open_current_directory(workspace)?;
+        tx.commit().map_err(database_error)?;
         Ok(summary)
     }
 }
@@ -212,123 +360,687 @@ fn add_setting(db: &Connection, key: &str, value: &impl Serialize) -> Result<boo
     .map_err(database_error)
 }
 
-fn optional_text(root: &Path, name: &str) -> Result<Option<String>> {
-    let file = root.join(name);
-    match fs::symlink_metadata(&file) {
-        Ok(_) => {
-            let content = read_file(&file, MAX_SETTING)?;
-            let text = String::from_utf8(content).map_err(|_| "Invalid legacy text encoding")?;
-            Ok(Some(text.trim_start_matches('\u{feff}').trim().to_owned()))
+fn optional_dir(root: &Dir, name: &str) -> Result<Option<Dir>> {
+    let parent = root
+        .try_clone()
+        .map_err(|_| "Cannot open the legacy directory")?
+        .into_std_file();
+    match cap_primitives::fs::open_dir_nofollow(&parent, Path::new(name)) {
+        Ok(dir) => {
+            let metadata = dir
+                .metadata()
+                .map_err(|_| "Cannot inspect the legacy directory")?;
+            if !metadata.is_dir() || crate::workspace::is_link(&metadata) {
+                return Err("The legacy directory is linked or unavailable".into());
+            }
+            Ok(Some(Dir::from_std_file(dir)))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err("Cannot inspect the legacy file".into()),
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                && matches!(root.symlink_metadata(name), Err(error) if error.kind() == ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(_) => Err("Cannot open the legacy directory without following links".into()),
     }
 }
 
-type RecentRow = (String, String, String, u8);
-
-fn old_workspaces(
-    source: &Path,
-    data: &Path,
-    summary: &mut ImportSummary,
-) -> Result<Vec<RecentRow>> {
-    let file = source.join("workbench.sqlite3");
-    match fs::symlink_metadata(&file) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err("Cannot inspect the legacy database".into()),
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (data, summary);
-        Err(
-            "Legacy workspace identities must be revalidated on their original Windows volume"
-                .into(),
-        )
-    }
+fn optional_file(root: &Dir, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     #[cfg(windows)]
-    {
-        use crate::workspace::{
-            canonical_unlinked, directory_identity, display_path, legacy_windows_identity,
-        };
-        ensure_settled(source)?;
-        let bytes = read_file(&file, MAX_DB)?;
-        ensure_settled(source)?;
-        // SQLite opens only a private copy. It may create a WAL or SHM beside that copy.
-        let scratch = tempfile::tempdir_in(data).map_err(|_| "Cannot allocate import storage")?;
-        let copy = scratch.path().join("old.sqlite3");
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&copy)
-            .and_then(|mut file| file.write_all(&bytes))
-            .map_err(|_| "Cannot prepare the legacy database copy")?;
-        let db = Connection::open(&copy).map_err(database_error)?;
-        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")
-            .map_err(database_error)?;
-        let version: i32 = db
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(database_error)?;
-        if version != 1 {
-            return Err("Unsupported legacy database schema".into());
+    options.custom_flags(0x00200000);
+    match root.open_with(name, &options) {
+        Ok(file) => read_open_file(file.into_std(), limit).map(Some),
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                && matches!(root.symlink_metadata(name), Err(error) if error.kind() == ErrorKind::NotFound) =>
+        {
+            Ok(None)
         }
-        let mut query = db
-            .prepare(
-                "SELECT id,identity,path FROM workspaces ORDER BY last_opened DESC,id LIMIT 20",
+        Err(_) => Err("Cannot open the legacy file without following links".into()),
+    }
+}
+
+fn optional_text(root: &Dir, name: &str) -> Result<Option<String>> {
+    optional_file(root, name, MAX_SETTING)?
+        .map(|bytes| {
+            let text = String::from_utf8(bytes).map_err(|_| "Invalid legacy text encoding")?;
+            Ok(text.trim_start_matches('\u{feff}').trim().to_owned())
+        })
+        .transpose()
+}
+
+fn old_window(source: &Dir, scale: f64) -> Result<Option<WindowGeometry>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Layout {
+        left: f64,
+        top: f64,
+        width: f64,
+        height: f64,
+        maximized: bool,
+    }
+
+    let Some(text) = optional_text(source, "desktop-window-layout.json")? else {
+        return Ok(None);
+    };
+    let layout: Layout = serde_json::from_str(&text).map_err(|_| "Invalid legacy window layout")?;
+    let x = (layout.left * scale).round();
+    let y = (layout.top * scale).round();
+    let width = (layout.width * scale).round();
+    let height = (layout.height * scale).round();
+    if ![x, y]
+        .into_iter()
+        .all(|value| (-131_072.0..=131_072.0).contains(&value))
+        || ![width, height]
+            .into_iter()
+            .all(|value| (1.0..=32_768.0).contains(&value))
+    {
+        return Err("Legacy window geometry is out of range".into());
+    }
+    Ok(Some(WindowGeometry {
+        x: x as i32,
+        y: y as i32,
+        width: width as u32,
+        height: height as u32,
+        maximized: layout.maximized,
+    }))
+}
+
+struct Archive<'a> {
+    db: &'a Connection,
+    summary: &'a mut ImportSummary,
+    items: usize,
+    bytes: usize,
+}
+
+enum Artifact {
+    Document,
+    #[cfg(windows)]
+    Task,
+    #[cfg(windows)]
+    Snapshot,
+    #[cfg(windows)]
+    Evidence,
+}
+
+impl<'a> Archive<'a> {
+    fn new(db: &'a Connection, summary: &'a mut ImportSummary) -> Result<Self> {
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS legacy_artifact(
+                workspace TEXT NOT NULL REFERENCES workspace(id),
+                kind TEXT NOT NULL, item TEXT NOT NULL, metadata TEXT NOT NULL,
+                sha256 TEXT NOT NULL, body BLOB NOT NULL,
+                PRIMARY KEY(workspace,kind,item)
+             );",
+        )
+        .map_err(database_error)?;
+        Ok(Self {
+            db,
+            summary,
+            items: 0,
+            bytes: 0,
+        })
+    }
+
+    fn add(
+        &mut self,
+        workspace: &str,
+        kind: Artifact,
+        item: &str,
+        metadata: &str,
+        body: &[u8],
+    ) -> Result<()> {
+        self.items += 1;
+        self.bytes += body.len() + metadata.len();
+        if self.items > MAX_ARCHIVE_ITEMS || self.bytes > MAX_ARCHIVE_BYTES {
+            return Err(
+                "The legacy archive exceeds the import limit. Select a smaller backup copy.".into(),
+            );
+        }
+        let (kind, count) = match kind {
+            Artifact::Document => ("document", &mut self.summary.documents),
+            #[cfg(windows)]
+            Artifact::Task => ("task", &mut self.summary.tasks),
+            #[cfg(windows)]
+            Artifact::Snapshot => ("snapshot", &mut self.summary.snapshots),
+            #[cfg(windows)]
+            Artifact::Evidence => ("evidence", &mut self.summary.evidence),
+        };
+        let sha256 = format!("{:x}", Sha256::digest(body));
+        let inserted = self
+            .db
+            .execute(
+                "INSERT INTO legacy_artifact VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",
+                params![workspace, kind, item, metadata, sha256, body],
             )
             .map_err(database_error)?;
-        let rows = query
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(database_error)?;
-        let mut recent = Vec::new();
-        for row in rows {
-            let (id, identity, path) = row.map_err(database_error)?;
-            let candidate = (|| {
-                let id = Uuid::parse_str(&id).ok()?;
-                let path = canonical_unlinked(Path::new(&path)).ok()?;
-                if path.starts_with(data) || legacy_windows_identity(&path).ok()? != identity {
-                    return None;
+        if inserted == 1 {
+            *count += 1;
+        } else {
+            let identical: bool = self
+                .db
+                .query_row(
+                    "SELECT metadata=?4 AND sha256=?5 AND body=?6 FROM legacy_artifact
+                 WHERE workspace=?1 AND kind=?2 AND item=?3",
+                    params![workspace, kind, item, metadata, sha256, body],
+                    |row| row.get(0),
+                )
+                .map_err(database_error)?;
+            if !identical {
+                return Err("A different version of a legacy item already exists. To keep both versions, import the other backup into a separate data root.".into());
+            }
+            self.summary.skipped_artifacts += 1;
+        }
+        Ok(())
+    }
+}
+
+fn archive_reports(archive: &mut Archive, workspace: &str, reports: &Dir) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct ReportState {
+        evidence_hash: String,
+        report_hash: Option<String>,
+    }
+
+    if let Some(state) = optional_text(reports, "current.json")? {
+        let hashes: ReportState =
+            serde_json::from_str(&state).map_err(|_| "Invalid legacy report state")?;
+        for (name, expected) in [
+            ("evidence.md", Some(hashes.evidence_hash)),
+            ("current.md", hashes.report_hash),
+        ] {
+            if let Some(expected) = expected {
+                let body = required_markdown(reports, name)?;
+                let text = body.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&body);
+                if !format!("{:x}", Sha256::digest(text)).eq_ignore_ascii_case(&expected) {
+                    return Err("Legacy report body does not match its saved digest. Select an intact copy.".into());
                 }
-                Some((id, directory_identity(&path).ok()?, display_path(&path)))
-            })();
-            if let Some((id, identity, path)) = candidate {
-                let depth = optional_text(
-                    source,
-                    &format!("desktop-repository-scan-depth-{}.txt", id.simple()),
-                )?
-                .and_then(|value| value.parse::<u8>().ok())
-                .filter(|depth| *depth <= 2)
-                .unwrap_or(1);
-                recent.push((id.to_string(), identity, path, depth));
-            } else {
-                summary.skipped_workspaces += 1;
+                archive.add(workspace, Artifact::Document, name, "{}", &body)?;
             }
         }
-        Ok(recent)
+        // The legacy scope and input digests do not match the Tauri report format.
+    } else if reports.symlink_metadata("evidence.md").is_ok()
+        || reports.symlink_metadata("current.md").is_ok()
+    {
+        return Err("The legacy report copy is missing current.json. Copy the complete code-reports directory.".into());
     }
+    if let Some(history) = optional_dir(reports, "history")? {
+        archive_history(archive, workspace, &history)?;
+    }
+    Ok(())
+}
+
+fn archive_history(archive: &mut Archive, workspace: &str, history: &Dir) -> Result<()> {
+    let entries = history
+        .entries()
+        .map_err(|_| "Cannot list legacy report history")?;
+    for (index, entry) in entries.enumerate() {
+        if index >= MAX_ARCHIVE_ITEMS {
+            return Err("The legacy report directory contains too many entries".into());
+        }
+        let entry = entry.map_err(|_| "Cannot list legacy report history")?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(stem) = name
+            .strip_prefix("release-report-")
+            .and_then(|name| name.strip_suffix(".md"))
+        else {
+            continue;
+        };
+        if let Some((date, id)) = stem.rsplit_once('-')
+            && date.len() == 18
+            && date.bytes().enumerate().all(|(index, byte)| {
+                if index == 8 {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_digit()
+                }
+            })
+            && id.len() == 32
+            && Uuid::parse_str(id).is_ok()
+        {
+            let body = required_markdown(history, name)?;
+            archive.add(workspace, Artifact::Document, name, "{}", &body)?;
+        }
+    }
+    Ok(())
+}
+
+fn required_markdown(root: &Dir, name: &str) -> Result<Vec<u8>> {
+    let body = optional_file(root, name, MAX_BODY)?
+        .ok_or("A legacy report body is missing. Select a complete backup copy.")?;
+    std::str::from_utf8(&body).map_err(|_| "Invalid legacy report text encoding")?;
+    Ok(body)
 }
 
 #[cfg(windows)]
-fn ensure_settled(root: &Path) -> Result<()> {
-    for name in ["workbench.sqlite3-wal", "workbench.sqlite3-journal"] {
-        match fs::symlink_metadata(root.join(name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => {
-                return Err("Close the old application and host before copying its profile".into());
-            }
+struct OldDatabase {
+    connection: Connection,
+    _scratch: tempfile::TempDir,
+}
+
+#[cfg(windows)]
+fn old_database(source: &Dir, data: &Path) -> Result<Option<OldDatabase>> {
+    ensure_settled(source)?;
+    let Some(bytes) = optional_file(source, "workbench.sqlite3", MAX_DB)? else {
+        return Ok(None);
+    };
+    ensure_settled(source)?;
+    let scratch = tempfile::tempdir_in(data).map_err(|_| "Cannot allocate import storage")?;
+    let copy = scratch.path().join("old.sqlite3");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&copy)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|_| "Cannot prepare the legacy database copy")?;
+    let connection = Connection::open_with_flags(&copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(database_error)?;
+    connection
+        .execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")
+        .map_err(database_error)?;
+    let version: i32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(database_error)?;
+    if version != 1 {
+        return Err("Unsupported legacy database schema".into());
+    }
+    Ok(Some(OldDatabase {
+        connection,
+        _scratch: scratch,
+    }))
+}
+
+#[cfg(windows)]
+fn ensure_settled(root: &Dir) -> Result<()> {
+    for name in [
+        "workbench.sqlite3-wal",
+        "workbench.sqlite3-journal",
+        "workbench.sqlite3-shm",
+    ] {
+        if !matches!(root.symlink_metadata(name), Err(error) if error.kind() == ErrorKind::NotFound)
+        {
+            return Err("Close the old application and host before copying its profile".into());
         }
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn legacy_secret(root: &Path, name: &str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+fn import_workspaces(
+    old: &Connection,
+    source: &Dir,
+    data: &Path,
+    archive: &mut Archive,
+) -> Result<()> {
+    use crate::workspace::{
+        canonical_unlinked, directory_identity, display_path, legacy_windows_identity,
+    };
+    let has_table = |name: &str| -> Result<bool> {
+        old.query_row(
+            "SELECT type FROM pragma_table_list WHERE schema='main' AND name=?1",
+            [name],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(database_error)?
+        .map_or(Ok(false), |kind| {
+            if kind == "table" {
+                Ok(true)
+            } else {
+                Err("Unsupported legacy database schema".into())
+            }
+        })
+    };
+    if !has_table("workspaces")? {
+        return Err("The legacy database is missing its workspaces table".into());
+    }
+    let task_tables = [
+        has_table("tasks")?,
+        has_table("snapshots")?,
+        has_table("evidence")?,
+    ];
+    if task_tables != [true; 3] && task_tables != [false; 3] {
+        return Err(
+            "The legacy database is missing task archive tables. Copy the full profile.".into(),
+        );
+    }
+    if task_tables == [true; 3] {
+        for table in ["tasks", "snapshots", "evidence"] {
+            let count = old
+                .query_row(
+                    &format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT ?1)"),
+                    [MAX_ARCHIVE_ITEMS as i64 + 1],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(database_error)?;
+            if count > MAX_ARCHIVE_ITEMS as i64 {
+                return Err("The legacy database contains too many task archive rows".into());
+            }
+        }
+        archive.summary.unbound_snapshots = old.query_row(
+            "SELECT count(*) FROM snapshots s WHERE NOT EXISTS(SELECT 1 FROM tasks t WHERE t.snapshot_id=s.id)",
+            [], |row| row.get::<_, i64>(0),
+        ).map_err(database_error)? as usize;
+    }
+    let selected =
+        optional_text(source, "desktop-workspace-id.txt")?.and_then(|id| Uuid::parse_str(&id).ok());
+    let reports = optional_dir(source, "code-reports")?;
+    let mut query = old
+        .prepare("SELECT id,identity,path FROM workspaces ORDER BY last_opened DESC,id LIMIT ?1")
+        .map_err(database_error)?;
+    let rows = query
+        .query_map([MAX_ARCHIVE_ITEMS as i64 + 1], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(database_error)?;
+    for (index, row) in rows.enumerate() {
+        if index == MAX_ARCHIVE_ITEMS {
+            return Err("The legacy database contains too many workspaces".into());
+        }
+        let (old_id, old_identity, path) = row.map_err(database_error)?;
+        let path = PathBuf::from(path);
+        let validated = (|| {
+            let id = Uuid::parse_str(&old_id).ok()?;
+            if !is_local_windows_path(&path) {
+                return None;
+            }
+            let path = canonical_unlinked(&path).ok()?;
+            if !is_local_windows_path(&path)
+                || path.starts_with(data)
+                || legacy_windows_identity(&path).ok()? != old_identity
+            {
+                return None;
+            }
+            Some((id, directory_identity(&path).ok()?, path))
+        })();
+        let Some((id, identity, path)) = validated else {
+            archive.summary.skipped_workspaces += 1;
+            continue;
+        };
+        let depth = optional_text(
+            source,
+            &format!("desktop-repository-scan-depth-{}.txt", id.simple()),
+        )?
+        .and_then(|value| value.parse::<u8>().ok())
+        .filter(|depth| *depth <= 2)
+        .unwrap_or(1);
+        let inserted = archive
+            .db
+            .execute(
+                "INSERT INTO workspace VALUES(?1,?2,?3,?4,?5) ON CONFLICT DO NOTHING",
+                params![
+                    id.to_string(),
+                    identity,
+                    display_path(&path),
+                    depth,
+                    -(index as i64)
+                ],
+            )
+            .map_err(database_error)?;
+        archive.summary.workspaces += inserted;
+        archive.summary.skipped_workspaces += 1 - inserted;
+        let (workspace, existing_path): (String, String) = archive
+            .db
+            .query_row(
+                "SELECT id,path FROM workspace WHERE identity=?1",
+                [&identity],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(database_error)?
+            .ok_or("A legacy workspace ID already belongs to a different directory")?;
+        // Never attach history to an entry whose currently stored path cannot be revalidated.
+        let existing_path = Path::new(&existing_path);
+        if !is_local_windows_path(existing_path)
+            || canonical_unlinked(existing_path).ok().as_ref() != Some(&path)
+        {
+            return Err(
+                "Reopen the workspace at its original validated path before importing its history"
+                    .into(),
+            );
+        }
+        if selected == Some(id) {
+            add_setting(archive.db, "workspace", &workspace)?;
+        }
+        if let Some(reports) = &reports
+            && let Some(history) = optional_dir(reports, &id.simple().to_string())?
+        {
+            archive_history(archive, &workspace, &history)?;
+        }
+        if task_tables == [true; 3] {
+            archive_tasks(archive, source, old, &old_id, &workspace)?;
+        }
+        if directory_identity(&path)? != identity || legacy_windows_identity(&path)? != old_identity
+        {
+            return Err("A legacy workspace directory changed during import".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_local_windows_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+        return false;
+    };
+    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_RAMDISK: u32 = 6;
+    path.is_absolute()
+        && matches!(
+            unsafe { GetDriveTypeW(root.as_ptr()) },
+            DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_RAMDISK
+        )
+}
+
+#[cfg(windows)]
+fn archive_tasks(
+    archive: &mut Archive,
+    source: &Dir,
+    old: &Connection,
+    old_id: &str,
+    workspace: &str,
+) -> Result<()> {
+    // Preserve the old status and sequence as history, including tasks that never completed.
+    let mut tasks = old
+        .prepare(
+            "SELECT id,kind,snapshot_id,status,progress,submitted,started,finished,seq
+           FROM tasks WHERE workspace_id=?1 ORDER BY seq",
+        )
+        .map_err(database_error)?;
+    let mut rows = tasks.query([old_id]).map_err(database_error)?;
+    while let Some(row) = rows.next().map_err(database_error)? {
+        let item = archive_uuid(row.get(0).map_err(database_error)?)?;
+        let kind: String = row.get(1).map_err(database_error)?;
+        let snapshot: Option<String> = row.get(2).map_err(database_error)?;
+        let snapshot_id = snapshot
+            .map(archive_uuid)
+            .transpose()?
+            .map(|id| id.to_string());
+        let status: String = row.get(3).map_err(database_error)?;
+        let progress: u8 = row.get(4).map_err(database_error)?;
+        if kind.is_empty()
+            || kind.len() > 256
+            || progress > 100
+            || !matches!(
+                status.as_str(),
+                "Queued"
+                    | "Running"
+                    | "CancellationRequested"
+                    | "Cancelled"
+                    | "Succeeded"
+                    | "Failed"
+                    | "Interrupted"
+            )
+        {
+            return Err("The legacy database contains an invalid task record".into());
+        }
+        let metadata = serde_json::json!({
+            "kind": kind, "snapshotId": snapshot_id, "status": status, "progress": progress,
+            "submitted": row.get::<_, String>(5).map_err(database_error)?,
+            "started": row.get::<_, Option<String>>(6).map_err(database_error)?,
+            "finished": row.get::<_, Option<String>>(7).map_err(database_error)?,
+            "sequence": row.get::<_, i64>(8).map_err(database_error)?,
+        });
+        // Extension-provided inputs, messages and errors can contain credentials.
+        archive.add(
+            workspace,
+            Artifact::Task,
+            &item.to_string(),
+            &metadata.to_string(),
+            &[],
+        )?;
+    }
+
+    let mut snapshots = old
+        .prepare(
+            "SELECT id,definition,sha256,length,created,file_id FROM snapshots
+         WHERE id IN (SELECT snapshot_id FROM tasks WHERE workspace_id=?1) ORDER BY id",
+        )
+        .map_err(database_error)?;
+    let mut rows = snapshots.query([old_id]).map_err(database_error)?;
+    if old
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks t LEFT JOIN snapshots s ON s.id=t.snapshot_id
+           WHERE t.workspace_id=?1 AND t.snapshot_id IS NOT NULL AND s.id IS NULL)",
+            [old_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(database_error)?
+    {
+        return Err(
+            "A legacy task references a missing snapshot. Select an intact profile copy.".into(),
+        );
+    }
+    let mut files = None;
+    while let Some(row) = rows.next().map_err(database_error)? {
+        let raw_id: String = row.get(0).map_err(database_error)?;
+        let id = archive_uuid(raw_id.clone())?;
+        if old
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE snapshot_id=?1 AND workspace_id<>?2)",
+                params![raw_id, old_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(database_error)?
+        {
+            return Err(
+                "A legacy snapshot is shared by multiple workspaces and cannot be safely assigned"
+                    .into(),
+            );
+        }
+        let definition: String = row.get(1).map_err(database_error)?;
+        if definition.len() > MAX_SETTING {
+            return Err("The legacy snapshot definition exceeds the size limit".into());
+        }
+        let definition: serde_json::Value =
+            serde_json::from_str(&definition).map_err(|_| "Invalid legacy snapshot definition")?;
+        if !definition.is_object() {
+            return Err("Invalid legacy snapshot definition".into());
+        }
+        let body = verified_blob(
+            source,
+            &mut files,
+            archive_uuid(row.get(5).map_err(database_error)?)?,
+            row.get(3).map_err(database_error)?,
+            row.get(2).map_err(database_error)?,
+        )?;
+        let metadata = serde_json::json!({
+            "definition": definition, "created": row.get::<_, String>(4).map_err(database_error)?,
+        });
+        archive.add(
+            workspace,
+            Artifact::Snapshot,
+            &id.to_string(),
+            &metadata.to_string(),
+            &body,
+        )?;
+    }
+
+    let mut evidence = old
+        .prepare(
+            "SELECT e.id,e.task_id,e.kind,e.name,e.sha256,e.length,e.created
+         FROM evidence e JOIN tasks t ON e.task_id=t.id WHERE t.workspace_id=?1 ORDER BY e.id",
+        )
+        .map_err(database_error)?;
+    let mut rows = evidence.query([old_id]).map_err(database_error)?;
+    while let Some(row) = rows.next().map_err(database_error)? {
+        let id = archive_uuid(row.get(0).map_err(database_error)?)?;
+        let metadata = serde_json::json!({
+            "taskId": archive_uuid(row.get(1).map_err(database_error)?)?.to_string(),
+            "kind": row.get::<_, String>(2).map_err(database_error)?,
+            "name": row.get::<_, String>(3).map_err(database_error)?,
+            "created": row.get::<_, String>(6).map_err(database_error)?,
+        });
+        let body = verified_blob(
+            source,
+            &mut files,
+            id,
+            row.get(5).map_err(database_error)?,
+            row.get(4).map_err(database_error)?,
+        )?;
+        archive.add(
+            workspace,
+            Artifact::Evidence,
+            &id.to_string(),
+            &metadata.to_string(),
+            &body,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn archive_uuid(value: String) -> Result<Uuid> {
+    Uuid::parse_str(&value).map_err(|_| "Invalid GUID in the legacy archive".into())
+}
+
+#[cfg(windows)]
+fn verified_blob(
+    source: &Dir,
+    files: &mut Option<Dir>,
+    id: Uuid,
+    length: i64,
+    sha256: String,
+) -> Result<Vec<u8>> {
+    if !(0..=MAX_BODY as i64).contains(&length) {
+        return Err("A legacy snapshot or evidence body exceeds the import size limit".into());
+    }
+    if files.is_none() {
+        *files = optional_dir(source, "files")?;
+    }
+    let files = files
+        .as_ref()
+        .ok_or("Copy the legacy files directory together with its SQLite database")?;
+    let body = optional_file(files, &format!("{}.blob", id.simple()), MAX_BODY)?
+        .ok_or("A legacy snapshot or evidence body is missing. Select a complete backup copy.")?;
+    if body.len() as i64 != length
+        || !format!("{:x}", Sha256::digest(&body)).eq_ignore_ascii_case(&sha256)
+    {
+        return Err("A legacy snapshot or evidence body failed its length or digest check".into());
+    }
+    Ok(body)
+}
+
+#[cfg(windows)]
+fn legacy_secret(root: &Dir, name: &str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let Some(encrypted) = optional_text(root, name)? else {
         return Ok(None);
@@ -340,14 +1052,8 @@ fn legacy_secret(root: &Path, name: &str) -> Result<Option<zeroize::Zeroizing<Ve
 }
 
 #[cfg(windows)]
-fn old_svn(root: &Path, repository_path: &str) -> Result<crate::credentials::SvnLogin> {
-    use sha2::{Digest, Sha256};
-    let key = format!(
-        "{:X}",
-        Sha256::digest(format!("Svn\n{}", repository_path.to_uppercase()))
-    );
-    let filename = format!("desktop-repository-auth-{key}.dat");
-    let source = match legacy_secret(root, &filename)? {
+fn old_svn(root: &Dir, repository_path: &str) -> Result<crate::credentials::SvnLogin> {
+    let source = match legacy_secret(root, &repository_auth_name("Svn", repository_path))? {
         Some(value) => value,
         None => legacy_secret(root, "desktop-default-auth-Svn.dat")?
             .ok_or("No old SVN account in this profile")?,
@@ -366,7 +1072,44 @@ fn old_svn(root: &Path, repository_path: &str) -> Result<crate::credentials::Svn
 }
 
 #[cfg(windows)]
-fn old_ai(root: &Path) -> Result<(crate::ai::AiSettings, zeroize::Zeroizing<String>)> {
+fn repository_auth_name(kind: &str, path: &str) -> String {
+    let key = format!(
+        "{:X}",
+        Sha256::digest(format!("{kind}\n{}", path.to_uppercase()))
+    );
+    format!("desktop-repository-auth-{key}.dat")
+}
+
+#[cfg(windows)]
+fn old_git_ssh(root: &Dir, path: Option<&str>) -> Result<()> {
+    let local = path
+        .map(|path| legacy_secret(root, &repository_auth_name("Git", path)))
+        .transpose()?
+        .flatten();
+    let source = match local {
+        Some(value) => value,
+        None => legacy_secret(root, "desktop-default-auth-Git.dat")?
+            .ok_or("No old Git SSH setting was found. Select the matching legacy profile or configure Git SSH in OpenSSH.")?,
+    };
+    #[derive(Deserialize)]
+    struct GitAuthentication {
+        #[serde(rename = "PrivateKey")]
+        private_key: Option<String>,
+    }
+    let record: GitAuthentication = serde_json::from_slice(&source)
+        .map_err(|_| "Invalid old Git SSH setting. Re-enter the configuration in OpenSSH.")?;
+    let key = zeroize::Zeroizing::new(record.private_key.unwrap_or_default());
+    if key.trim().is_empty() {
+        return Err(
+            "The old Git SSH setting does not specify a key. Configure it directly in OpenSSH."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn old_ai(root: &Dir) -> Result<(crate::ai::AiSettings, zeroize::Zeroizing<String>)> {
     use crate::ai::{AiSettings, Protocol};
     use serde_json::Value;
     use zeroize::Zeroizing;
@@ -495,7 +1238,7 @@ fn unprotect(encrypted: &mut [u8]) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         )
     };
     if success == 0 || output.pbData.is_null() {
-        return Err("The current Windows user cannot open these credentials".into());
+        return Err("The current Windows user cannot open these credentials. Use the original Windows account and an intact copy, or re-enter the credentials.".into());
     }
     let clear = unsafe { std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize) };
     let copy = (clear.len() <= MAX_SETTING).then(|| Zeroizing::new(clear.to_vec()));
@@ -504,143 +1247,5 @@ fn unprotect(encrypted: &mut [u8]) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     copy.ok_or_else(|| "The legacy credentials exceed the size limit".into())
 }
 
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use crate::workspace::legacy_windows_identity;
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use std::ptr::null;
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData},
-    };
-
-    #[test]
-    fn copies_closed_profile_preserving_directory_identity_and_existing_settings() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("old");
-        let checkout = temp.path().join("checkout");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&checkout).unwrap();
-        let old = source.join("workbench.sqlite3");
-        let database = Connection::open(&old).unwrap();
-        let id = Uuid::new_v4();
-        database
-            .execute_batch(
-                "PRAGMA journal_mode=WAL; PRAGMA user_version=1;
-             CREATE TABLE workspaces(id,identity,path,last_opened);",
-            )
-            .unwrap();
-        database
-            .execute(
-                "INSERT INTO workspaces VALUES(?1,?2,?3,?4)",
-                params![
-                    id.to_string().to_uppercase(),
-                    legacy_windows_identity(&checkout).unwrap(),
-                    checkout.to_str(),
-                    "2026-01-01T00:00:00Z"
-                ],
-            )
-            .unwrap();
-        database
-            .execute(
-                "INSERT INTO workspaces VALUES(?1,?2,?3,?4)",
-                params![
-                    Uuid::new_v4().to_string(),
-                    "wrong identity",
-                    checkout.to_str(),
-                    "2026-01-02T00:00:00Z"
-                ],
-            )
-            .unwrap();
-        drop(database);
-        let before = fs::read(&old).unwrap();
-        fs::write(source.join("desktop-theme.txt"), "\u{feff}Light").unwrap();
-        fs::write(
-            source.join(format!("desktop-repository-scan-depth-{}.txt", id.simple())),
-            "2",
-        )
-        .unwrap();
-        fs::write(source.join("desktop-update-channel.txt"), "Preview").unwrap();
-        let data = temp.path().join("new");
-        let wb = Workbench::open(&data).unwrap();
-        let summary = wb.import_profile(&source).unwrap();
-        assert_eq!((summary.workspaces, summary.skipped_workspaces), (1, 1));
-        assert!(summary.preferences && summary.channel);
-        let repeated = wb.import_profile(&source).unwrap();
-        assert_eq!(repeated.workspaces, 0);
-        assert!(!repeated.preferences && !repeated.channel);
-        let state = wb.reopen(&id.to_string()).unwrap();
-        assert_eq!(state.current.unwrap().depth, 2);
-        assert_eq!(before, fs::read(&old).unwrap());
-        assert_eq!(fs::read_dir(&source).unwrap().count(), 4);
-        fs::write(source.join("workbench.sqlite3-wal"), []).unwrap();
-        assert!(wb.import_profile(&source).is_err());
-    }
-
-    fn protect_fixture(clear: &[u8]) -> String {
-        let mut clear = zeroize::Zeroizing::new(clear.to_vec());
-        let input = CRYPT_INTEGER_BLOB {
-            cbData: clear.len() as u32,
-            pbData: clear.as_mut_ptr(),
-        };
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        let success = unsafe {
-            CryptProtectData(
-                &input,
-                null(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
-        assert_ne!(success, 0);
-        let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
-        let encoded = STANDARD.encode(bytes);
-        unsafe { LocalFree(output.pbData.cast()) };
-        encoded
-    }
-
-    #[test]
-    fn same_user_dpapi_fixture_recovers_active_ai_profile() {
-        let temp = tempfile::tempdir().unwrap();
-        let encoded = protect_fixture(br#"{"Profiles":[{"Id":"other","Protocol":1,"Endpoint":"https://example.invalid/v1","DefaultModelId":"unused","ApiKey":"unused-fixture","Models":[]},{"Id":"active","Protocol":0,"Endpoint":"https://example.invalid/v1/chat/completions","DefaultModelId":"demo","ApiKey":"synthetic-key","Models":[{"Id":"demo","ContextTokens":8192,"MaxOutputTokens":1024}]}],"ActiveProfileId":"active"}"#);
-        let file = temp.path().join("desktop-ai-review.dat");
-        fs::write(&file, &encoded).unwrap();
-        let (settings, token) = old_ai(temp.path()).unwrap();
-        assert_eq!(settings.endpoint, "https://example.invalid/v1");
-        assert_eq!(settings.model, "demo");
-        assert_eq!(settings.context_tokens, 8192);
-        assert_eq!(token.as_str(), "synthetic-key");
-        assert_eq!(fs::read_to_string(&file).unwrap(), encoded);
-        fs::write(file, "invalid").unwrap();
-        assert!(old_ai(temp.path()).is_err());
-    }
-
-    #[test]
-    fn same_user_dpapi_fixture_prefers_repository_svn_account() {
-        use sha2::{Digest, Sha256};
-
-        let temp = tempfile::tempdir().unwrap();
-        let path = r"D:\Fixtures\Mixed Case";
-        let key = format!("{:X}", Sha256::digest(b"Svn\nD:\\FIXTURES\\MIXED CASE"));
-        let specific = temp
-            .path()
-            .join(format!("desktop-repository-auth-{key}.dat"));
-        let default = temp.path().join("desktop-default-auth-Svn.dat");
-        let specific_data = protect_fixture(br#"{"Username":"repository","Password":"specific"}"#);
-        let default_data = protect_fixture(br#"{"Username":"fallback","Password":"default"}"#);
-        fs::write(&default, &default_data).unwrap();
-        assert_eq!(old_svn(temp.path(), path).unwrap().username, "fallback");
-        fs::write(&specific, &specific_data).unwrap();
-        let selected = old_svn(temp.path(), path).unwrap();
-        assert_eq!(selected.username, "repository");
-        assert_eq!(selected.password, "specific");
-        assert_eq!(fs::read_to_string(&specific).unwrap(), specific_data);
-        assert_eq!(fs::read_to_string(&default).unwrap(), default_data);
-        fs::write(specific, "invalid").unwrap();
-        assert!(old_svn(temp.path(), path).is_err());
-    }
-}
+#[cfg(test)]
+mod tests;

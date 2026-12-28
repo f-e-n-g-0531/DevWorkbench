@@ -40,15 +40,31 @@ Windows 最终验证中，`pnpm install --frozen-lockfile`、`pnpm typecheck`、
 | DW-01.4 | 设置 / 外观、语言、窗口还原 | preferences, save_preferences + Rust 窗口事件 | 部分。中英、深浅/系统主题及窗口尺寸/位置保存。Windows 独立桌面实测深色中文、浅色英文和重新加载偏好。新增无头 Rust 用例验证正常几何、最大化状态保留正常几何及 SQLite 重开读取。Tauri 窗口关闭事件和实际屏幕跨进程还原未验。 |
 | DW-01.5 | 工程台 / 版本控制日志及打开方式 / 文件管理器、终端、外部 Diff | `operation_log`、`launch_repository_tool` | 部分。仓库根可交给系统文件管理器或终端，Rust 复验当前仓库身份、固定工具并记录结果。Windows 测试确认含空格和符号的路径只作为工作目录传入。桌面启动、外部 Diff 和自定义工具待验或迁移。 |
 | DW-01.6 | 设置 / 默认 Git SSH、SVN 认证、当前项目覆盖 | `svn_account`、`save_svn_account` + 受限 SVN CLI | 部分。支持按 HTTPS 源绑定的默认及仓库级 SVN 账号，密码只由系统密钥库和 CLI 标准输入传递。模拟密钥库及受限 loopback CONNECT 测试通过，真实密钥库和 HTTPS 登录未验。Git SSH 待迁移。 |
-| DW-01.7 | 旧 JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy`，审查/报告 → `legacy_exclusions` | 部分。导入 Windows 旧 SQLite 最近记录、扫描深度、外观、语言、更新渠道、活动 AI 档案及当前项目 SVN 认证。导入要求关闭旧宿主并选择数据目录副本。同用户 DPAPI 可区分 SVN 项目、默认及损坏记录。审查与报告可分别读取当前工作区的旧排除规则。Windows 临时 Git 回归验证 BOM、关闭规则、复合扩展名、目录名大小写、过期工作区及拒绝硬链接，源保持原样。剩余 .devworkbench 正文、窗口布局、任务、快照及 Git SSH 待迁移。 |
+| DW-01.7 | 旧 Windows JSON/SQLite、工作区 .devworkbench、Windows DPAPI | 设置 → 旧版 v0.2.11 → `import_legacy`，报告副本使用 `workspaceDocuments`，审查/报告 → `legacy_exclusions` | 部分。已接通工作区、常规偏好、窗口几何和同用户 AI/SVN 认证的导入。已归档可验证的报告正文及带工作区归属的历史任务、快照和证据。Git SSH、命名管道、报告归档界面及报告选项映射见下方边界。 |
+
+### 旧数据导入边界
+
+关闭旧桌面和 TaskHost 后复制完整数据根，再从文件夹选择器选择副本。Windows 配置导入拒绝 SQLite WAL、SHM 和回滚日志，只打开新数据根内的私有 SQLite 副本。历史只能附加到原本地卷上重新通过目录身份验证的工作区。已有同一身份的 Tauri 工作区沿用现有 ID 和设置。移动、缺失、远程或身份不符的工作区计入跳过。macOS/Linux 若检测到旧 SQLite，返回在原 Windows 卷验证或分开导入报告副本的指引。
+
+| 数据 | 当前行为 |
+| --- | --- |
+| 窗口布局 | 验证旧 WPF 的位置、尺寸和最大化状态。按主屏缩放转换成 Tauri 像素，沿用 Tauri 的屏幕可见性检查。旧显示器标识和相对偏移不迁移。首次写入后尝试应用到当前窗口，已有 Tauri 窗口设置优先。 |
+| 报告 | `workspaceDocuments` 接收当前工作区 ID 及包含 `.devworkbench/code-reports/` 的副本。按 `current.json` 校验当前证据和报告，归档符合旧命名规则的历史 Markdown。Windows 配置导入也处理配置根内按工作区 GUID 保存的历史报告。旧项目选择、报告范围摘要以及当前 AI 报告状态无对应映射。 |
+| 任务、快照和证据 | 归档任务 ID、类别、原状态、进度、时间、顺序及快照关系。可能含凭据的任务输入、错误和消息字段不导入。对所属旧任务的快照和证据核对正文长度及 SHA-256。无任务归属的快照单独计数，共用到多个工作区的快照拒绝导入。旧任务不进入当前队列，旧正文不参加新报告生成。 |
+| Git SSH | `gitSsh` 检查所选 Git 工作树的旧覆盖值，缺省时检查旧默认值。DPAPI 需要原 Windows 用户。当前没有可安全启用旧 SSH 配置的消费入口，因此返回在 OpenSSH 配置或重新签发的操作指引。密钥引用不回传、不落库、不访问所指文件，也不执行 Git/SSH。 |
+| 连接 | `hostConnection` 返回使用 Tauri 自有 `--data-root` 并本地打开工作区的指引。旧 Windows 命名管道由原用户及配置目录身份派生。 |
+
+归档位于新数据根的 `tauri.sqlite3` 的 `legacy_artifact` 表。可在应用关闭后用 SQLite 只读检查 `workspace`、`kind`、`item`、`metadata`、`sha256`、`body` 列。归档正文可能含源码，迁移命令只返回计数。重复导入相同内容时计入 `skippedArtifacts`。同一归档键已保存不同内容时回滚本次导入。路径读取拒绝链接目录、符号链接和硬链接文件，每个 SQLite 或正文文件最多 32 MiB，每次最多归档 1000 项、总大小 128 MiB。当前设置菜单仍只提供配置、AI 和 SVN 模式，新增模式可经现有迁移 IPC 调用。
+
+Windows 的 8 项无头迁移测试使用临时目录、SQLite 和合成的同用户 DPAPI 数据，验证目录身份、源字节不变、重复导入、正文篡改与硬链接拒绝、事务回滚、布局持久化及 Git SSH 错误边界。多屏几何应用和 macOS/Linux 真机尚未验收。
 
 ## DW-02 任务宿主
 
 | 编号 | 旧入口或验收粒度 | 新调用或边界 | 状态及证据 |
 | --- | --- | --- | --- |
-| DW-02.1 | 连接、最近 20 项、重开及目录身份 | 进程内 workspace_state + 平台目录标识 | 部分。平台目录标识、最近和本地 SQLite；连接兼容与独立宿主仍待。 |
-| DW-02.2 | 任务提交、取消、查询及幂等、FIFO | `submit_capture`、`cancel_capture`、`list_tasks` | 部分。比较任务 FIFO、取消、同 ID 幂等及工作区内倒序分页。SQLite 回归验证超过 50 条、插入新任务后旧页保持范围和跨工作区游标被拒绝。通用注册及外部 API 待迁移。 |
-| DW-02.3 | 不可变快照、长度/SHA-256、证据读写 | 比较快照与证据入库、`read_capture_snapshot`、`read_evidence` | 部分。快照固定工作区与仓库身份、比较版本和路径。执行和读取校验快照及证据的长度和 SHA-256。临时 Git 采集回归覆盖可见范围、损坏拒绝、切换工作区时隔离及重开后复查。原有外部快照流和独立证据 API 待迁移。 |
+| DW-02.1 | 连接、最近 20 项、重开及目录身份 | 进程内 workspace_state + 平台目录标识 | 部分。平台目录标识、最近和本地 SQLite；旧 Windows 连接标识由用户和数据目录派生，迁移入口返回改用独立数据根的指引；独立宿主待实现。 |
+| DW-02.2 | 任务提交、取消、查询及幂等、FIFO | `submit_capture`、`cancel_capture`、`list_tasks` | 部分。比较任务 FIFO、取消、同 ID 幂等及工作区内倒序分页。SQLite 回归验证超过 50 条、插入新任务后旧页保持范围和跨工作区游标被拒绝。旧宿主任务历史归档。通用注册及外部 API 待迁移。 |
+| DW-02.3 | 不可变快照、长度/SHA-256、证据读写 | 比较快照与证据入库、`read_capture_snapshot`、`read_evidence` | 部分。快照固定工作区与仓库身份、比较版本和路径。执行和读取校验快照及证据的长度和 SHA-256。临时 Git 采集回归覆盖可见范围、损坏拒绝、切换工作区时隔离及重开后复查。有任务归属的旧快照和证据可校验后归档。原有外部快照流和独立证据 API 待迁移。 |
 | DW-02.4 | 崩溃恢复、进程锁、--data-root、旧 Windows 命名管道 | Rust 初始化、兼容文档 | 部分。显式数据根路径异常会启动失败，无回退；根目录逐级拒绝链接/非目录路径，WebView 子目录共用同一根并拒绝链接；SQLite 根目录独占锁与启动恢复已实现。新增无头用例检查两个实例根路径隔离和几何数据重启读取。未启动多份 GUI，真实 WebView profile 分离及权限拒绝尚未验。旧命名管道待迁移。 |
 
 ## DW-03 Git

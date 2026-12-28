@@ -188,14 +188,19 @@ export interface UpdateSettings {
   blocked: 'missingPublicKey' | 'unsupportedInstallation' | null
 }
 export interface UpdateOffer { id: string; version: string; platform: string; notes: string | null }
-export type ImportMode = 'profile' | 'aiCredentials' | 'svnCredentials'
-export interface ImportSummary { workspaces: number; skippedWorkspaces: number; preferences: boolean; channel: boolean; ai: boolean; svn: boolean }
+export type ImportMode = 'profile' | 'aiCredentials' | 'svnCredentials' | 'workspaceDocuments' | 'gitSsh' | 'hostConnection'
+export interface ImportSummary {
+  workspaces: number; skippedWorkspaces: number; preferences: boolean; channel: boolean; window: boolean
+  ai: boolean; svn: boolean; documents: number; tasks: number; snapshots: number; evidence: number
+  skippedArtifacts: number; unboundSnapshots: number
+}
 
 export const api = {
   state: () => invoke<WorkspaceState>('workspace_state'),
   browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
   selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
-  importLegacy: (pageId: string, mode: ImportMode, repositoryId?: string) => invoke<ImportSummary>('import_legacy', { pageId, mode, repositoryId }),
+  importLegacy: (pageId: string, mode: ImportMode, repositoryId?: string, workspaceId?: string) =>
+    invoke<ImportSummary>('import_legacy', { pageId, mode, repositoryId, workspaceId }),
   legacyExclusions: (workspaceId: string, scope: 'review' | 'report') =>
     invoke<string[]>('legacy_exclusions', { workspaceId, scope }),
   saveExport: (pageId: string, name: string, source: ExportSource) => invoke<void>('save_export', { pageId, name, source }),
