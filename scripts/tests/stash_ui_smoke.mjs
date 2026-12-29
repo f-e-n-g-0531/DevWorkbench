@@ -85,12 +85,14 @@ try {
         throw error
       })
     const click = async (text, selector = 'button') => {
-      assert(await evalPage(`(() => {
+      // React may commit the menu or enable the action after the previous CDP response.
+      // Retry only while no click has been sent.
+      await until(() => evalPage(`(() => {
         const button = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(b => b.textContent.trim() === ${JSON.stringify(text)})
         if (!button || button.disabled) return false
         button.click()
         return true
-      })()`), text)
+      })()`))
     }
     const dialogName = () => evalPage('document.querySelector("dialog[open]")?.getAttribute("aria-label")')
     await click('Git')
@@ -165,6 +167,12 @@ try {
   await checkTheme({ language: 'en-US', theme: 'light', menu: 'Stashes…', open: 'Git stashes',
     action: 'Apply…', dialog: 'Apply Git stash', confirm: 'Confirm operation', actionType: 'applyStash' })
 } catch (error) {
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    // Only expose source locations, never page text or evaluated expressions.
+    const locations = [...String(error.stack).matchAll(/stash_ui_smoke\.mjs:(\d+):(\d+)/g)]
+      .slice(0, 5).map(([, line, column]) => `${line}:${column}`)
+    console.error(`::error::UI smoke failed at stash_ui_smoke.mjs ${locations.join(' / ') || 'startup'}`)
+  }
   console.error(diagnostics)
   throw error
 } finally {

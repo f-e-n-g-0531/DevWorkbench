@@ -22,6 +22,20 @@ awk '
   /panicked at src\/[A-Za-z0-9_\/.+-]+\.rs:[0-9]+:[0-9]+:/ {
     match($0, /src\/[A-Za-z0-9_\/.+-]+\.rs:[0-9]+:[0-9]+:/)
     print "::error::Rust panic at " substr($0, RSTART, RLENGTH-1)
+    panic_detail = 1
+    next
+  }
+  panic_detail {
+    # Classify only the line immediately following a panic. Do not copy its text.
+    panic_detail = 0
+    if (/Err.*SVN did not complete the operation/) print "::error::SVN mutation command failed"
+    if (/Err.*SVN could not verify the final working copy/) print "::error::SVN result verification failed"
+    if (/Err.*The repository changed\. Review the selection again/) print "::error::Approval fingerprint changed"
+    if (/Err.*The data directory is in use/) print "::error::Data directory lock in use"
+    if (match($0, /Os \{ code: [0-9]+,/)) {
+      os_code = substr($0, RSTART+11, RLENGTH-12)
+      if (os_code ~ /^[0-9]+$/ && length(os_code) <= 10) print "::error::OS error code " os_code
+    }
   }
 ' "$log"
 exit "$status"

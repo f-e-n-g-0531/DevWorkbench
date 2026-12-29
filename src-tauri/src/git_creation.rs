@@ -109,10 +109,7 @@ struct ApprovedCreation {
 
 enum Creation {
     Init,
-    Clone {
-        name: String,
-        source: Source,
-    },
+    Clone { name: String, source: Source },
 }
 
 enum Source {
@@ -143,7 +140,11 @@ impl Workbench {
         Ok(choice)
     }
 
-    pub fn prepare_git_creation(&self, page_id: &str, action: CreateAction) -> Result<CreationReview> {
+    pub fn prepare_git_creation(
+        &self,
+        page_id: &str,
+        action: CreateAction,
+    ) -> Result<CreationReview> {
         let mut state = self.git_creation.lock().map_err(|_| FAILED)?;
         state.approval = None;
         let selected = self.take_directory(page_id)?;
@@ -246,7 +247,12 @@ impl Workbench {
         let repo = stage.join("repository");
         match &approval.action {
             Creation::Init => {
-                git_run(stage, stage, &["init", "--template=", "--", "repository"], 4096)?;
+                git_run(
+                    stage,
+                    stage,
+                    &["init", "--template=", "--", "repository"],
+                    4096,
+                )?;
             }
             Creation::Clone { source, .. } => {
                 let (endpoint, protocol, origin) = match source {
@@ -264,31 +270,29 @@ impl Workbench {
                 };
                 approval.check_expiry()?;
                 let mut command = git_command(stage, stage)?;
-                command
-                    .env("GIT_ALLOW_PROTOCOL", protocol)
-                    .args([
-                        "-c",
-                        "http.followRedirects=false",
-                        "-c",
-                        "http.proxy=",
-                        "-c",
-                        "http.sslVerify=true",
-                        "-c",
-                        "http.emptyAuth=false",
-                        "-c",
-                        "http.delegation=none",
-                        "-c",
-                        "http.lowSpeedLimit=1",
-                        "-c",
-                        "http.lowSpeedTime=15",
-                        "clone",
-                        "--no-checkout",
-                        "--no-local",
-                        "--no-hardlinks",
-                        "--no-recurse-submodules",
-                        "--reject-shallow",
-                        "--template=",
-                    ]);
+                command.env("GIT_ALLOW_PROTOCOL", protocol).args([
+                    "-c",
+                    "http.followRedirects=false",
+                    "-c",
+                    "http.proxy=",
+                    "-c",
+                    "http.sslVerify=true",
+                    "-c",
+                    "http.emptyAuth=false",
+                    "-c",
+                    "http.delegation=none",
+                    "-c",
+                    "http.lowSpeedLimit=1",
+                    "-c",
+                    "http.lowSpeedTime=15",
+                    "clone",
+                    "--no-checkout",
+                    "--no-local",
+                    "--no-hardlinks",
+                    "--no-recurse-submodules",
+                    "--reject-shallow",
+                    "--template=",
+                ]);
                 if matches!(source, Source::Https(_)) {
                     // A depth request makes Git refuse the dumb HTTP walker, which may load
                     // HTTP alternates. The smart protocol reserves INT_MAX for infinite depth.
@@ -302,7 +306,12 @@ impl Workbench {
                 checkout(stage, &repo)?;
                 approval.check_expiry()?;
                 if let Some(origin) = origin {
-                    git_run(stage, &repo, &["remote", "set-url", "origin", &origin], 4096)?;
+                    git_run(
+                        stage,
+                        &repo,
+                        &["remote", "set-url", "origin", &origin],
+                        4096,
+                    )?;
                 }
             }
         }

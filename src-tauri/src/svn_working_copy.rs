@@ -457,7 +457,8 @@ impl Workbench {
         if switching {
             args.push(&peg);
         }
-        args.push(".@");
+        // The switch destination is a literal local path, not another URL@PEG.
+        args.push(".");
         if Instant::now() > expires_at {
             return Err("Confirmation has expired".into());
         }

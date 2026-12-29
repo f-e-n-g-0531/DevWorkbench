@@ -262,7 +262,7 @@ mod tests {
         let pristine = ["--ignore-keywords", "-r", "BASE", "--", "./file@"];
         assert!(!svn_needs_login("cat", &base));
         assert!(!svn_needs_login("cat", &pristine));
-        assert!(svn_needs_login("switch", &["--", url, ".@"]));
+        assert!(svn_needs_login("switch", &["--", url, "."]));
         assert!(svn_needs_login("cat", &["-r", "42", "--", url]));
         assert!(svn_needs_login("cat", &["-r", "BASE", "--", url]));
         let mixed = ["-r", "BASE", "--", "./file@", url];

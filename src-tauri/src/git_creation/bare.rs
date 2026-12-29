@@ -77,12 +77,10 @@ pub(super) fn snapshot(source: &SelectedDirectory, destination: Option<&Path>) -
             "pack" => {
                 snapshot.directory(&relative)?;
                 for name in snapshot.names(&directory)? {
-                    let valid = name
-                        .split_once('.')
-                        .is_some_and(|(stem, extension)| {
-                            stem.strip_prefix("pack-").is_some_and(|id| hex_oid(id, 40))
-                                && matches!(extension, "pack" | "idx" | "rev" | "bitmap" | "mtimes")
-                        });
+                    let valid = name.split_once('.').is_some_and(|(stem, extension)| {
+                        stem.strip_prefix("pack-").is_some_and(|id| hex_oid(id, 40))
+                            && matches!(extension, "pack" | "idx" | "rev" | "bitmap" | "mtimes")
+                    });
                     if !valid {
                         return Err(BARE.into());
                     }
@@ -105,7 +103,11 @@ pub(super) fn snapshot(source: &SelectedDirectory, destination: Option<&Path>) -
         if !matches!(name.as_str(), "heads" | "tags") {
             return Err(BARE.into());
         }
-        snapshot.refs(&open_directory(&refs, &name)?, Path::new("refs").join(name), 1)?;
+        snapshot.refs(
+            &open_directory(&refs, &name)?,
+            Path::new("refs").join(name),
+            1,
+        )?;
     }
     source.verified().map_err(|_| SOURCE_CHANGED)?;
     Ok(snapshot.digest.finalize().into())

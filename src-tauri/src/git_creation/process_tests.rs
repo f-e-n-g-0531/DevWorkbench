@@ -45,10 +45,11 @@ fn process_tree_worker() {
         assert!(Instant::now() < deadline, "helper did not start");
         thread::sleep(POLL);
     }
-    if mode == "running" {
-        helper.wait().unwrap();
+    if mode == "exiting" {
+        // Only this isolated worker exits; its helper must keep the stdout pipe open.
+        std::process::exit(0);
     }
-    // In the other mode, the command exits while the helper still holds its stdout pipe.
+    helper.wait().unwrap();
 }
 
 #[test]

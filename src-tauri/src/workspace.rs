@@ -29,7 +29,18 @@ pub struct Workbench {
     pub(crate) update_pending: Mutex<Option<crate::updates::PendingUpdate>>,
     pub(crate) preview_gate: Mutex<()>,
     pub(crate) preview_copies: Mutex<Vec<tempfile::TempDir>>,
-    _lock: File,
+    // Drop this last, after SQLite has closed.
+    _lock: DataLock,
+}
+
+struct DataLock(File);
+
+impl Drop for DataLock {
+    fn drop(&mut self) {
+        // A concurrent fork may still hold a duplicate until exec. Release the lock
+        // explicitly rather than relying on the last descriptor being closed.
+        let _ = self.0.unlock();
+    }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -301,7 +312,7 @@ impl Workbench {
             update_pending: Mutex::new(None),
             preview_gate: Mutex::new(()),
             preview_copies: Mutex::new(Vec::new()),
-            _lock: data_lock,
+            _lock: DataLock(data_lock),
         };
         if let Some(id) = workbench.setting::<String>("workspace")? {
             let _ = workbench.reopen(&id);
@@ -999,6 +1010,20 @@ pub(crate) fn legacy_windows_identity(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use crate::repository::tests::run_fixture;
+
+    #[test]
+    fn data_lock_is_exclusive_and_released_on_shutdown() {
+        let data = tempfile::tempdir().unwrap();
+        let first = Workbench::open(data.path()).unwrap();
+        assert_eq!(
+            Workbench::open(data.path()).err().as_deref(),
+            Some("The data directory is in use")
+        );
+        #[cfg(target_os = "linux")]
+        let _inherited = first._lock.0.try_clone().unwrap();
+        drop(first);
+        let _second = Workbench::open(data.path()).unwrap();
+    }
 
     #[test]
     fn scanning_distinguishes_same_names_and_preserves_each_workspace_depth() {

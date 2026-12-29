@@ -6,8 +6,7 @@ use std::{
         process::CommandExt,
     },
     process::{Child, Command},
-    ptr,
-    thread,
+    ptr, thread,
     time::Instant,
 };
 

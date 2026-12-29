@@ -64,16 +64,11 @@ pub(super) fn rename(
     name: &str,
     expires: Instant,
 ) -> io::Result<()> {
-    use std::os::windows::{
-        fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle},
-    };
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::{
-        Foundation::{HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, RtlNtStatusToDosError},
+        Foundation::{HANDLE, NTSTATUS, RtlNtStatusToDosError},
         Storage::FileSystem::{
-            DELETE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            ReOpenFile, SYNCHRONIZE,
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, SYNCHRONIZE,
         },
     };
 
@@ -104,24 +99,13 @@ pub(super) fn rename(
     }
 
     const FILE_RENAME_INFORMATION: i32 = 10;
+    check_deadline(expires)?;
     let source = fs::OpenOptions::new()
         .access_mode(DELETE | SYNCHRONIZE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(source)?;
-    // Request addition rights on the verified directory without resolving its path again.
-    let handle = unsafe {
-        ReOpenFile(
-            destination.as_raw_handle(),
-            FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // ReOpenFile returned a new owned handle.
-    let destination = unsafe { fs::File::from_raw_handle(handle) };
+    // Use the verified directory as the root of the relative name directly.
+    // The kernel checks permission to add the entry as part of the rename.
     let mut information = FileRenameInformation {
         replace_if_exists: 0,
         root_directory: destination.as_raw_handle(),

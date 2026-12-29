@@ -30,7 +30,8 @@ impl Fixture {
     }
 
     fn prepare(&self, path: &Path, action: CreateAction) -> Result<CreationReview> {
-        self.workbench.prepare_git_creation(&self.select(path), action)
+        self.workbench
+            .prepare_git_creation(&self.select(path), action)
     }
 
     fn bare(&self, stored_path: &str) -> PathBuf {
@@ -68,7 +69,7 @@ impl Fixture {
             "source.git",
         ]);
         git_output(command, 4096).unwrap();
-        let source = stage.join("source.git");
+        let source = self.root.join("source.git");
         // A clone may store source metadata. Use the supported standard bare configuration.
         fs::write(
             source.join("config"),
@@ -108,14 +109,19 @@ fn initializes_an_empty_workspace_only_after_review_and_opens_it() {
     assert!(wb.state().unwrap().current.is_none());
     assert!(wb.execute_git_creation("fabricated").is_err());
     let page = f.select(&target);
-    let review = wb.prepare_git_creation(&page, CreateAction::Init {}).unwrap();
+    let review = wb
+        .prepare_git_creation(&page, CreateAction::Init {})
+        .unwrap();
     assert_eq!(
         review.destination,
         display_path(&target.canonicalize().unwrap())
     );
     assert!(review.source.is_none());
     assert!(!target.join(".git").exists());
-    assert!(wb.prepare_git_creation(&page, CreateAction::Init {}).is_err());
+    assert!(
+        wb.prepare_git_creation(&page, CreateAction::Init {})
+            .is_err()
+    );
     let review = f.prepare(&target, CreateAction::Init {}).unwrap();
     let opened = wb.execute_git_creation(&review.id).unwrap();
     assert_eq!(opened.current.unwrap().path, review.destination);
@@ -185,14 +191,22 @@ fn rejects_stale_identity_expiry_nested_directories_and_collisions() {
         wb.execute_git_creation(&review.id).err().as_deref(),
         Some(COLLISION)
     );
-    assert_eq!(fs::read_to_string(target.join("existing.txt")).unwrap(), "keep");
+    assert_eq!(
+        fs::read_to_string(target.join("existing.txt")).unwrap(),
+        "keep"
+    );
     assert!(
         fs::read_dir(target.join("reserved-next"))
             .unwrap()
             .next()
             .is_none()
     );
-    assert!(wb.operations().unwrap().iter().all(|event| !event.succeeded));
+    assert!(
+        wb.operations()
+            .unwrap()
+            .iter()
+            .all(|event| !event.succeeded)
+    );
 
     for marker in [".git", ".svn"] {
         let parent = f.directory(&format!("parent-{marker}"));
@@ -263,7 +277,10 @@ fn refuses_source_configuration_and_private_checkout_files_before_publication() 
     let parent = f.directory("destination");
     let review = f.prepare(&parent, f.local_action(&source, "copy")).unwrap();
     assert_eq!(
-        f.workbench.execute_git_creation(&review.id).err().as_deref(),
+        f.workbench
+            .execute_git_creation(&review.id)
+            .err()
+            .as_deref(),
         Some(TREE)
     );
     assert!(!parent.join("copy").exists());

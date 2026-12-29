@@ -3993,13 +3993,18 @@ pub(crate) mod tests {
         );
         assert!(wb.execute_write(&cherry.id).is_err());
 
+        // A same-second cherry-pick onto the original parent can reproduce the original ID.
+        // Revert the actual picked commit, with a distinct HEAD regardless of the clock.
+        let picked = wb.status(id).unwrap().version;
+        run_fixture("git", &root, &["commit", "--allow-empty", "-m", "follow-up"]);
         let status = wb.status(id).unwrap();
+        assert_ne!(picked, status.version);
         let revert = wb
             .prepare_write(
                 id,
                 WriteAction::GitHistory {
                     operation: GitHistoryOperation::RevertCommit,
-                    target: feature.clone(),
+                    target: picked,
                     head: status.version.clone(),
                     branch: status.branch.clone(),
                     paths: Vec::new(),
@@ -4164,7 +4169,10 @@ pub(crate) mod tests {
     pub(crate) fn run_fixture(program: &str, directory: &Path, arguments: &[&str]) {
         let mut command = local_command(program, directory).expect("fixture CLI available");
         command.args(arguments);
-        assert!(output(command, MAX_TEXT).is_ok(), "{program} fixture failed");
+        assert!(
+            output(command, MAX_TEXT).is_ok(),
+            "{program} fixture failed"
+        );
     }
 
     fn stage_or_commit(workbench: &Workbench, repository: &str, action: WriteAction) {
