@@ -465,10 +465,11 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
 fn stream_archive_preview(path: &str, extension: &str, data: &[u8]) -> Result<Content> {
     let reader: Box<dyn Read> = match extension {
         "tar" => Box::new(data),
-        "gz" | "tgz" => Box::new(flate2::bufread::GzDecoder::new(data)),
-        "bz2" | "tbz" | "tbz2" => Box::new(bzip2::bufread::BzDecoder::new(data)),
+        "gz" | "tgz" => Box::new(flate2::bufread::MultiGzDecoder::new(data)),
+        "bz2" | "tbz" | "tbz2" => Box::new(bzip2::bufread::MultiBzDecoder::new(data)),
         "xz" | "txz" => {
-            let stream = xz2::stream::Stream::new_stream_decoder(16 * 1024 * 1024, 0)
+            let flags = xz2::stream::CONCATENATED;
+            let stream = xz2::stream::Stream::new_stream_decoder(16 * 1024 * 1024, flags)
                 .map_err(|_| "Cannot initialize the bounded XZ decoder")?;
             Box::new(xz2::bufread::XzDecoder::new_stream(data, stream))
         }
@@ -587,10 +588,9 @@ fn tar_entries(mut reader: impl Read, uncompressed: bool) -> Result<(Vec<Archive
             sha256,
         });
     }
-    if !truncated {
-        // Consume archive padding so the compressed-stream checksum and output limit apply to the full stream.
-        io::copy(&mut reader, &mut io::sink()).map_err(|_| "Cannot read the archive trailer")?;
-    }
+    // Consume archive padding and any remaining members so compressed-stream checksums and the
+    // output limit apply to the full logical stream, including data after the displayed entries.
+    io::copy(&mut reader, &mut io::sink()).map_err(|_| "Cannot read the archive trailer")?;
     Ok((entries, truncated))
 }
 
@@ -701,7 +701,6 @@ mod tests {
 
     #[test]
     fn streams_tar_gzip_bzip_and_xz_entries_under_expansion_limits() {
-        use std::io::Write;
         let body = b"sample archive text\n";
         let mut archive = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_ustar();
@@ -711,15 +710,9 @@ mod tests {
             .append_data(&mut header, "nested/sample.txt", &body[..])
             .unwrap();
         let tar = archive.into_inner().unwrap();
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        gz.write_all(&tar).unwrap();
-        let tgz = gz.finish().unwrap();
-        let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
-        bz.write_all(&tar).unwrap();
-        let tbz = bz.finish().unwrap();
-        let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
-        xz.write_all(&tar).unwrap();
-        let txz = xz.finish().unwrap();
+        let tgz = gzip_member(&tar);
+        let tbz = bzip_member(&tar);
+        let txz = xz_member(&tar);
         for (name, data) in [
             ("archive.tar", tar),
             ("archive.tgz", tgz),
@@ -750,6 +743,183 @@ mod tests {
         ));
         assert!(matches!(
             preview_data("invalid.tar.gz", b"invalid", TextEncoding::Auto).unwrap(),
+            Content::Binary { .. }
+        ));
+    }
+
+    fn gzip_member(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn bzip_member(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn xz_member(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 1);
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn join_members(first: Vec<u8>, second: Vec<u8>) -> Vec<u8> {
+        let mut joined = first;
+        joined.extend(second);
+        joined
+    }
+
+    #[test]
+    fn previews_concatenated_gzip_bzip_and_xz_logical_data() {
+        let mut padded = xz_member(b"first ");
+        padded.extend([0; 4]); // XZ stream padding between members is a multiple of four bytes.
+        let fixtures = [
+            (
+                "joined.gz",
+                join_members(gzip_member(b"first "), gzip_member(b"gzip member")),
+                b"first gzip member" as &[u8],
+            ),
+            (
+                "joined.bz2",
+                join_members(bzip_member(b"first "), bzip_member(b"bzip member")),
+                b"first bzip member" as &[u8],
+            ),
+            (
+                "joined.xz",
+                join_members(padded, xz_member(b"xz member")),
+                b"first xz member" as &[u8],
+            ),
+        ];
+        for (path, data, expected) in fixtures {
+            let Content::Archive {
+                entries, truncated, ..
+            } = preview_data(path, &data, TextEncoding::Auto).unwrap()
+            else {
+                panic!("{path} should produce an archive preview");
+            };
+            assert!(!truncated);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].bytes, expected.len() as u64);
+            assert_eq!(
+                entries[0].sha256,
+                Some(format!("{:x}", Sha256::digest(expected)))
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_corrupt_later_compressed_member_and_cross_member_expansion() {
+        let fixtures = [
+            (
+                "corrupt.gz",
+                gzip_member(b"valid first member"),
+                gzip_member(b"damaged later member"),
+            ),
+            (
+                "corrupt.bz2",
+                bzip_member(b"valid first member"),
+                bzip_member(b"damaged later member"),
+            ),
+            (
+                "corrupt.xz",
+                xz_member(b"valid first member"),
+                xz_member(b"damaged later member"),
+            ),
+        ];
+        for (path, first, mut second) in fixtures {
+            second.pop();
+            let corrupt = join_members(first, second);
+            assert!(matches!(
+                preview_data(path, &corrupt, TextEncoding::Auto).unwrap(),
+                Content::Binary { .. }
+            ));
+        }
+
+        let body = vec![b'x'; MAX_EXPANDED as usize / 2 + 1];
+        let oversized = join_members(gzip_member(&body), gzip_member(&body));
+        assert!(matches!(
+            preview_data("oversized.gz", &oversized, TextEncoding::Auto).unwrap(),
+            Content::Binary { .. }
+        ));
+    }
+
+    #[test]
+    fn reads_tar_split_across_compressed_members() {
+        let body = b"tar content split over members\n";
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(body.len() as u64);
+        archive
+            .append_data(&mut header, "split/sample.txt", &body[..])
+            .unwrap();
+        let tar = archive.into_inner().unwrap();
+        let split = 512 + body.len() / 2;
+        let fixtures = [
+            (
+                "split.tar.gz",
+                join_members(gzip_member(&tar[..split]), gzip_member(&tar[split..])),
+            ),
+            (
+                "split.tar.bz2",
+                join_members(bzip_member(&tar[..split]), bzip_member(&tar[split..])),
+            ),
+            (
+                "split.tar.xz",
+                join_members(xz_member(&tar[..split]), xz_member(&tar[split..])),
+            ),
+        ];
+        for (path, data) in fixtures {
+            let Content::Archive {
+                entries, truncated, ..
+            } = preview_data(path, &data, TextEncoding::Auto).unwrap()
+            else {
+                panic!("{path} should produce an archive preview");
+            };
+            assert!(!truncated);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "split/sample.txt");
+            assert_eq!(entries[0].bytes, body.len() as u64);
+            assert_eq!(
+                entries[0].sha256,
+                Some(format!("{:x}", Sha256::digest(body)))
+            );
+        }
+    }
+
+    #[test]
+    fn drains_truncated_tar_before_accepting_later_members() {
+        let mut archive = tar::Builder::new(Vec::new());
+        let empty = [];
+        for index in 0..=MAX_ARCHIVE_ROWS {
+            let mut header = tar::Header::new_ustar();
+            header.set_mode(0o644);
+            header.set_size(0);
+            archive
+                .append_data(&mut header, format!("empty/{index}"), &empty[..])
+                .unwrap();
+        }
+        let tar = archive.into_inner().unwrap();
+        let first = gzip_member(&tar);
+        let Content::Archive {
+            entries, truncated, ..
+        } = preview_data("many.tar.gz", &first, TextEncoding::Auto).unwrap()
+        else {
+            panic!("many.tar.gz should produce an archive preview");
+        };
+        assert!(truncated);
+        assert_eq!(entries.len(), MAX_ARCHIVE_ROWS);
+
+        let mut damaged = gzip_member(b"later member");
+        damaged.pop();
+        let corrupt = join_members(first, damaged);
+        assert!(matches!(
+            preview_data("many-corrupt.tar.gz", &corrupt, TextEncoding::Auto).unwrap(),
             Content::Binary { .. }
         ));
     }
