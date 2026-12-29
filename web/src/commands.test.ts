@@ -23,6 +23,25 @@ it('keeps the typed IPC, Rust handlers and local main window grants in sync', ()
   expect(grants.permissions.sort()).toEqual(commands.map(name => 'allow-' + name.replaceAll('_', '-')).sort())
 })
 
+it('orders rapid reference folder writes and waits for them when reopening after a failure', async () => {
+  const folders = ['refs/heads/', 'refs/heads/feature/']
+  let rejectFirst!: (error: Error) => void
+  const blocked = new Promise<void>((_, reject) => { rejectFirst = reject })
+  invoke.mockClear().mockReturnValueOnce(blocked).mockResolvedValueOnce(undefined).mockResolvedValueOnce(folders)
+  const first = api.saveGitReferenceFolders('repo', folders.slice(0, 1))
+  const second = api.saveGitReferenceFolders('repo', folders)
+  const reopened = api.gitReferenceFolders('repo')
+  await Promise.resolve()
+  expect(invoke.mock.calls).toEqual([['save_git_reference_folders', { id: 'repo', folders: ['refs/heads/'] }]])
+  rejectFirst(new Error('write failed'))
+  await expect(first).rejects.toThrow('write failed')
+  await second
+  await expect(reopened).resolves.toEqual(folders)
+  expect(invoke.mock.calls.slice(1)).toEqual([
+    ['save_git_reference_folders', { id: 'repo', folders }], ['git_reference_folders', { id: 'repo' }],
+  ])
+})
+
 it('reads local SVN changelists using only the selected working copy ID', async () => {
   const lists = [{ name: 'review', paths: ['src/clean.txt', 'modified.txt'] }]
   invoke.mockResolvedValueOnce(lists)

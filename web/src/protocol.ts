@@ -250,6 +250,9 @@ export interface ImportSummary {
   skippedArtifacts: number; unboundSnapshots: number
 }
 
+// Serialize preference snapshots across rapid clicks and dialog remounts, even after a failed write.
+let folderWrites = Promise.resolve()
+
 export const api = {
   state: () => invoke<WorkspaceState>('workspace_state'),
   browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
@@ -278,6 +281,12 @@ export const api = {
   ignoredPaths: (id: string) => invoke<{ paths: string[]; truncated: boolean }>('repository_ignored_paths', { id }),
   launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
+  gitReferenceFolders: (id: string) => folderWrites.then(() => invoke<string[]>('git_reference_folders', { id })),
+  saveGitReferenceFolders: (id: string, folders: string[]) => {
+    const saved = folderWrites.then(() => invoke<void>('save_git_reference_folders', { id, folders }))
+    folderWrites = saved.catch(() => {})
+    return saved
+  },
   gitRemoteConfiguration: (id: string) => invoke<GitRemoteConfiguration>('git_remote_configuration', { id }),
   gitRemoteStatus: (id: string) => invoke<GitRemoteStatus>('git_remote_status', { id }),
   gitStashes: (id: string) => invoke<GitStash[]>('git_stashes', { id }),

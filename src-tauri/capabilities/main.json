@@ -25,6 +25,8 @@
     "allow-launch-repository-tool",
     "allow-git-remote-status",
     "allow-git-references",
+    "allow-git-reference-folders",
+    "allow-save-git-reference-folders",
     "allow-git-remote-configuration",
     "allow-git-stashes",
     "allow-git-head-log",

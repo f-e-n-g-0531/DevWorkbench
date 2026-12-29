@@ -371,6 +371,63 @@ fn checkout_tracking_and_fast_forward_keep_unselected_paths_and_refs() {
 }
 
 #[test]
+fn reference_folders_survive_restart_and_stay_scoped_to_the_active_repository() {
+    let mut f = Fixture::new();
+    let folders = [
+        "pinned",
+        "refs/heads/",
+        "refs/heads/Feature/",
+        "refs/heads/feature/",
+        "refs/remotes/origin/",
+        "refs/tags/发布/",
+    ]
+    .map(String::from);
+    assert!(f.workbench.git_reference_folders(&f.id).unwrap().is_empty());
+    f.workbench
+        .save_git_reference_folders(&f.id, folders.to_vec())
+        .unwrap();
+    drop(f.workbench);
+    f.workbench = Workbench::open(&f.root.path().join("data")).unwrap();
+    assert_eq!(f.workbench.git_reference_folders(&f.id).unwrap(), folders);
+
+    let other = f.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-b", "main"]);
+    let workspace = f.workbench.open_workspace(&other).unwrap();
+    let other_id = &workspace.repositories[0].id;
+    let saved = f.workbench.git_reference_folders(other_id).unwrap();
+    assert!(saved.is_empty());
+    assert!(f.workbench.git_reference_folders(&f.id).is_err());
+    let stale = f.workbench.save_git_reference_folders(&f.id, Vec::new());
+    assert!(stale.is_err());
+    f.workbench.open_workspace(&f.repo).unwrap();
+    assert_eq!(f.workbench.git_reference_folders(&f.id).unwrap(), folders);
+    f.workbench
+        .save_git_reference_folders(&f.id, Vec::new())
+        .unwrap();
+    assert!(f.workbench.git_reference_folders(&f.id).unwrap().is_empty());
+}
+
+#[test]
+fn reference_folder_preferences_bound_names_depth_and_total_size() {
+    for key in [
+        "refs/heads/main",
+        "refs/heads//",
+        "refs/heads/../",
+        "refs/heads/a\nb/",
+        "refs/other/",
+        "pinned/",
+    ] {
+        assert!(validate_reference_folders(&[key.into()]).is_err());
+    }
+    let deep = format!("refs/heads/{}", "a/".repeat(17));
+    assert!(validate_reference_folders(&[deep]).is_err());
+    let large = format!("refs/tags/{}/", "a".repeat(512));
+    assert!(validate_reference_folders(&vec![large; 128]).is_err());
+    assert!(validate_reference_folders(&vec!["pinned".into(); 1025]).is_err());
+}
+
+#[test]
 fn branch_pin_is_repository_scoped_and_history_uses_selected_object() {
     let mut f = Fixture::new();
     let upstream = f.remote_branch();

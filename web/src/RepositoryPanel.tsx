@@ -574,10 +574,11 @@ export function RevisionPanel({ root, id, item, kind, t, onError, onCompare, onB
 
 const defaultFolders: ReadonlySet<string> = new Set()
 
-export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, version, folders = defaultFolders, onFolders }: Common & {
+export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, version }: Common & {
   branch: string; version: string; onHistory: (branch: BranchReference) => void
-  folders?: ReadonlySet<string>; onFolders: (folders: ReadonlySet<string>) => void
 }) {
+  const [folders, setFolders] = useState(defaultFolders)
+  const [folderError, setFolderError] = useState<'read' | 'write' | null>(null)
   const [items, setItems] = useState<GitReference[] | null>(null)
   const [rename, setRename] = useState<{ name: string; revision: string } | null>(null)
   const [tracking, setTracking] = useState<GitReference | null>(null)
@@ -588,8 +589,13 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
   const [createKind, setCreateKind] = useState('branch')
   useEffect(() => {
     let current = true
-    void api.gitReferences(id).then(
-      data => { if (current) setItems(data) },
+    void Promise.all([api.gitReferences(id), api.gitReferenceFolders(id).catch(() => null)]).then(
+      ([data, saved]) => {
+        if (!current) return
+        if (saved === null) setFolderError('read')
+        else setFolders(new Set(saved))
+        setItems(data)
+      },
       error => { if (current) { setItems([]); onError(error) } },
     )
     return () => { current = false }
@@ -619,11 +625,18 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
     pinned: t('已固定分支', 'Pinned branches'), local: t('分支列表', 'Local branches'),
     remote: t('远端仓库', 'Remotes'), tags: t('标签', 'Tags'),
   }
+  function saveFolders(next: ReadonlySet<string>) {
+    setFolders(next)
+    void api.saveGitReferenceFolders(id, [...next]).then(
+      () => setFolderError(null), () => setFolderError('write'),
+    )
+  }
   function toggleFolder(key: string) {
     const next = new Set(toggled)
     if (!next.delete(key)) next.add(key)
     if (filtering) setFilteredFolders(next)
-    else onFolders(next)
+    else if (folderError === 'read') setFolders(next)
+    else saveFolders(next)
   }
   function resetResults() {
     setFilteredFolders(defaultFolders)
@@ -636,6 +649,10 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
     </label>
     <label><input type="checkbox" checked={pinnedOnly}
       onChange={event => { setPinnedOnly(event.target.checked); resetResults() }}/> {t('仅固定分支', 'Pinned branches only')}</label>
+    {folderError === 'read' && <p role="status">{t('无法读取展开偏好。本次展开或折叠不会保存。',
+      'Could not load folder preferences. Changes will not be saved in this dialog.')}</p>}
+    {folderError === 'write' && <p role="status">{t('未能保存展开偏好。', 'Could not save folder preferences.')} {' '}
+      <button onClick={() => saveFolders(defaultFolders)}>{t('恢复默认展开状态', 'Reset folder expansion')}</button></p>}
     <div className="scroll-list">
       {items === null && <p role="status">{t('正在读取…', 'Reading…')}</p>}
       {items !== null && !rows.length && <p>{t('没有匹配的引用', 'No matching references')}</p>}

@@ -215,6 +215,7 @@ try {
 
 function mock(theme, language) {
   window.smokeCalls = []
+  let referenceFolders = []
   window.copiedPaths = []
   Object.defineProperty(navigator, 'clipboard', { value: {
     async writeText(text) {
@@ -235,6 +236,14 @@ function mock(theme, language) {
       repositories: [repository, svn], recent: [], scanLimited: false }
     if (method === 'repository_status') return args.id === svn.id
       ? { branch: 'trunk', version: '42', changes: [change('svn.txt')] } : status
+    if (method === 'git_reference_folders' && args.id === repository.id) {
+      if (window.failFolderRead) throw new Error('Fixture preference failure')
+      return referenceFolders
+    }
+    if (method === 'save_git_reference_folders' && args.id === repository.id) {
+      referenceFolders = [...args.folders]
+      return
+    }
     if (method === 'git_references' && args.id === repository.id) return [
       'refs/heads/main', 'refs/heads/feature/login', 'refs/remotes/origin/feature/login', 'refs/tags/release/v1',
     ].map((name, i) => ({ name, revision: 'abcd'[i].repeat(40), pinned: i === 0, upstream: '', symbolic: false, annotated: false }))
@@ -308,8 +317,28 @@ async function checkReferences({ t, click, evalPage }) {
   await evalPage(`document.querySelector('.git-references input[type=checkbox]').click()`)
   await until(() => evalPage(`${names}.length === 1`))
   assert.deepEqual(await evalPage(names), ['refs/heads/main'])
-  await evalPage(`document.querySelector('dialog[open] > header button').click()`)
-  await until(() => evalPage(`!document.querySelector('dialog[open]')`))
+  const close = async () => {
+    await evalPage(`document.querySelector('dialog[open] > header button').click()`)
+    await until(() => evalPage(`!document.querySelector('dialog[open]')`))
+  }
+  await close()
+  const writes = `window.smokeCalls.filter(([m]) => m === 'save_git_reference_folders').map(([, args]) => args)`
+  assert.deepEqual(await evalPage(writes), [
+    { id: 'fixture-repo', folders: ['refs/heads/'] },
+    { id: 'fixture-repo', folders: ['refs/heads/', 'refs/heads/feature/'] },
+  ])
+  await evalPage('window.failFolderRead = true')
+  await open()
+  assert.deepEqual(await evalPage(names), ['refs/heads/main'])
+  await folder(t('分支列表', 'Local branches'))
+  await folder('feature')
+  await until(() => evalPage(`${names}.length === 2`))
+  await close()
+  assert.equal(await evalPage(`${writes}.length`), 2)
+  await evalPage('window.failFolderRead = false')
+  await open()
+  assert.deepEqual(await evalPage(names), ['refs/heads/main', local])
+  await close()
 }
 
 async function checkPaths({ t, click, evalPage, send }) {

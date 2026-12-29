@@ -225,7 +225,6 @@ export function App() {
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [historyPath, setHistoryPath] = useState<string>()
   const [historyBranch, setHistoryBranch] = useState<BranchReference>()
-  const [referenceFolders, setReferenceFolders] = useState(new Map<string, ReadonlySet<string>>())
   const [rebaseBase, setRebaseBase] = useState('')
   const [revision, setRevision] = useState<HistoryItem | null>(null)
   const [offset, setOffset] = useState(0)
@@ -1075,8 +1074,6 @@ export function App() {
     </Dialog>}
     {modal === 'gitRefs' && repo?.kind === 'git' && <Dialog title={t('Git 引用', 'Git references')} onClose={close} closeLabel={cancelLabel}>
       <GitReferences key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
-        folders={referenceFolders.get(repo.id)}
-        onFolders={folders => setReferenceFolders(previous => new Map(previous).set(repo.id, folders))}
         onHistory={branch => { close(); showHistory(undefined, branch) }}
         branch={status.branch} version={status.version}/>
     </Dialog>}

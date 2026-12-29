@@ -756,6 +756,26 @@ impl Workbench {
         Ok(refs)
     }
 
+    fn reference_folder_key(&self, id: &str) -> Result<String> {
+        let repo = self.repository(id)?;
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        Ok(format!("git-reference-folders/{}", repo.item.id))
+    }
+
+    pub fn git_reference_folders(&self, id: &str) -> Result<Vec<String>> {
+        let key = self.reference_folder_key(id)?;
+        let folders: Vec<String> = self.setting(&key)?.unwrap_or_default();
+        validate_reference_folders(&folders)?;
+        Ok(folders)
+    }
+
+    pub fn save_git_reference_folders(&self, id: &str, folders: Vec<String>) -> Result<()> {
+        validate_reference_folders(&folders)?;
+        self.set_setting(&self.reference_folder_key(id)?, &folders)
+    }
+
     fn branch_pins(&self, repo: &ScopedRepository) -> Result<std::collections::BTreeSet<String>> {
         Ok(self
             .setting(&format!("git-branch-pins/{}", repo.item.id))?
@@ -3424,6 +3444,38 @@ fn normal_git_metadata(directory: &Path, location: &str) -> Result<()> {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
             Err(_) => return Err("Cannot inspect the Git metadata".into()),
+        }
+    }
+    Ok(())
+}
+
+// UI-only keys, never Git arguments or filesystem paths. Save deviations from default expansion.
+fn validate_reference_folders(folders: &[String]) -> Result<()> {
+    let mut remaining = 64 * 1024;
+    if folders.len() > 1024 {
+        return Err("Too many Git reference folders".into());
+    }
+    for key in folders {
+        if key.len() > remaining || key.len() > 1024 {
+            return Err("Git reference folder preferences exceed the size limit".into());
+        }
+        remaining -= key.len();
+        if key == "pinned" {
+            continue;
+        }
+        let name = key.strip_suffix('/').ok_or("Invalid Git reference folder")?;
+        let mut parts = name.split('/');
+        if parts.next() != Some("refs")
+            || !matches!(parts.next(), Some("heads" | "remotes" | "tags"))
+            || name.chars().any(char::is_control)
+            || name.contains([' ', '~', '^', ':', '?', '*', '[', '\\'])
+            || name.contains("..")
+            || name.contains("@{")
+            || parts.enumerate().any(|(depth, part)| {
+                depth >= 16 || part.is_empty() || part.starts_with('.') || part.ends_with(".lock")
+            })
+        {
+            return Err("Invalid Git reference folder".into());
         }
     }
     Ok(())
