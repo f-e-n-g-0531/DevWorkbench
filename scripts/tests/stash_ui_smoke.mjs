@@ -172,6 +172,8 @@ try {
     await until(async () => !(await dialogName()))
     await checkPaths({ t, click, evalPage, send })
     console.log(`${language} ${theme} paths: Git/SVN, keyboard, selection, context dialog, focus, denied write, history`)
+    await checkSvnLists({ t, click, evalPage })
+    console.log(`${language} ${theme} SVN: read-only changelists, filtering, copy, paging, contrast`)
     await checkSvnReview({ t, click, evalPage })
     console.log(`${language} ${theme} SVN: stale confirmation and error discarded, current error localized`)
   }
@@ -231,6 +233,10 @@ function mock(theme, language) {
       repositories: [repository, svn], recent: [], scanLimited: false }
     if (method === 'repository_status') return args.id === svn.id
       ? { branch: 'trunk', version: '42', changes: [change('svn.txt')] } : status
+    if (method === 'svn_changelists' && args.id === svn.id) return [
+      { name: '<review> & verify', paths: ['src/clean & 说明.txt', 'svn.txt'] },
+      { name: 'queue', paths: Array.from({ length: 151 }, (_, i) => `queue/${i}.txt`) },
+    ]
     if (method === 'repository_history') return [{ id: args.id === svn.id ? '42' : status.version,
       author: 'fixture', date: '2026-01-01', message: 'Fixture history' }]
     if (method === 'revision_details') return { parents: [], files: [{ path: 'old/previous.txt', action: 'M' }] }
@@ -350,6 +356,45 @@ async function checkPaths({ t, click, evalPage, send }) {
   }
   assert.equal(await evalPage(`window.smokeCalls.filter(([method]) => method === 'prepare_write').length`), 3)
   assert.equal(await evalPage(executions), before)
+}
+
+async function checkSvnLists({ t, click, evalPage }) {
+  const writes = `window.smokeCalls.filter(([m]) => ['prepare_write', 'execute_write'].includes(m)).length`
+  const before = await evalPage(writes)
+  await click('SVN', '.menu-bar button')
+  await click(t('查看变更列表…', 'View changelists…'))
+  const rows = `document.querySelectorAll('.svn-lists .reference-row code')`
+  await until(() => evalPage(`${rows}.length === 2`))
+  assert.deepEqual(await evalPage(`window.smokeCalls.filter(([m]) => m === 'svn_changelists').at(-1)[1]`), { id: 'fixture-svn' })
+  assert.equal(await evalPage(`document.querySelector('.svn-lists option').textContent`), '<review> & verify (2)')
+  const colors = await evalPage(`Array.from(document.querySelectorAll('.svn-lists select, .svn-lists option'), el => {
+    const style = getComputedStyle(el)
+    return [style.color, style.backgroundColor]
+  })`)
+  for (const [fg, bg] of colors) assert(contrastRatio(fg, bg) >= 4.5)
+  await evalPage(`(() => {
+    const input = document.querySelector('.svn-lists input[type=search]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'CLEAN')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await until(() => evalPage(`${rows}.length === 1`))
+  assert.equal(await evalPage(`${rows}[0].textContent`), 'src/clean & 说明.txt')
+  await evalPage(`document.querySelector('.svn-lists .path-trigger').click()`)
+  await click(t('复制相对路径', 'Copy relative paths'), '.path-dialog[open] button')
+  await until(() => evalPage(`!document.querySelector('.path-dialog[open]')`))
+  assert.equal(await evalPage('window.copiedPaths.at(-1)'), 'src/clean & 说明.txt')
+  await evalPage(`(() => {
+    const list = document.querySelector('.svn-lists select')
+    list.selectedIndex = 1
+    list.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await until(() => evalPage(`${rows}.length === 150`))
+  assert.equal(await evalPage(`document.querySelector('.svn-lists input').value`), '')
+  await click(t('显示更多', 'Show more'), '.svn-lists button')
+  await until(() => evalPage(`${rows}.length === 151`))
+  await evalPage(`document.querySelector('dialog[open] > header button').click()`)
+  await until(() => evalPage(`!document.querySelector('dialog[open]')`))
+  assert.equal(await evalPage(writes), before)
 }
 
 async function checkSvnReview({ t, click, evalPage }) {

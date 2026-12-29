@@ -23,6 +23,13 @@ it('keeps the typed IPC, Rust handlers and local main window grants in sync', ()
   expect(grants.permissions.sort()).toEqual(commands.map(name => 'allow-' + name.replaceAll('_', '-')).sort())
 })
 
+it('reads local SVN changelists using only the selected working copy ID', async () => {
+  const lists = [{ name: 'review', paths: ['src/clean.txt', 'modified.txt'] }]
+  invoke.mockResolvedValueOnce(lists)
+  expect(await api.svnChangelists('svn-copy')).toEqual(lists)
+  expect(invoke).toHaveBeenLastCalledWith('svn_changelists', { id: 'svn-copy' })
+})
+
 it('sends distinct SVN working-copy actions and executes only the returned approval in its repository', async () => {
   const location: SvnRemotePath = { repositoryKey: 'browser-scope', path: 'branches/review @%', revision: '17' }
   const actions: WriteAction[] = [

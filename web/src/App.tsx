@@ -10,14 +10,14 @@ import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnProperties, SvnUpdates, SvnWorkingCopyReview, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnChangelists, SvnProperties, SvnUpdates, SvnWorkingCopyReview, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'gitInit' | 'gitClone' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'gitInit' | 'gitClone' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnLists' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -727,6 +727,7 @@ export function App() {
                 {t('浏览 SVN 仓库…', 'Browse SVN repository…')}</button>
               <button onClick={() => { setMenu(''); setModal('svnUpdate') }}>{actions.svnUpdate}…</button>
               <button disabled={busy} onClick={() => { setMenu(''); setModal('svnUpdateWorkingCopy') }}>{actions.svnUpdateWorkingCopy}…</button>
+              <button disabled={busy} onClick={() => { setMenu(''); setModal('svnLists') }}>{t('查看变更列表…', 'View changelists…')}</button>
               <button onClick={() => { setMenu(''); setModal('svnRemoteStatus') }}>{t('检查远端更新…', 'Check for incoming changes…')}</button>
               <button disabled={busy} onClick={() => { setMenu(''); void prepare({ type: 'svnCleanup' }) }}>{actions.svnCleanup}…</button>
               <button onClick={() => { setMenu(''); setSvnPropertyPath('.'); setModal('svnProperties') }}>
@@ -1068,6 +1069,9 @@ export function App() {
     </Dialog>}
     {modal === 'ignoredPaths' && repo && <Dialog title={t('忽略项', 'Ignored paths')} onClose={close} closeLabel={cancelLabel}>
       <IgnoredPaths key={repo.id} id={repo.id} t={t}/>
+    </Dialog>}
+    {modal === 'svnLists' && repo?.kind === 'svn' && <Dialog title={t('查看变更列表', 'View changelists')} onClose={close} closeLabel={cancelLabel}>
+      <SvnChangelists key={repo.id} id={repo.id} root={repo.path} t={t}/>
     </Dialog>}
     {modal === 'svnRemoteStatus' && repo?.kind === 'svn' && <Dialog title={t('远端更新', 'Incoming changes')} onClose={close} closeLabel={cancelLabel}>
       <SvnUpdates key={repo.id} id={repo.id} t={t} busy={busy} onPrepare={action => void prepare(action)}/>

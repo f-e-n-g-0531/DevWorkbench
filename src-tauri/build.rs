@@ -33,6 +33,7 @@ fn main() {
         "git_file_blame",
         "svn_path_info",
         "svn_remote_status",
+        "svn_changelists",
         "svn_account",
         "save_svn_account",
         "svn_list",

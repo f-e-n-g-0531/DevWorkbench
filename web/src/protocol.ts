@@ -76,6 +76,7 @@ export interface SvnPathInfo {
   properties: { name: string; value: string; encoding: string | null }[]
 }
 export interface SvnRemotePath { repositoryKey: string; revision: string; path: string }
+export interface SvnChangelist { name: string; paths: string[] }
 export interface SvnRemoteStatus {
   revision: string
   changes: { path: string; item: string; properties: string; localChange: boolean }[]
@@ -285,6 +286,7 @@ export const api = {
   gitFileBlame: (id: string, revision: string, path: string) =>
     invoke<Diff>('git_file_blame', { id, revision, path }),
   svnPathInfo: (id: string, path: string) => invoke<SvnPathInfo>('svn_path_info', { id, path }),
+  svnChangelists: (id: string) => invoke<SvnChangelist[]>('svn_changelists', { id }),
   svnRemoteStatus: (id: string) => invoke<SvnRemoteStatus>('svn_remote_status', { id }),
   svnAccount: (repositoryId?: string) => invoke<SvnAccountStatus>('svn_account', { repositoryId }),
   saveSvnAccount: (repositoryId: string | undefined, endpoint: string | undefined, login: { username: string; password: string } | null) =>

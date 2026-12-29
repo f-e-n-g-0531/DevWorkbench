@@ -301,6 +301,14 @@ async fn svn_path_info(
 }
 
 #[tauri::command]
+async fn svn_changelists(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+) -> Result<Vec<repository::SvnChangelist>> {
+    run_local(state, move |workbench| workbench.svn_changelists(&id)).await
+}
+
+#[tauri::command]
 async fn svn_remote_status(
     state: State<'_, Arc<Workbench>>,
     id: String,
@@ -765,6 +773,7 @@ pub fn run() {
             git_file_blame,
             svn_path_info,
             svn_remote_status,
+            svn_changelists,
             svn_account,
             save_svn_account,
             svn_list,

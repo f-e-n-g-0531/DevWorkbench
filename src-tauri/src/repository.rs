@@ -17,6 +17,10 @@ use crate::workspace::{
     Kind, Result, ScopedRepository, Workbench, canonical_unlinked, display_path, is_link,
 };
 
+#[path = "svn_changelists.rs"]
+mod svn_changelists;
+pub use svn_changelists::SvnChangelist;
+
 #[path = "svn_working_copy.rs"]
 mod svn_working_copy;
 use svn_working_copy::SvnWorkingCopyPreview;
@@ -1321,7 +1325,7 @@ impl Workbench {
                 let version = self.svn(repo, &["info", "--show-item", "revision", "."], 256)?;
                 let branch = self.svn(repo, &["info", "--show-item", "relative-url", "."], 8192)?;
                 Ok(ChangeSet {
-                    changes: svn_changes(utf8(&raw)?)?,
+                    changes: svn_changes(utf8(&raw)?, false)?,
                     version: utf8(&version)?.trim().into(),
                     branch: utf8(&branch)?.trim().into(),
                     git_operation: None,
@@ -2607,7 +2611,8 @@ impl Workbench {
                     ],
                     MAX_TEXT,
                 )?;
-                let old = svn_changes(utf8(&xml)?)?
+                // A clean file can still be assigned to a changelist.
+                let old = svn_changes(utf8(&xml)?, true)?
                     .into_iter()
                     .find(|change| change.path == *path)
                     .filter(|change| !change.untracked && change.revision.is_some())
@@ -3611,7 +3616,7 @@ struct SvnWorkingStatus {
     lock: Option<serde::de::IgnoredAny>,
 }
 
-fn svn_changes(raw: &str) -> Result<Vec<Change>> {
+fn svn_changes(raw: &str, include_clean: bool) -> Result<Vec<Change>> {
     let status: SvnStatus =
         quick_xml::de::from_str(raw).map_err(|_| "Unexpected SVN status format")?;
     let mut changes = Vec::new();
@@ -3629,6 +3634,10 @@ fn svn_changes(raw: &str) -> Result<Vec<Change>> {
         let path = svn_status_path(entry.path);
         if path == "."
             || matches!(entry.status.item.as_str(), "external" | "ignored")
+            || (!include_clean
+                && entry.status.item == "normal"
+                && !entry.status.tree_conflicted
+                && matches!(entry.status.properties.as_str(), "none" | "normal"))
             || (entry.status.item == "unversioned" && legacy_private_path(&path))
         {
             continue;
@@ -5075,6 +5084,13 @@ pub(crate) mod tests {
         run_fixture("svn", &workspace, &["changelist", "elsewhere", "alpha.txt"]);
         assert!(workbench.execute_write(&stale.id).is_err());
         stage_or_commit(&workbench, repo, changelist());
+        let lists = workbench.svn_changelists(repo).unwrap();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].name, "fixture selections");
+        assert_eq!(lists[0].paths, ["alpha.txt"]);
+        let changes = workbench.status(repo).unwrap().changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "keep.txt");
         fs::write(workspace.join("alpha.txt"), "change on the list\n").unwrap();
         let changes = workbench.status(repo).unwrap().changes;
         assert!(changes.iter().any(|change| change.path == "alpha.txt"
@@ -5092,6 +5108,7 @@ pub(crate) mod tests {
                 name: None,
             },
         );
+        assert!(workbench.svn_changelists(repo).unwrap().is_empty());
         let changes = workbench.status(repo).unwrap().changes;
         assert!(
             changes

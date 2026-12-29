@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, type BranchReference, type ConflictSide, type GitOperationKind, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource,
-  type SvnWorkingCopyPlan } from './protocol'
+  type SvnChangelist, type SvnWorkingCopyPlan } from './protocol'
 import { PathRow } from './PathRow'
 import { FilePreviewSide } from './FilePreviewView'
 
@@ -138,6 +138,49 @@ export function SvnAccount({ id, t, onSaved }: { id?: string; t: Translate; onSa
       </div>
     </form>}
   </>
+}
+
+export function SvnChangelists({ id, root, t }: Pick<Common, 'id' | 't'> & { root: string }) {
+  const [lists, setLists] = useState<SvnChangelist[]>()
+  const [failed, setFailed] = useState(false)
+  const [selected, setSelected] = useState(0)
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(150)
+  useEffect(() => {
+    let current = true
+    void api.svnChangelists(id).then(
+      data => { if (current) setLists(data) },
+      () => { if (current) setFailed(true) },
+    )
+    return () => { current = false }
+  }, [id])
+  if (failed) return <p className="error-text" role="alert">{t('无法读取本地变更列表。请检查工作副本，详细状态输出不能超过 6 MiB。',
+    'Cannot read local changelists. Check the working copy. Verbose status must not exceed 6 MiB.')}</p>
+  if (!lists) return <p role="status">{t('正在读取本地变更列表…', 'Reading local changelists…')}</p>
+  const group = lists[selected]
+  if (!group) return <p>{t('当前工作副本没有变更列表。', 'No changelists in this working copy.')}</p>
+  const query = filter.toLowerCase()
+  const paths = group.paths.filter(path => path.toLowerCase().includes(query))
+  return <section className="repository-panel svn-lists">
+    <label className="field">{t('变更列表', 'Changelist')}
+      <select value={selected} onChange={event => {
+        setSelected(event.currentTarget.selectedIndex); setFilter(''); setLimit(150)
+      }}>
+        {lists.map((list, i) => <option key={i} value={i}>{list.name} ({list.paths.length})</option>)}
+      </select>
+    </label>
+    <label className="field">{t('筛选路径', 'Filter paths')}
+      <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
+    </label>
+    <p className="muted" role="status">{paths.length} / {group.paths.length} · {t('包含未修改的文件', 'Includes unchanged files')}</p>
+    <div className="scroll-list">
+      {paths.length === 0 && <p>{t('没有匹配的路径。', 'No matching paths.')}</p>}
+      {paths.slice(0, limit).map(path => <PathRow key={path} className="reference-row" root={root} path={path} t={t}>
+        <code>{path}</code>
+      </PathRow>)}
+      {paths.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('显示更多', 'Show more')}</button>}
+    </div>
+  </section>
 }
 
 export function SvnUpdates({ id, t, busy, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'> & { busy: boolean }) {

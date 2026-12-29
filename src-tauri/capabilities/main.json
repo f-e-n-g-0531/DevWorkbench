@@ -35,6 +35,7 @@
     "allow-git-file-blame",
     "allow-svn-path-info",
     "allow-svn-remote-status",
+    "allow-svn-changelists",
     "allow-svn-account",
     "allow-save-svn-account",
     "allow-svn-list",
