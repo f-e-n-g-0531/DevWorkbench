@@ -57,17 +57,31 @@ const WRITE_APPROVAL_TTL: Duration = Duration::from_secs(120);
 
 struct HistoricalRestorePlan {
     fingerprint: [u8; 32],
-    missing: bool,
+    mode: HistoricalRestoreMode,
     path: String,
     source: String,
     historical: Vec<u8>,
     parent_identity: Option<String>,
 }
 
+struct HistoricalRestoreState {
+    mode: HistoricalRestoreMode,
+    historical: Vec<u8>,
+    parent_identity: Option<String>,
+    index_raw: Vec<u8>,
+}
+
+#[derive(PartialEq, Eq)]
+struct GitFileMetadata {
+    mode: String,
+    object: String,
+}
+
 #[derive(Serialize, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
 enum HistoricalRestoreMode {
     RewriteExisting,
+    RecreateTracked,
     CreateUntracked,
 }
 
@@ -1783,11 +1797,13 @@ impl Workbench {
         path: &str,
         source: &str,
         sha256: &str,
-    ) -> Result<(bool, Vec<u8>, Option<String>, Vec<u8>)> {
+    ) -> Result<HistoricalRestoreState> {
         if repo.item.kind != Kind::Git {
             return Err("Choose a Git repository".into());
         }
-        validate_git_revision(&status.version)?;
+        if !status.version.is_empty() {
+            validate_git_revision(&status.version)?;
+        }
         let target = checked_repository_path(repo, path, false)?;
         let historical = self.git_committed_file(repo, source, path, 16 * MAX_TEXT)?;
         if sha256 != format!("{:x}", Sha256::digest(&historical)) {
@@ -1803,9 +1819,13 @@ impl Workbench {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(_) => return Err("The selected target cannot be inspected".into()),
         };
-        let head = self.git_file_at(repo, path, Some(&status.version), 16 * MAX_TEXT)?;
+        let head = if status.version.is_empty() {
+            None
+        } else {
+            self.git_file_at(repo, path, Some(&status.version), 16 * MAX_TEXT)?
+        };
         let index_raw = self.git(repo, &["ls-files", "--stage", "-z", "--", path], 16_384)?;
-        let index = self.git_file_at(repo, path, None, 16 * MAX_TEXT)?;
+        let index = git_index_metadata(&index_raw, path)?;
         let flags = self.git(repo, &["ls-files", "-v", "-z", "--", path], 16_384)?;
         let change = status.changes.iter().find(|change| change.path == path);
         if existing {
@@ -1817,6 +1837,10 @@ impl Workbench {
                 return Err(
                     "Choose an existing tracked file without staged or working changes".into(),
                 );
+            }
+            let head_metadata = self.git_tree_metadata(repo, &status.version, path)?;
+            if head_metadata != index {
+                return Err("The selected file index metadata changed".into());
             }
         } else {
             validate_historical_missing_target(repo, path, &target)?;
@@ -1835,27 +1859,37 @@ impl Workbench {
                         "Restore a file deleted from the worktree without staged or conflicted changes".into(),
                     );
                 }
+                let head_metadata = self.git_tree_metadata(repo, &status.version, path)?;
+                if head_metadata != index {
+                    return Err("The selected file index metadata changed".into());
+                }
             } else {
-                let staged_deletion = change.is_none_or(|change| {
-                    !change.untracked
-                        && !change.conflicted
-                        && change.index == "D"
-                        && change.worktree == " "
-                });
-                if index.is_some() || !staged_deletion || !flags.is_empty() {
+                if index.is_some() || change.is_some() || !flags.is_empty() {
                     return Err(
-                        "Restore a file absent from HEAD only when its index state is a clean deletion".into(),
+                        "Restore a file absent from HEAD only when its worktree and index are clean".into(),
                     );
                 }
             }
         }
-        let parent_identity = if existing {
+        let mode = if existing {
+            HistoricalRestoreMode::RewriteExisting
+        } else if head.is_some() {
+            HistoricalRestoreMode::RecreateTracked
+        } else {
+            HistoricalRestoreMode::CreateUntracked
+        };
+        let parent_identity = if matches!(mode, HistoricalRestoreMode::RewriteExisting) {
             None
         } else {
             let parent = target.parent().ok_or("The selected path has no parent")?;
             Some(directory_identity(parent)?)
         };
-        Ok((!existing, historical, parent_identity, index_raw))
+        Ok(HistoricalRestoreState {
+            mode,
+            historical,
+            parent_identity,
+            index_raw,
+        })
     }
 
     fn historical_restore_plan(
@@ -1872,8 +1906,12 @@ impl Workbench {
         else {
             return Err("Invalid historical restoration operation".into());
         };
-        let (missing, historical, parent_identity, index_raw) =
-            self.historical_restore_state(repo, status, path, source, sha256)?;
+        let HistoricalRestoreState {
+            mode,
+            historical,
+            parent_identity,
+            index_raw,
+        } = self.historical_restore_state(repo, status, path, source, sha256)?;
         let state = serde_json::to_vec(&(
             &repo.item.id,
             action,
@@ -1881,14 +1919,14 @@ impl Workbench {
             &status.branch,
             &status.changes,
             &index_raw,
-            missing,
+            mode,
             &parent_identity,
         ))
         .map_err(|_| "Invalid Git restoration state")?;
         let mut hash = Sha256::new();
         hash.update(state);
         hash.update(Sha256::digest(&historical));
-        if missing {
+        if !matches!(mode, HistoricalRestoreMode::RewriteExisting) {
             hash.update(
                 parent_identity
                     .as_deref()
@@ -1901,7 +1939,7 @@ impl Workbench {
         }
         Ok(HistoricalRestorePlan {
             fingerprint: hash.finalize().into(),
-            missing,
+            mode,
             path: path.clone(),
             source: source.clone(),
             historical,
@@ -2005,6 +2043,16 @@ impl Workbench {
         }
         validate_git_revision(id)?;
         self.git(repo, &["cat-file", "blob", id], maximum).map(Some)
+    }
+
+    fn git_tree_metadata(
+        &self,
+        repo: &ScopedRepository,
+        revision: &str,
+        path: &str,
+    ) -> Result<Option<GitFileMetadata>> {
+        let raw = self.git(repo, &["ls-tree", "-z", revision, "--", path], 8192)?;
+        git_tree_entry_metadata(&raw, path)
     }
 
     pub(crate) fn git_conflict_file(
@@ -2267,11 +2315,7 @@ impl Workbench {
             self.selection_patch(&repo, &action)?
         };
         let restore_mode = historical_restore_plan.as_ref().map(|plan| {
-            if plan.missing {
-                HistoricalRestoreMode::CreateUntracked
-            } else {
-                HistoricalRestoreMode::RewriteExisting
-            }
+            plan.mode
         });
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
@@ -2390,7 +2434,7 @@ impl Workbench {
         } else if let WriteAction::GitHistory { .. } = &approved.action {
             self.execute_git_history(&repo, &approved.action)
         } else if let Some(plan) = historical_restore_plan {
-            self.apply_historical_restore(&repo, plan)
+            self.apply_historical_restore(&repo, plan, approved.created + WRITE_APPROVAL_TTL)
         } else if let WriteAction::ResolveGitConflict {
             path,
             snapshot,
@@ -3021,8 +3065,12 @@ impl Workbench {
         &self,
         repo: &ScopedRepository,
         plan: HistoricalRestorePlan,
+        expires_at: Instant,
     ) -> Result<()> {
-        if !plan.missing {
+        if matches!(plan.mode, HistoricalRestoreMode::RewriteExisting) {
+            if Instant::now() > expires_at {
+                return Err("Confirmation has expired".into());
+            }
             self.git(
                 repo,
                 &[
@@ -3044,6 +3092,9 @@ impl Workbench {
                 .as_deref()
                 .ok_or("The selected path has no parent identity")?,
         )?;
+        if Instant::now() > expires_at {
+            return Err("Confirmation has expired".into());
+        }
         let mut options = OpenOptions::new();
         options
             .write(true)
@@ -4088,6 +4139,56 @@ fn open_historical_parent(
         return Err("The selected parent directory changed".into());
     }
     Ok((parent, name))
+}
+
+fn git_index_metadata(raw: &[u8], path: &str) -> Result<Option<GitFileMetadata>> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let record = raw
+        .strip_suffix(&[0])
+        .filter(|record| !record.contains(&0))
+        .ok_or("Invalid Git index metadata")?;
+    let (entry, actual_path) = utf8(record)?
+        .split_once('\t')
+        .ok_or("Invalid Git index metadata")?;
+    let fields: Vec<_> = entry.split_ascii_whitespace().collect();
+    let [mode @ ("100644" | "100755"), object, "0"] = fields.as_slice() else {
+        return Err("The selected file has unsupported or conflicted index metadata".into());
+    };
+    if actual_path != path {
+        return Err("Git returned a different indexed file".into());
+    }
+    validate_git_revision(object)?;
+    Ok(Some(GitFileMetadata {
+        mode: (*mode).into(),
+        object: (*object).into(),
+    }))
+}
+
+fn git_tree_entry_metadata(raw: &[u8], path: &str) -> Result<Option<GitFileMetadata>> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let record = raw
+        .strip_suffix(&[0])
+        .filter(|record| !record.contains(&0))
+        .ok_or("Invalid Git tree metadata")?;
+    let (entry, actual_path) = utf8(record)?
+        .split_once('\t')
+        .ok_or("Invalid Git tree metadata")?;
+    let fields: Vec<_> = entry.split_ascii_whitespace().collect();
+    let [mode @ ("100644" | "100755"), "blob", object] = fields.as_slice() else {
+        return Err("The selected file has unsupported historical metadata".into());
+    };
+    if actual_path != path {
+        return Err("Git returned a different historical file".into());
+    }
+    validate_git_revision(object)?;
+    Ok(Some(GitFileMetadata {
+        mode: (*mode).into(),
+        object: (*object).into(),
+    }))
 }
 
 fn checked_repository_path(
@@ -5233,6 +5334,10 @@ pub(crate) mod tests {
             sha256: format!("{:x}", Sha256::digest(original)),
         };
         let target_appeared = workbench.prepare_write(id, restore()).unwrap();
+        assert!(matches!(
+            target_appeared.restore_mode,
+            Some(HistoricalRestoreMode::RecreateTracked)
+        ));
         fs::write(checkout.join(path), [4, 5, 6]).unwrap();
         assert!(workbench.execute_write(&target_appeared.id).is_err());
         assert_eq!(fs::read(checkout.join(path)).unwrap(), [4, 5, 6]);
@@ -5249,10 +5354,13 @@ pub(crate) mod tests {
         run_fixture("git", &checkout, &["restore", "--staged", "--", path]);
         assert!(fs::symlink_metadata(checkout.join(path)).is_err());
         #[cfg(not(windows))]
-        {
-            fs::create_dir(checkout.join("SRC")).unwrap();
-            assert!(workbench.prepare_write(id, restore()).is_err());
-            fs::remove_dir(checkout.join("SRC")).unwrap();
+        match fs::create_dir(checkout.join("SRC")) {
+            Ok(()) => {
+                assert!(workbench.prepare_write(id, restore()).is_err());
+                fs::remove_dir(checkout.join("SRC")).unwrap();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("cannot probe case sensitivity: {error}"),
         }
         stage_or_commit(&workbench, id, restore());
         assert_eq!(fs::read(checkout.join(path)).unwrap(), original);
@@ -5274,11 +5382,30 @@ pub(crate) mod tests {
             source: source.clone(),
             sha256: format!("{:x}", Sha256::digest(original)),
         };
-        stage_or_commit(&workbench, id, restore_head_deleted());
+        let approval = workbench.prepare_write(id, restore_head_deleted()).unwrap();
+        assert!(matches!(
+            approval.restore_mode,
+            Some(HistoricalRestoreMode::CreateUntracked)
+        ));
+        workbench.execute_write(&approval.id).unwrap();
         assert_eq!(fs::read(checkout.join(path)).unwrap(), original);
         assert!(workbench.status(id).unwrap().changes.iter().any(|change| {
             change.path == path && change.untracked
         }));
+        fs::remove_file(checkout.join(path)).unwrap();
+        let repository = workbench.repository(id).unwrap();
+        let expired = HistoricalRestorePlan {
+            fingerprint: [0; 32],
+            mode: HistoricalRestoreMode::CreateUntracked,
+            path: path.into(),
+            source: source.clone(),
+            historical: original.to_vec(),
+            parent_identity: Some(directory_identity(&checkout.join("src")).unwrap()),
+        };
+        assert!(workbench
+            .apply_historical_restore(&repository, expired, Instant::now() - Duration::from_secs(1))
+            .is_err());
+        assert!(fs::symlink_metadata(checkout.join(path)).is_err());
         fs::remove_dir_all(checkout.join("gone")).unwrap();
         let missing_parent = WriteAction::RestoreHistoricalFile {
             path: "gone/removed.bin".into(),

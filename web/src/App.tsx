@@ -5,6 +5,7 @@ import { api, type BranchReference, type Change, type ChangeSet, type DesktopToo
 import { DiffView } from './DiffView'
 import { DirectoryPicker } from './DirectoryPicker'
 import { GitCreationPanel, gitCreationLogLabel, gitCreationTitle } from './GitCreationPanel'
+import { HistoricalRestoreConfirmation } from './HistoricalRestoreConfirmation'
 import { PathRow } from './PathRow'
 import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
@@ -1173,15 +1174,7 @@ export function App() {
         <p>{approval.repository}</p>
         <code>{approval.branch && `${approval.branch} · `}{approval.version || t('尚无提交', 'No commits yet')}</code>
         {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
-        {approval.action.type === 'restoreHistoricalFile' && <>
-          {approval.restoreMode === 'createUntracked' ? <p>{t('将在安全的已有父目录中排他新建未跟踪工作文件。索引和 HEAD 保持不变。',
-            'Create a new untracked working file exclusively in its existing safe parent directory. The index and HEAD remain unchanged.')}</p>
-            : <p>{t('改写已有工作文件为历史版本，保持未暂存状态。索引和 HEAD 保持不变。',
-              'Rewrite the existing working file with the historical version and keep it unstaged. The index and HEAD remain unchanged.')}</p>}
-          <p><code>{approval.action.path}</code></p>
-          <p>{t('来源提交', 'Source commit')} <code>{approval.action.source}</code></p>
-          <p>SHA-256 <code>{approval.action.sha256}</code></p>
-        </>}
+        {approval.action.type === 'restoreHistoricalFile' && <HistoricalRestoreConfirmation approval={approval} t={t}/>}
         {approval.action.type === 'chooseConflictSide' && <>
           <p>{t('用该版本覆盖工作文件。核对内容后可暂存以解决冲突。', 'Replace the working file with this version. Review its contents and stage the file to resolve the conflict.')}</p>
           <p><code>{approval.action.path}</code></p>

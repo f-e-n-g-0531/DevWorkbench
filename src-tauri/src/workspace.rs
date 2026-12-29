@@ -911,7 +911,10 @@ pub(crate) fn is_shared_file(metadata: &fs::Metadata) -> bool {
 }
 
 fn is_link_entry(entry: &fs::DirEntry) -> bool {
-    fs::symlink_metadata(entry.path()).is_none_or(|metadata| is_link(&metadata))
+    match fs::symlink_metadata(entry.path()) {
+        Ok(metadata) => is_link(&metadata),
+        Err(_) => true,
+    }
 }
 
 pub(crate) fn directory_identity(path: &Path) -> Result<String> {

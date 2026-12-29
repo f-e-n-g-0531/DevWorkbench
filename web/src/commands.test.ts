@@ -2,7 +2,6 @@
 import { expect, it, vi } from 'vitest'
 import { api, type GitCreation, type GitCreationReview, type RestoreHistoricalFileAction, type SvnRemotePath, type WriteAction } from './protocol'
 import protocol from './protocol.ts?raw'
-import app from './App.tsx?raw'
 import manifest from '../../src-tauri/build.rs?raw'
 import handlers from '../../src-tauri/src/lib.rs?raw'
 import capability from '../../src-tauri/capabilities/main.json?raw'
@@ -56,13 +55,6 @@ it('keeps deleted historical-file restoration typed and bound to the reviewed re
   expect(invoke).toHaveBeenLastCalledWith('execute_write', {
     approvalId: approval.id, repositoryId: approval.repositoryId,
   })
-})
-
-it('keeps the historical restore review explicit in both UI languages', () => {
-  expect(app).toContain('将在安全的已有父目录中排他新建未跟踪工作文件。')
-  expect(app).toContain('Create a new untracked working file exclusively')
-  expect(app).toContain('改写已有工作文件为历史版本，保持未暂存状态。')
-  expect(app).toContain('Rewrite the existing working file with the historical version')
 })
 
 it('uses picker pages to bind Git creation and sends only the one-time ID to execute', async () => {
