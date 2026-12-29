@@ -242,7 +242,9 @@ export function App() {
 
   function report(reason: unknown) {
     const message = reason instanceof Error ? reason.message : String(reason)
-    setError(message === 'The Git conflict or working file changed. Review it again'
+    setError(message === 'Git push succeeded but tracking could not be verified. Check the remote again'
+      ? t('Git 推送已成功，但未能核实本地跟踪引用。请重新检查远端状态。', message)
+      : message === 'The Git conflict or working file changed. Review it again'
       ? t('Git 冲突或工作文件已变化。请重新打开冲突并核对。', message)
       : message === 'The Git operation has unresolved conflicts. Resolve and stage the files, or review an abort'
       ? t('Git 操作因冲突暂停。请解决并暂存冲突文件，或审阅中止操作。', message)

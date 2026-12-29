@@ -55,7 +55,7 @@ impl Workbench {
             .mutations
             .lock()
             .map_err(|_| "Workbench state is unavailable")?;
-        self.read_git_remote(&self.repository(id)?, None)
+        self.read_git_remote(&self.repository(id)?, None, false)
     }
 
     // Read only the configured upstream of the checked-out branch. No configured
@@ -64,6 +64,7 @@ impl Workbench {
         &self,
         repo: &ScopedRepository,
         expected: Option<&GitRemoteStatus>,
+        after_transport: bool,
     ) -> Result<GitRemoteStatus> {
         if repo.item.kind != Kind::Git {
             return Err("Choose a Git repository".into());
@@ -182,7 +183,8 @@ impl Workbench {
                 || expected.endpoint != endpoint
                 || expected.remote_ref != remote_ref
                 || expected.tracking_ref != tracking_ref
-                || expected.tracking_head != tracking_head
+                || (expected.tracking_head != tracking_head
+                    && !(after_transport && tracking_head.as_ref() == Some(&expected.remote_head)))
                 || expected.configuration != configuration)
         {
             return Err(
@@ -369,7 +371,7 @@ impl Workbench {
         operation: GitSyncOperation,
         expected: &GitRemoteStatus,
     ) -> Result<([u8; 32], Vec<String>)> {
-        let state = self.read_git_remote(repo, Some(expected))?;
+        let state = self.read_git_remote(repo, Some(expected), false)?;
         if &state != expected {
             return Err("Git commit availability changed. Check the remote again".into());
         }
@@ -561,6 +563,34 @@ impl Workbench {
         Ok(())
     }
 
+    // A transport by URL does not reliably update a named remote's tracking ref.
+    // Recheck the approved endpoint before contacting it again, then compare and
+    // swap only the reviewed reference. Never follow a replacement symbolic ref.
+    fn update_tracking_ref(&self, id: &str, expected: &GitRemoteStatus) -> Result<()> {
+        let current = self.repository(id)?;
+        let observed = self.read_git_remote(&current, Some(expected), true)?;
+        let target = &expected.remote_head;
+        if self.git_string(&current, &["cat-file", "-t", target])? != "commit" {
+            return Err("The fetched Git object is not a commit".into());
+        }
+        if observed.tracking_head.as_ref() == Some(target) {
+            return Ok(());
+        }
+        let absent = "0".repeat(target.len());
+        self.git(
+            &current,
+            &[
+                "update-ref",
+                "--no-deref",
+                &expected.tracking_ref,
+                target,
+                expected.tracking_head.as_deref().unwrap_or(&absent),
+            ],
+            256,
+        )?;
+        Ok(())
+    }
+
     pub(super) fn apply_git_sync(
         &self,
         repo: &ScopedRepository,
@@ -583,25 +613,7 @@ impl Workbench {
                         &state.remote_head,
                     ],
                 )?;
-                let current = self.repository(&repo.item.id)?;
-                self.read_git_remote(&current, Some(state))?;
-                if self.git_string(repo, &["cat-file", "-t", &state.remote_head])? != "commit" {
-                    return Err("The fetched Git object is not a commit".into());
-                }
-                // Compare and swap the sole approved tracking reference. Objects may
-                // have been downloaded even if the remote or tracking ref changed.
-                let absent = "0".repeat(state.remote_head.len());
-                self.git(
-                    repo,
-                    &[
-                        "update-ref",
-                        "--no-deref",
-                        &state.tracking_ref,
-                        &state.remote_head,
-                        state.tracking_head.as_deref().unwrap_or(&absent),
-                    ],
-                    256,
-                )?;
+                self.update_tracking_ref(&repo.item.id, state)?;
             }
             GitSyncOperation::PullFastForward => {
                 self.git(
@@ -687,6 +699,12 @@ impl Workbench {
                         &refspec,
                     ],
                 )?;
+                let mut pushed = state.clone();
+                pushed.remote_head.clone_from(&state.head);
+                const TRACKING_ERROR: &str =
+                    "Git push succeeded but tracking could not be verified. Check the remote again";
+                self.update_tracking_ref(&repo.item.id, &pushed)
+                    .map_err(|_| TRACKING_ERROR)?;
             }
         }
         Ok(())
@@ -1051,6 +1069,16 @@ mod tests {
             read_git(&f.reader, &["rev-parse", "refs/remotes/origin/other"]),
             original
         );
+    }
+
+    #[test]
+    fn tracking_refresh_does_not_restore_a_concurrently_deleted_ref() {
+        let f = Fixture::new();
+        let reviewed = f.status();
+        assert_eq!(reviewed.tracking_head.as_ref(), Some(&reviewed.head));
+        git(&f.reader, &["update-ref", "-d", &reviewed.tracking_ref]);
+        assert!(f.workbench.update_tracking_ref(&f.id, &reviewed).is_err());
+        assert!(f.status().tracking_head.is_none());
     }
 
     #[test]

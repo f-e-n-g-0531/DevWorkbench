@@ -114,7 +114,7 @@ fn launch(tool: DesktopTool, directory: &Path) -> Result<()> {
         .flat_map(|name| {
             std::env::split_paths(&path)
                 .filter(|base| base.is_absolute())
-                .map(|base| base.join(name))
+                .map(move |base| base.join(name))
         })
         .filter_map(|item| item.canonicalize().ok())
         .find(|item| item.is_file() && !item.starts_with(directory))

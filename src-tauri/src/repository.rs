@@ -4160,11 +4160,11 @@ pub(crate) mod tests {
         );
     }
 
+    #[track_caller]
     pub(crate) fn run_fixture(program: &str, directory: &Path, arguments: &[&str]) {
-        let command = local_command(program, directory).expect("fixture CLI available");
-        let mut command = command;
+        let mut command = local_command(program, directory).expect("fixture CLI available");
         command.args(arguments);
-        assert!(output(command, MAX_TEXT).is_ok(), "{program} {arguments:?}");
+        assert!(output(command, MAX_TEXT).is_ok(), "{program} fixture failed");
     }
 
     fn stage_or_commit(workbench: &Workbench, repository: &str, action: WriteAction) {

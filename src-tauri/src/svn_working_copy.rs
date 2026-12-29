@@ -34,7 +34,8 @@ const FILE_LIMIT: usize = 16 * 1024 * 1024;
 const CONTENT_LIMIT: usize = 128 * 1024 * 1024;
 const DEPTH_LIMIT: usize = 48;
 const CLEAN_COPY: &str = "Choose a clean, complete SVN working copy at a single revision";
-const UNSAFE_ENTRY: &str = "The SVN working copy contains a linked, mounted, aliased or special entry";
+const UNSAFE_ENTRY: &str =
+    "The SVN working copy contains a linked, mounted, aliased or special entry";
 const SCOPE_LIMIT: &str = "The SVN working copy or target exceeds the review limits";
 const OBSTRUCTION: &str =
     "The SVN target would replace a directory or overwrite an untracked or aliased path";
@@ -264,7 +265,8 @@ impl Workbench {
         }
         let current_revision = local_root.revision.clone();
         let current_number = revision_number(&current_revision)?;
-        let current_url = Url::parse(&local_root.url).map_err(|_| "Invalid SVN working copy URL")?;
+        let current_url =
+            Url::parse(&local_root.url).map_err(|_| "Invalid SVN working copy URL")?;
         url_path(&root, &local_root.url)?;
         let target_url = match switch {
             Some(location) => {
@@ -309,7 +311,8 @@ impl Workbench {
         if switch.is_some() {
             self.check_svn_directory_history(repo, &root, &current, ancestor, &shared_dirs, true)?;
         }
-        let changes = self.svn_working_copy_changes(repo, &current, &destination, &source, &target)?;
+        let changes =
+            self.svn_working_copy_changes(repo, &current, &destination, &source, &target)?;
         let mut target_content = BTreeMap::new();
         let mut target_budget = CONTENT_LIMIT;
         for change in &changes {
@@ -458,8 +461,9 @@ impl Workbench {
         if Instant::now() > expires_at {
             return Err("Confirmation has expired".into());
         }
-        self.svn(repo, &args, XML_LIMIT)
-            .map_err(|_| "SVN did not complete the operation. Inspect the refreshed working copy")?;
+        self.svn(repo, &args, XML_LIMIT).map_err(
+            |_| "SVN did not complete the operation. Inspect the refreshed working copy",
+        )?;
         self.verify_svn_working_copy_result(repo, &root, uuid, &target, &plan)
             .map_err(|_| {
                 "SVN could not verify the final working copy. Inspect the refreshed working copy"
@@ -788,16 +792,20 @@ impl Workbench {
                 (None, Some(after)) if covered(&observed, path, ChangeKind::Added) => {
                     (ChangeKind::Added, after.kind, !after.properties.is_empty())
                 }
-                (Some(before), None) if covered(&observed, path, ChangeKind::Deleted) => {
-                    (ChangeKind::Deleted, before.kind, !before.properties.is_empty())
-                }
+                (Some(before), None) if covered(&observed, path, ChangeKind::Deleted) => (
+                    ChangeKind::Deleted,
+                    before.kind,
+                    !before.properties.is_empty(),
+                ),
                 (Some(before), Some(after)) if before.kind == after.kind => {
                     let properties = before.properties != after.properties;
                     if let Some((item, flags)) = reported {
                         if !matches!(flags.as_str(), "none" | "normal" | "modified")
                             || (flags == "modified" && !properties)
                         {
-                            return Err("Unexpected SVN property changes in the diff summary".into());
+                            return Err(
+                                "Unexpected SVN property changes in the diff summary".into()
+                            );
                         }
                         if *item == ChangeKind::Normal && !properties {
                             continue;
@@ -889,7 +897,8 @@ impl Workbench {
 }
 
 fn xml<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T> {
-    quick_xml::de::from_str(super::utf8(bytes)?).map_err(|_| "Unexpected SVN review response".into())
+    quick_xml::de::from_str(super::utf8(bytes)?)
+        .map_err(|_| "Unexpected SVN review response".into())
 }
 
 fn revision_number(value: &str) -> Result<u64> {
@@ -915,7 +924,10 @@ fn checked_path(path: &str) -> Result<()> {
             part.len() > 255
                 || part.ends_with([' ', '.'])
                 || part.contains(['<', '>', ':', '"', '|', '?', '*', '~'])
-                || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+                || matches!(
+                    stem.as_str(),
+                    "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                )
                 || ((stem.starts_with("COM") || stem.starts_with("LPT"))
                     && stem.len() == 4
                     && stem.as_bytes()[3].is_ascii_digit())
@@ -1002,14 +1014,19 @@ fn insert_node(nodes: &mut BTreeMap<String, Node>, path: String, entry: InfoEntr
 }
 
 fn check_tree(nodes: &BTreeMap<String, Node>) -> Result<()> {
-    if !nodes.get(".").is_some_and(|root| root.kind == NodeKind::Dir) {
+    if !nodes
+        .get(".")
+        .is_some_and(|root| root.kind == NodeKind::Dir)
+    {
         return Err("Choose a directory in the SVN repository".into());
     }
     let mut aliases = BTreeSet::new();
     for path in nodes.keys() {
         let parent = path.rsplit_once('/').map_or(".", |(parent, _)| parent);
         if !aliases.insert(path.to_ascii_lowercase())
-            || !nodes.get(parent).is_some_and(|node| node.kind == NodeKind::Dir)
+            || !nodes
+                .get(parent)
+                .is_some_and(|node| node.kind == NodeKind::Dir)
         {
             return Err(UNSAFE_ENTRY.into());
         }
@@ -1034,7 +1051,10 @@ fn check_obstructions(
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 _ => return Err(OBSTRUCTION.into()),
             }
-        } else if source.get(path).is_some_and(|before| node.kind != before.kind) {
+        } else if source
+            .get(path)
+            .is_some_and(|before| node.kind != before.kind)
+        {
             return Err(OBSTRUCTION.into());
         }
     }
@@ -1077,7 +1097,9 @@ fn inspect_disk(repo: &ScopedRepository) -> Result<BTreeMap<String, DiskEntry>> 
     let mut directories = BTreeSet::new();
     let mut budget = CONTENT_LIMIT;
     walk(repo, false, |path, metadata| {
-        let name = path.strip_prefix(&repo.directory).map_err(|_| UNSAFE_ENTRY)?;
+        let name = path
+            .strip_prefix(&repo.directory)
+            .map_err(|_| UNSAFE_ENTRY)?;
         let name = name
             .to_str()
             .ok_or(UNSAFE_ENTRY)?
@@ -1203,7 +1225,12 @@ fn file_identity(file: &File) -> Result<String> {
     if !metadata.is_file() || is_link(&metadata) || metadata.nlink() != 1 {
         return Err(UNSAFE_ENTRY.into());
     }
-    Ok(format!("{}:{}:{}", metadata.dev(), metadata.ino(), metadata.mode()))
+    Ok(format!(
+        "{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.mode()
+    ))
 }
 
 #[cfg(windows)]
