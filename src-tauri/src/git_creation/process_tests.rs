@@ -32,6 +32,12 @@ fn process_tree_worker() {
     };
     let directory = env::var_os(FIXTURE_DIRECTORY).unwrap();
     let directory = Path::new(&directory);
+    if mode == "alone" {
+        return;
+    }
+    if mode == "nonzero" {
+        std::process::exit(1);
+    }
     if mode == "helper" {
         let lock = File::create(directory.join("helper.lock")).unwrap();
         lock.lock().unwrap();
@@ -50,6 +56,14 @@ fn process_tree_worker() {
         std::process::exit(0);
     }
     helper.wait().unwrap();
+}
+
+#[test]
+fn cleanup_preserves_the_exit_status_of_a_lone_process() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = |mode| output(worker(temp.path(), mode), 4096, Duration::from_secs(5));
+    run("alone").unwrap();
+    assert_eq!(run("nonzero"), Err(Error::Exit(1)));
 }
 
 #[test]

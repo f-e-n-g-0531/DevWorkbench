@@ -93,8 +93,15 @@ impl Process {
     }
 
     fn finish(mut self) -> io::Result<ExitStatus> {
-        self.tree
-            .terminate(self.child.as_ref().expect("child before cleanup"))?;
+        let child = self.child.as_ref().expect("child before cleanup");
+        if let Err(error) = self.tree.terminate(child) {
+            #[cfg(target_os = "macos")]
+            if error.raw_os_error() == Some(libc::EPERM) && platform::observe_exit(child)? {
+                // Take ownership before reaping: Drop must never signal a reused PID.
+                return platform::reap_and_check_group(self.child.take().unwrap());
+            }
+            return Err(error);
+        }
         let mut child = self.child.take().expect("child before cleanup");
         let deadline = Instant::now() + CLEANUP_TIMEOUT;
         loop {

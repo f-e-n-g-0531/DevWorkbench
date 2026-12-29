@@ -35,13 +35,26 @@ const closed = new Promise(done => browser.once('close', done))
 let launchError
 browser.once('error', error => { launchError = error })
 let diagnostics = ''
-browser.stderr.on('data', chunk => { diagnostics += chunk })
+browser.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-65536) })
 let ws
+let starting = true
 try {
-  const endpoint = await until(() => {
+  // Use Chromium's port file in the fresh private profile, not a particular
+  // wording of stderr. Cold starts on shared runners can take longer than UI actions.
+  const endpoint = await until(async () => {
     if (launchError) throw launchError
-    return diagnostics.match(/DevTools listening on ws:\/\/(127\.0\.0\.1:\d+)/)?.[1]
-  })
+    if (browser.exitCode !== null || browser.signalCode) throw new Error('Browser exited before CDP was ready')
+    let contents
+    try {
+      contents = await readFile(resolve(profile, 'DevToolsActivePort'), 'utf8')
+    } catch (error) {
+      if (error.code === 'ENOENT') return false
+      throw error
+    }
+    const port = contents.match(/^(\d{1,5})\r?\n\/devtools\/browser\//)?.[1]
+    return port && Number(port) > 0 && Number(port) <= 65535 && `127.0.0.1:${port}`
+  }, 600)
+  starting = false
   const page = await until(async () => {
     const targets = await (await fetch(`http://${endpoint}/json/list`)).json()
     return targets.find(target => target.type === 'page' && target.url === 'about:blank')
@@ -171,6 +184,14 @@ try {
     // Only expose source locations, never page text or evaluated expressions.
     const locations = [...String(error.stack).matchAll(/stash_ui_smoke\.mjs:(\d+):(\d+)/g)]
       .slice(0, 5).map(([, line, column]) => `${line}:${column}`)
+    if (starting) {
+      const reason = launchError ? 'spawn failed'
+        : /no usable sandbox|sandbox.*(denied|not supported)|failed to move to new namespace/i.test(diagnostics) ? 'sandbox unavailable'
+        : /error while loading shared libraries/i.test(diagnostics) ? 'missing shared library'
+        : browser.signalCode ? 'terminated by signal'
+        : browser.exitCode !== null ? `exited with code ${browser.exitCode}` : 'port file timeout'
+      console.error(`::error::Chromium startup: ${reason}`)
+    }
     console.error(`::error::UI smoke failed at stash_ui_smoke.mjs ${locations.join(' / ') || 'startup'}`)
   }
   console.error(diagnostics)
@@ -363,8 +384,8 @@ async function checkSvnReview({ t, click, evalPage }) {
   assert.equal(await evalPage(executions), before)
 }
 
-async function until(probe) {
-  for (let attempt = 0; attempt < 160; attempt++) {
+async function until(probe, attempts = 160) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const value = await probe()
     if (value) return value
     await delay(50)

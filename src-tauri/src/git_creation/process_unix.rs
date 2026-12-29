@@ -34,7 +34,25 @@ impl Tree {
     }
 }
 
-fn observe_exit(child: &Child) -> io::Result<bool> {
+// Darwin's POSIX killpg excludes zombies and can return EPERM when the only
+// member is our waitable leader. Only accept that case if the group disappears
+// after reaping. A live or inaccessible group must still prevent publication.
+#[cfg(target_os = "macos")]
+pub(super) fn reap_and_check_group(mut child: Child) -> io::Result<std::process::ExitStatus> {
+    let group = libc::pid_t::try_from(child.id()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let status = child.wait()?;
+    // Signal zero only probes existence: the ID could already have been reused.
+    if unsafe { libc::killpg(group, 0) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(status);
+        }
+        return Err(error);
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+pub(super) fn observe_exit(child: &Child) -> io::Result<bool> {
     let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
     // WNOWAIT keeps the leader waitable, reserving its PID until after group cleanup.
     loop {

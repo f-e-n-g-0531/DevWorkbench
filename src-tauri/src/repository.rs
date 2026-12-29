@@ -3996,7 +3996,11 @@ pub(crate) mod tests {
         // A same-second cherry-pick onto the original parent can reproduce the original ID.
         // Revert the actual picked commit, with a distinct HEAD regardless of the clock.
         let picked = wb.status(id).unwrap().version;
-        run_fixture("git", &root, &["commit", "--allow-empty", "-m", "follow-up"]);
+        run_fixture(
+            "git",
+            &root,
+            &["commit", "--allow-empty", "-m", "follow-up"],
+        );
         let status = wb.status(id).unwrap();
         assert_ne!(picked, status.version);
         let revert = wb

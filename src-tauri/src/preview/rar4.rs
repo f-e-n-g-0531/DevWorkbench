@@ -159,7 +159,19 @@ fn decode_name(raw: &[u8], unicode: bool) -> Result<String> {
 mod tests {
     use super::*;
 
-    const END: &[u8] = &[0x3d, 0xc4, 0x7b, 0, 0x40, 7, 0];
+    // The CRC16 field (low half of CRC32) is stored little-endian, like HEAD_SIZE.
+    const END: &[u8] = &[0xc4, 0x3d, 0x7b, 0, 0x40, 7, 0];
+
+    #[test]
+    fn end_header_matches_the_fixed_rar4_record() {
+        let mut end = Vec::new();
+        block(&mut end, 0x7b, 0x4000, &[]);
+        assert_eq!(end, END);
+        let mut data = start();
+        end.swap(0, 1);
+        data.extend_from_slice(&end);
+        assert!(super::super::directory(&data).is_err());
+    }
 
     fn block(data: &mut Vec<u8>, kind: u8, flags: u16, fields: &[u8]) {
         let mut header = vec![kind];
