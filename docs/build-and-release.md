@@ -4,7 +4,7 @@
 
 ## Tauri 2 构建矩阵
 
-在各目标的原生系统与架构上构建。CI 使用 GitHub 托管 runner，任务时限为 60 分钟。Pull Request、`main` 推送、`v*` 标签推送和手动触发均执行相同的验证。标签必须匹配应用版本。工作流只授予 `contents: read`，第三方 Action 固定到完整提交，checkout 清除 Git 凭据。CI 无签名、无公证、无安装及更新请求。工件保存在各 runner 临时目录，任务结束后随 runner 回收。需要保留候选文件时，在独立构建机重跑本地命令。
+在各目标的原生系统与架构上构建。CI 使用 GitHub 托管 runner，任务时限为 60 分钟。Pull Request、`main` 和 `integration/**` 推送、`v*` 标签推送和手动触发均执行相同的验证。标签必须匹配应用版本。工作流只授予 `contents: read`，第三方 Action 固定到完整提交，checkout 清除 Git 凭据。CI 无签名、无公证、无安装及更新请求。工件保存在各 runner 临时目录，任务结束后随 runner 回收。需要保留候选文件时，在独立构建机重跑本地命令。
 
 | 构建平台与架构 | Runner | Rust target | 安装包 | 更新包 |
 | --- | --- | --- | --- | --- |
@@ -18,7 +18,8 @@ Windows ARM64、x86、macOS universal 和其他 Linux 包格式暂未纳入矩�
 
 ### 依赖
 
-- 通用依赖包括 Node.js 24、根 `package.json` 的 `packageManager` 固定版本的 pnpm、Rust stable 与目标组件、`rustfmt`、`clippy`、Python 3.12、Git、`svn`、`svnadmin` 和 `svnlook`。SVN 在 Windows runner 使用 SlikSVN 1.14.5，macOS runner 缺失工具时通过 Homebrew 补齐。Git/SVN 测试使用临时仓库。
+- 通用依赖包括 Node.js 24、根 `package.json` 的 `packageManager` 固定版本的 pnpm、Rust stable 与目标组件、`rustfmt`、`clippy`、Python 3.12、Git、`svn`、`svnadmin` 和 `svnlook`。SVN 在 Windows runner 使用 SlikSVN 1.14.5。macOS 缺失工具时，Apple Silicon 用 Homebrew，Intel 用核过 SHA-256 的 micromamba 安装固定版本的 conda-forge Subversion，仅将三个 SVN 命令加入工具路径。Git/SVN 测试使用临时仓库。
+- Linux x64 在构建前端后用无头 Chrome 和模拟 IPC 检查中英文、主题、归档、路径操作与 SVN 审批响应隔离。Rust 格式、编译检查、测试和严格 Clippy 分步执行；`scripts/ci-rust.sh` 将失败用例名和源码位置写入运行注解，不附加断言值。
 - 根目录提交 `pnpm-lock.yaml`，Rust 提交 `src-tauri/Cargo.lock`。前端安装使用 `--frozen-lockfile`，Cargo 检查、测试和打包均使用 `--locked`。锁定版本的 Tauri CLI 需支持 `build --no-sign`，例如 `@tauri-apps/cli` 2.13.1。已查阅该版本的命令实现。
 - Windows 需要 MSVC C++ Build Tools、Windows SDK、WebView2 Runtime、WiX 所需的 Windows 功能和 7-Zip。Tauri 可还原公开 NSIS/WiX 打包工具。MSI 检查使用 Windows Installer 的只读数据库接口。
 - macOS 需要 Xcode Command Line Tools 与系统 `hdiutil`，Intel 与 Apple Silicon 分开出包。
@@ -52,7 +53,7 @@ pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo check --manifest-path src-tauri/Cargo.toml --target "$target" --locked
 cargo test --manifest-path src-tauri/Cargo.toml --target "$target" --locked
-cargo clippy --manifest-path src-tauri/Cargo.toml --target "$target" --locked --all-targets
+cargo clippy --manifest-path src-tauri/Cargo.toml --target "$target" --locked --all-targets -- -D warnings
 pnpm tauri build --ci --no-sign --target "$target" --bundles "$bundles" \
   --config "$work/unsigned.json" -- --locked
 

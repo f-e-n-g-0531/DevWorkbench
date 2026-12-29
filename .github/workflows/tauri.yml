@@ -3,7 +3,7 @@ name: Tauri verification and unsigned bundles
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'integration/**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -44,7 +44,10 @@ jobs:
       APP_PLATFORM: ${{ matrix.platform }}
       APP_BUNDLES: ${{ matrix.bundles }}
       APPIMAGE_EXTRACT_AND_RUN: '1'
-      CARGO_TERM_COLOR: always
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     defaults:
       run:
         shell: bash
@@ -78,9 +81,28 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
-          if ! command -v svn || ! command -v svnadmin || ! command -v svnlook; then
-            brew install subversion
+          if command -v svn && command -v svnadmin && command -v svnlook; then
+            exit 0
           fi
+          if [[ "$APP_PLATFORM" == darwin-aarch64 ]]; then
+            brew install subversion
+            exit 0
+          fi
+          # Homebrew no longer provides Intel bottles. Expose only the SVN tools,
+          # not the environment's Python, linker or packaging dependencies.
+          tools=$(mktemp -d "$RUNNER_TEMP/svn-tools.XXXXXX")
+          mkdir "$tools/cli"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            'https://conda.anaconda.org/conda-forge/osx-64/micromamba-2.10.0-1.tar.bz2' -o "$tools/mamba.tar.bz2"
+          echo "535116f6c9ef426f43ca9500615954951fc6f0664f98d43f0d20bc02d6ee8acf  $tools/mamba.tar.bz2" | shasum -a 256 -c -
+          tar -xjf "$tools/mamba.tar.bz2" -C "$tools" bin/micromamba
+          MAMBA_ROOT_PREFIX="$tools/root" "$tools/bin/micromamba" --no-rc create -y \
+            -p "$tools/env" -c conda-forge 'subversion=1.15.0=py312pl5321h1a1456c_4'
+          for tool in svn svnadmin svnlook; do
+            test -x "$tools/env/bin/$tool"
+            ln -s "$tools/env/bin/$tool" "$tools/cli/$tool"
+          done
+          echo "$tools/cli" >> "$GITHUB_PATH"
       - name: Set up Windows fixture and archive tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -107,6 +129,10 @@ jobs:
           build_root="$RUNNER_TEMP"
           if [[ "$RUNNER_OS" == Windows ]]; then
             build_root=$(cygpath -m "$build_root")
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            # /var is a symlink on macOS; repository fixtures require unlinked paths.
+            build_root=$(cd "$build_root" && pwd -P)
+            printf 'TMPDIR=%s\n' "$build_root" >> "$GITHUB_ENV"
           fi
           printf 'BUILD_ROOT=%s\nCARGO_TARGET_DIR=%s/devworkbench-cargo\n' "$build_root" "$build_root" >> "$GITHUB_ENV"
           version=$(node -p "require('./package.json').version")
@@ -124,12 +150,18 @@ jobs:
           pnpm typecheck
           pnpm test
           pnpm build
-      - name: Check and test Rust on the native target
-        run: |
-          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-          cargo check --manifest-path src-tauri/Cargo.toml --target "$APP_TARGET" --locked
-          cargo test --manifest-path src-tauri/Cargo.toml --target "$APP_TARGET" --locked
-          cargo clippy --manifest-path src-tauri/Cargo.toml --target "$APP_TARGET" --locked --all-targets
+      - name: Smoke test bilingual UI with mocked desktop IPC
+        if: matrix.platform == 'linux-x86_64'
+        timeout-minutes: 3
+        run: node scripts/tests/stash_ui_smoke.mjs "$(command -v google-chrome)"
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - name: Check Rust on the native target
+        run: bash scripts/ci-rust.sh check
+      - name: Run Rust tests including Git and SVN fixtures
+        run: bash scripts/ci-rust.sh test
+      - name: Enforce Clippy warnings on all targets
+        run: bash scripts/ci-rust.sh clippy --all-targets -- -D warnings
       - name: Build unsigned Tauri installers
         run: |
           pnpm tauri build --ci --no-sign --target "$APP_TARGET" --bundles "$APP_BUNDLES" \
