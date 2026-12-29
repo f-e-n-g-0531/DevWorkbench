@@ -3,6 +3,8 @@ import { api, type BranchReference, type Change, type ChangeSet, type DesktopToo
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
   type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo } from './protocol'
 import { DiffView } from './DiffView'
+import { DirectoryPicker } from './DirectoryPicker'
+import { GitCreationPanel, gitCreationLogLabel, gitCreationTitle } from './GitCreationPanel'
 import { PathRow } from './PathRow'
 import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
@@ -15,7 +17,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'gitInit' | 'gitClone' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -96,13 +98,16 @@ function TaskList({ workspaceId, t, onEvidence, onError }: {
   </>
 }
 
-function Dialog({ title, children, onClose, closeLabel }: {
-  title: string; children: ReactNode; onClose: () => void; closeLabel: string
+function Dialog({ title, children, onClose, closeLabel, closeDisabled }: {
+  title: string; children: ReactNode; onClose: () => void; closeLabel: string; closeDisabled?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { dialog.current?.showModal() }, [])
-  return <dialog ref={dialog} aria-label={title} onCancel={event => { event.preventDefault(); onClose() }}>
-    <header><strong>{title}</strong><button aria-label={closeLabel} onClick={onClose}>×</button></header>
+  return <dialog ref={dialog} aria-label={title} onCancel={event => {
+    event.preventDefault()
+    if (!closeDisabled) onClose()
+  }}>
+    <header><strong>{title}</strong><button aria-label={closeLabel} disabled={closeDisabled} onClick={onClose}>×</button></header>
     {children}
   </dialog>
 }
@@ -399,6 +404,13 @@ export function App() {
     } catch (reason) { if (request === pickerRequest.current) report(reason) }
   }
 
+  function openGitCreation(operation: 'gitInit' | 'gitClone') {
+    if (busy) return
+    setMenu('')
+    setError('')
+    setModal(operation)
+  }
+
   function closePicker() {
     if (busy) return
     pickerRequest.current++
@@ -604,6 +616,7 @@ export function App() {
 
   const close = () => setModal(null)
   const cancelLabel = t('关闭', 'Close')
+  const gitCreationOperation = modal === 'gitInit' ? 'init' : modal === 'gitClone' ? 'clone' : null
   const recent = workspace.recent.filter(item => item.availability !== 'missing')
   const working = status.changes.filter(change => repo?.kind === 'svn' || change.untracked || change.worktree !== ' ')
   const conflictPath = repo?.kind === 'git' && selection.length === 1
@@ -683,6 +696,8 @@ export function App() {
             aria-expanded={menu === 'workspace'}>{t('工作区', 'Workspace')}</button>
           {menu === 'workspace' && <div className="dropdown">
             <button onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>
+            <button disabled={busy} onClick={() => openGitCreation('gitInit')}>{gitCreationTitle('init', t)}…</button>
+            <button disabled={busy} onClick={() => openGitCreation('gitClone')}>{gitCreationTitle('clone', t)}…</button>
             <button onClick={() => { setMenu(''); void updateWorkspace(api.refresh) }}>{t('刷新工作区', 'Refresh workspace')} <kbd>F5</kbd></button>
             {workspace.repositories.length > 1 && <button onClick={() => { setMenu(''); setModal('repositories') }}>
               {t('快速切换仓库…', 'Switch repository…')}</button>}
@@ -896,12 +911,26 @@ export function App() {
     </> : <main className="empty-workspace">
       <p>{workspace.current ? t('扫描范围内没有可读取的仓库。', 'No readable repositories in the scan range.')
         : t('打开包含 Git 或 SVN 仓库的目录。', 'Open a directory containing Git or SVN repositories.')}</p>
-      {!workspace.current && <button className="primary" onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>}
+      <div className="empty-workspace-actions">
+        {!workspace.current && <button className="primary" onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>}
+        <button disabled={busy} onClick={() => openGitCreation('gitInit')}>{gitCreationTitle('init', t)}…</button>
+        <button disabled={busy} onClick={() => openGitCreation('gitClone')}>{gitCreationTitle('clone', t)}…</button>
+      </div>
     </main>}
     <footer className="statusbar"><span>{workspace.repositories.length} {t('个仓库', 'repositories')}</span>
       {busy && <span>{t('正在执行操作', 'Operation in progress')}</span>}
       <span className="spacer"/><span>{workspace.current && t('扫描深度 ', 'Scan depth ') + workspace.current.depth}</span>
     </footer>
+    {gitCreationOperation && <Dialog title={gitCreationTitle(gitCreationOperation, t)} onClose={close}
+      closeLabel={cancelLabel} closeDisabled={busy}>
+      <GitCreationPanel operation={gitCreationOperation} busy={busy} onBusy={setBusy} onClose={close}
+        onCreated={next => {
+          applyWorkspace(next)
+          setPane('changes')
+          setFocus(false)
+          close()
+        }} t={t}/>
+    </Dialog>}
     {modal === 'legacyArchive' && workspace.current && <Dialog title={t('旧版归档', 'Legacy archive')} onClose={close} closeLabel={cancelLabel}>
       <LegacyArchive key={workspace.current.id} workspace={workspace.current} t={t}/>
     </Dialog>}
@@ -920,12 +949,7 @@ export function App() {
       {importMode === 'workspaceDocuments' && <p className="field">{t('选择包含 .devworkbench/code-reports/ 的工作区副本。报告和证据可能含源码，只会归档到上面的工作区，不会发送给 AI。', 'Select a workspace copy containing .devworkbench/code-reports/. Reports and evidence may include source code. They are archived only in the workspace above, not sent to AI.')}</p>}
       {importMode === 'svnCredentials' && <p className="field">{t('选择旧版数据目录的副本，将同一 Windows 用户的 SVN 账号导入当前工作副本。', 'Choose a copy of the legacy data directory to import the same Windows user’s SVN account for this working copy.')}</p>}
       {importMode === 'aiCredentials' && <p className="field">{t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
-      <div className="picker-location"><button disabled={!picker?.hasParent || busy} onClick={() => void navigate()}>↑</button>
-        <span>{picker?.location ?? t('选择位置', 'Choose a location')}</span></div>
-      <div className="picker-list">
-        {picker?.entries.map(item => <button key={item.id} disabled={busy} onClick={() => void navigate(item.id)}>{item.label}</button>)}
-        {picker?.truncated && <p className="warning">{t('只显示限定数量的目录。', 'Directory listing is limited.')}</p>}
-      </div>
+      <DirectoryPicker page={picker} busy={busy} onNavigate={id => void navigate(id)} t={t}/>
       {exportSource && !savedFile && <label className="field">{t('文件名', 'Filename')}
         <input value={exportName} onChange={event => setExportName(event.target.value)} maxLength={128}/></label>}
       <div className="dialog-actions"><button disabled={busy} onClick={closePicker}>{t('取消', 'Cancel')}</button>
@@ -976,7 +1000,7 @@ export function App() {
       </Dialog>}
     {modal === 'log' && <Dialog title={t('版本控制日志', 'Version control log')} onClose={close} closeLabel={cancelLabel}>
       <div className="log">{log.map((item, index) => <p key={index}>
-        {new Date(item.time * 1000).toLocaleString(preferences.language)} · {item.kind.toUpperCase()} · {item.action} ·
+        {new Date(item.time * 1000).toLocaleString(preferences.language)} · {item.kind.toUpperCase()} · {gitCreationLogLabel(item.action, t)} ·
         {item.succeeded ? t(' 成功', ' Succeeded') : t(' 失败', ' Failed')}</p>)}
         {!log.length && <p className="muted">{t('没有操作记录', 'No operations recorded')}</p>}</div>
     </Dialog>}
