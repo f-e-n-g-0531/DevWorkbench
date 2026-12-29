@@ -313,8 +313,9 @@ export const api = {
   svnList: (id: string, location?: SvnRemotePath) => invoke<SvnListing>('svn_list', { id, location }),
   svnFilePreview: (id: string, location: SvnRemotePath, encoding: TextEncoding) =>
     invoke<FilePreview>('svn_file_preview', { id, location, encoding }),
-  history: (id: string, offset: number, path?: string, branch?: BranchReference) =>
-    invoke<HistoryItem[]>('repository_history', { id, offset, path, branch }),
+  history: (id: string, offset: number, path?: string, branches?: BranchReference[]) =>
+    invoke<HistoryItem[]>('repository_history', { id, offset, path,
+      ...(branches?.length === 1 ? { branch: branches[0] } : { branches }) }),
   revisionDetails: (id: string, revision: string, parent?: string) =>
     invoke<RevisionDetails>('revision_details', { id, revision, parent }),
   diff: (id: string, source: DiffSource, encoding?: TextEncoding, sha256?: string) =>

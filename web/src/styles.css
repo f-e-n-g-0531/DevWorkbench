@@ -153,6 +153,11 @@ button.path-trigger { min-width: 26px; }
 .diff-line.removed { background: var(--removed); }
 .diff-line.header { color: var(--accent); background: var(--header); }
 .history { padding: 6px; }
+.history-selection { align-items: center; }
+.history-scope { max-height: 16dvh; overflow: auto; align-items: center; }
+.history-scope code, .history-scope button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.history-scope code { padding: 2px 5px; background: var(--selected); border-radius: 4px; }
+.git-references input[type="checkbox"] { accent-color: var(--primary); }
 .history-row { display: grid; gap: 2px; padding: 5px 2px; border-bottom: 1px solid var(--border); }
 .history-row > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-row small, .history-row span { color: var(--muted); }

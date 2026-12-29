@@ -178,6 +178,8 @@ pub struct GitReference {
     pub revision: String,
     pub upstream: String,
     upstream_distance: Option<GitUpstreamDistance>,
+    #[serde(skip)]
+    commit: bool,
     pub symbolic: bool,
     pub pinned: bool,
     pub annotated: bool,
@@ -970,6 +972,7 @@ impl Workbench {
                     revision: (*revision).into(),
                     upstream: (*upstream).into(),
                     upstream_distance,
+                    commit: *kind == "commit",
                     symbolic: !symref.is_empty(),
                     pinned: false,
                     annotated: *kind == "tag",
@@ -1463,12 +1466,63 @@ impl Workbench {
         self.reference_history(id, offset, path, None)
     }
 
+    fn history_tips<'a>(
+        &self,
+        repo: &ScopedRepository,
+        branches: &'a [Upstream],
+    ) -> Result<Vec<&'a str>> {
+        if !(1..=64).contains(&branches.len()) {
+            return Err("Select between 1 and 64 history branches".into());
+        }
+        if let [branch] = branches {
+            self.checked_branch_reference(repo, branch, false)?;
+            return Ok(vec![&branch.revision]);
+        }
+
+        // Recheck every name on each page, even when several branches share the same tip.
+        // Only full object IDs, never caller-supplied names or patterns, reach git log.
+        let mut pending = std::collections::BTreeMap::new();
+        let mut tips = Vec::new();
+        for branch in branches {
+            let short = branch
+                .name
+                .strip_prefix("refs/heads/")
+                .or_else(|| {
+                    branch
+                        .name
+                        .strip_prefix("refs/remotes/")
+                        .filter(|name| name.contains('/'))
+                })
+                .ok_or("Choose a local or remote-tracking branch")?;
+            portable_ref_name(short)?;
+            validate_git_revision(&branch.revision)?;
+            normal_git_metadata(&repo.directory, &branch.name)?;
+            let tip = branch.revision.as_str();
+            if pending.insert(branch.name.as_str(), tip).is_some() {
+                return Err("Duplicate history branch".into());
+            }
+            if !tips.contains(&tip) {
+                tips.push(tip);
+            }
+        }
+        for item in self.read_git_refs(repo, &["refs/heads", "refs/remotes"])? {
+            let expected = pending.get(item.name.as_str()).copied();
+            if item.commit && !item.symbolic && expected == Some(item.revision.as_str()) {
+                pending.remove(item.name.as_str());
+            }
+        }
+        if !pending.is_empty() {
+            return Err("The selected branch changed or is symbolic".into());
+        }
+        Ok(tips)
+    }
+
     pub fn reference_history(
         &self,
         id: &str,
         offset: usize,
         path: Option<&str>,
-        branch: Option<&Upstream>,
+        branches: Option<&[Upstream]>,
     ) -> Result<Vec<HistoryItem>> {
         let repo = self.repository(id)?;
         if offset >= 1_000 || !offset.is_multiple_of(100) {
@@ -1490,9 +1544,8 @@ impl Workbench {
                     &skip,
                     "--format=%H%x00%an%x00%aI%x00%B",
                 ];
-                if let Some(branch) = branch {
-                    self.checked_branch_reference(&repo, branch, false)?;
-                    args.push(&branch.revision);
+                if let Some(branches) = branches {
+                    args.extend(self.history_tips(&repo, branches)?);
                 } else {
                     args.push("--all");
                 }
@@ -1521,7 +1574,7 @@ impl Workbench {
                     .collect())
             }
             Kind::Svn => {
-                if branch.is_some() {
+                if branches.is_some() {
                     return Err("Choose a Git repository for branch history".into());
                 }
                 let limit = (offset + 100).to_string();
@@ -3562,6 +3615,9 @@ fn portable_ref_name(name: &str) -> Result<()> {
     if name.len() > 255
         || name.eq_ignore_ascii_case("HEAD")
         || matches!(name, "@" | "FETCH_HEAD" | "ORIG_HEAD")
+        || name.contains([' ', '~', '^', '?', '*', '['])
+        || name.contains("..")
+        || name.contains("@{")
         || name.split('/').any(|part| {
             let stem = part
                 .split('.')
@@ -3569,7 +3625,8 @@ fn portable_ref_name(name: &str) -> Result<()> {
                 .unwrap_or_default()
                 .to_ascii_uppercase();
             part.is_empty()
-                || part.starts_with('-')
+                || part.starts_with(['-', '.'])
+                || part.ends_with(".lock")
                 || part.ends_with(['.', ' '])
                 || part.contains(['\\', ':', '"', '<', '>', '|'])
                 || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")

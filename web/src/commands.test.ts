@@ -23,6 +23,23 @@ it('keeps the typed IPC, Rust handlers and local main window grants in sync', ()
   expect(grants.permissions.sort()).toEqual(commands.map(name => 'allow-' + name.replaceAll('_', '-')).sort())
 })
 
+it('keeps plain, single and combined history requests distinct on every page', async () => {
+  const local = { name: 'refs/heads/topic', revision: 'a'.repeat(40) }
+  const remote = { name: 'refs/remotes/origin/topic', revision: 'b'.repeat(40) }
+  const path = 'literal[1].txt'
+  invoke.mockClear()
+  await api.history('repo', 0)
+  await api.history('repo', 0, path, [remote])
+  await api.history('repo', 100, path, [local, remote])
+  await api.history('repo', 0, path, [])
+  expect(JSON.parse(JSON.stringify(invoke.mock.calls))).toStrictEqual([
+    ['repository_history', { id: 'repo', offset: 0 }],
+    ['repository_history', { id: 'repo', offset: 0, path, branch: remote }],
+    ['repository_history', { id: 'repo', offset: 100, path, branches: [local, remote] }],
+    ['repository_history', { id: 'repo', offset: 0, path, branches: [] }],
+  ])
+})
+
 it('orders rapid reference folder writes and waits for them when reopening after a failure', async () => {
   const folders = ['refs/heads/', 'refs/heads/feature/']
   let rejectFirst!: (error: Error) => void

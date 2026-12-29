@@ -171,7 +171,7 @@ try {
     await evalPage(`document.querySelector('dialog[open] > header button').click()`)
     await until(async () => !(await dialogName()))
     await checkReferences({ t, click, evalPage, send })
-    console.log(`${language} ${theme} Git references: folders, filter isolation, exact remote history, accessible upstream distances`)
+    console.log(`${language} ${theme} Git references: folders, filter isolation, exact remote history, accessible upstream distances, combined history paging and stale tips`)
     await checkPaths({ t, click, evalPage, send })
     console.log(`${language} ${theme} paths: Git/SVN, keyboard, selection, context dialog, focus, denied write, history`)
     await checkSvnLists({ t, click, evalPage })
@@ -247,7 +247,8 @@ function mock(theme, language) {
     if (method === 'git_references' && args.id === repository.id) return [
       ['refs/heads/main', 'a', 'refs/remotes/origin/main', { status: 'known', ahead: 2, behind: 0 }],
       ['refs/heads/feature/login', 'b', 'refs/remotes/origin/feature/login', { status: 'known', ahead: 2, behind: 3 }],
-      ['refs/remotes/origin/feature/login', 'c'],
+      ['refs/remotes/origin/feature/login', window.movedBranch ? 'f' : 'c'],
+      ['refs/remotes/origin/HEAD', 'a'],
       ['refs/tags/release/v1', 'd'],
       ['refs/heads/tracking/behind', 'e', 'refs/remotes/origin/behind', { status: 'known', ahead: 0, behind: 3 }],
       ['refs/heads/tracking/synced', 'a', 'refs/heads/main', { status: 'known', ahead: 0, behind: 0 }],
@@ -256,12 +257,19 @@ function mock(theme, language) {
       ['refs/heads/tracking/unknown', 'a', 'refs/remotes/origin/unknown', { status: 'unknown' }],
     ].map(([name, hash, upstream = '', upstream_distance = null]) => ({
       name, revision: hash.repeat(40), pinned: name === 'refs/heads/main', upstream, upstream_distance,
-      symbolic: false, annotated: false,
+      symbolic: name.endsWith('/HEAD'), annotated: false,
     }))
     if (method === 'svn_changelists' && args.id === svn.id) return [
       { name: '<review> & verify', paths: ['src/clean & 说明.txt', 'svn.txt'] },
       { name: 'queue', paths: Array.from({ length: 151 }, (_, i) => `queue/${i}.txt`) },
     ]
+    if (method === 'repository_history' && args.branches) {
+      if (window.movedBranch) throw new Error('The selected branch changed or is symbolic')
+      return Array.from({ length: 100 }, (_, index) => ({
+        id: (args.offset + index + 1).toString(16).padStart(40, '0'),
+        author: 'fixture', date: '2026-01-01', message: `Combined ${args.offset + index}`,
+      }))
+    }
     if (method === 'repository_history') return [{ id: args.id === svn.id ? '42' : status.version,
       author: 'fixture', date: '2026-01-01', message: 'Fixture history' }]
     if (method === 'revision_details') return { parents: [], files: [{ path: 'old/previous.txt', action: 'M' }] }
@@ -348,6 +356,11 @@ async function checkReferences({ t, click, evalPage, send }) {
   await filter('refs/tags/')
   await until(() => evalPage(`${names}.includes('refs/tags/release/v1')`))
   await checkDistance('refs/tags/release/v1', null, null)
+  const checkboxes = `document.querySelectorAll('.git-references .reference-row input[type=checkbox]')`
+  assert.equal(await evalPage(`${checkboxes}.length`), 0)
+  await filter('refs/remotes/origin/HEAD')
+  await until(() => evalPage(`${names}.includes('refs/remotes/origin/HEAD')`))
+  assert.equal(await evalPage(`${checkboxes}.length`), 0)
   await filter(' LOGIN ')
   await until(() => evalPage(`${names}.includes('${remote}')`))
   assert.deepEqual(await evalPage(names), [local, remote])
@@ -386,7 +399,59 @@ async function checkReferences({ t, click, evalPage, send }) {
   await evalPage('window.failFolderRead = false')
   await open()
   assert.deepEqual(await evalPage(names), ['refs/heads/main', local])
+  const submit = t('查看所选分支历史', 'View selected branch history')
+  const edit = t('选择分支…', 'Select branches…')
+  const disabled = `document.querySelector('.history-selection .primary')?.disabled`
+  const checked = `Array.from(${checkboxes}, input => input.checked)`
+  const scope = `Array.from(document.querySelectorAll('.history .history-scope code'), node => node.textContent)`
+  const lastHistory = `window.smokeCalls.filter(([m]) => m === 'repository_history').at(-1)[1]`
+  const count = `document.querySelectorAll('.history-row').length`
+  const branches = [{ name: local, revision: 'b'.repeat(40) }, { name: remote, revision: 'c'.repeat(40) }]
+  await click(t('清除选择', 'Clear selection'), '.history-selection button')
+  await until(() => evalPage(disabled))
+  for (const name of [local, remote]) {
+    await filter(name)
+    await until(() => evalPage(`${names}.length === 1 && ${names}[0] === '${name}'`))
+    await evalPage(`${checkboxes}[0].click()`)
+    await until(() => evalPage(`${checkboxes}[0].checked`))
+  }
+  await filter(' LOGIN ')
+  await until(() => evalPage(`${checkboxes}.length === 2`))
+  assert.deepEqual(await evalPage(checked), [true, true])
+  await click(submit, '.history-selection button')
+  await until(() => evalPage(`${count} === 100`))
+  assert.deepEqual(await evalPage(scope), [local, remote])
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branches })
+  await click(edit, '.history button')
+  await until(() => evalPage(`!!document.querySelector('.git-references .reference-row')`))
+  await filter('login')
+  await until(() => evalPage(`${checkboxes}.length === 2`))
+  assert.deepEqual(await evalPage(checked), [true, true])
   await close()
+  await click(t('加载更多', 'Load more'), '.history > button')
+  await until(() => evalPage(`${count} === 200`))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 100, branches })
+  await evalPage('window.movedBranch = true')
+  await click(t('加载更多', 'Load more'), '.history > button')
+  const message = t('所选分支已变化或是符号引用，请重新选择分支。', 'The selected branch changed or is symbolic')
+  await until(() => evalPage(`document.querySelector('dialog[open] .error-text')?.textContent === ${JSON.stringify(message)}`))
+  assert.equal(await evalPage(count), 0)
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 200, branches })
+  await click(t('确定', 'OK'), 'dialog[open] button')
+  await click(edit, '.history button')
+  await until(() => evalPage(`!!document.querySelector('.git-references [role=alert]')`))
+  assert.equal(await evalPage(disabled), true)
+  await click(`${remote} ×`, '.git-references .history-scope button')
+  await until(() => evalPage(`!${disabled}`))
+  await close()
+  assert.deepEqual(await evalPage(scope), [local, remote])
+  await click(t('全部提交', 'All history'), '.history button')
+  await until(() => evalPage(`${count} === 1`))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0 })
+  assert.deepEqual(await evalPage(scope), [])
+  assert.equal(await evalPage(`${writes}.length`), 2)
+  await evalPage('window.movedBranch = false')
+  await click(t('版本变更', 'Changes'), '.toolbar button')
 }
 
 async function checkPaths({ t, click, evalPage, send }) {

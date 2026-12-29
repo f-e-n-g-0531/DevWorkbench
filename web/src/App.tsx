@@ -223,11 +223,12 @@ export function App() {
   const [layout, setLayout] = useState<DiffLayout>('unified')
   const [filePreview, setFilePreview] = useState(false)
   const [history, setHistory] = useState<HistoryItem[]>([])
-  const [historyPath, setHistoryPath] = useState<string>()
-  const [historyBranch, setHistoryBranch] = useState<BranchReference>()
+  const [historyScope, setHistoryScope] = useState<{ id: string; path?: string; branches?: BranchReference[] }>()
+  const historyPath = historyScope?.id === repoId ? historyScope.path : undefined
+  const historyBranches = historyScope?.id === repoId ? historyScope.branches : undefined
   const [rebaseBase, setRebaseBase] = useState('')
   const [revision, setRevision] = useState<HistoryItem | null>(null)
-  const [offset, setOffset] = useState(0)
+  const [offset, setOffset] = useState<number | null>(0)
   const [search, setSearch] = useState('')
   const [base, setBase] = useState('')
   const [target, setTarget] = useState('')
@@ -254,6 +255,13 @@ export function App() {
       'The Git conflict or working file changed. Review it again': 'Git 冲突或工作文件已变化。请重新打开冲突并核对。',
       'The Git operation has unresolved conflicts. Resolve and stage the files, or review an abort': 'Git 操作因冲突暂停。请解决并暂存冲突文件，或审阅中止操作。',
       'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping': '此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。',
+      'The selected branch changed or is symbolic': '所选分支已变化或是符号引用，请重新选择分支。',
+      'Select between 1 and 64 history branches': '请选择 1 至 64 个分支查看历史。',
+      'Choose a valid Git reference name': '请选择有效的 Git 引用名称。',
+      'Choose a local or remote-tracking branch': '请选择本地分支或远端跟踪分支。',
+      'Duplicate history branch': '所选历史分支重复。',
+      'Ambiguous history selection': '不能同时指定单分支和组合历史。',
+      'Select a full Git commit ID': '请选择完整的 Git 提交 ID。',
       'Invalid historical restore confirmation': '历史文件恢复确认无效，请重新审阅。',
       'The working file cannot be safely restored': '工作文件当前无法安全恢复，请重新审阅。',
       'The selected file index metadata changed': '所选文件的 Git 索引元数据已变化，请重新审阅。',
@@ -349,8 +357,7 @@ export function App() {
     setSelection([])
     setIndexSelection([])
     setHistory([])
-    setHistoryPath(undefined)
-    setHistoryBranch(undefined)
+    setHistoryScope(undefined)
     setRebaseBase('')
     setRevision(null)
     setOffset(0)
@@ -371,16 +378,23 @@ export function App() {
     return () => { live = false }
   }, [repoId, source, filePreview])
   useEffect(() => {
-    if (!repoId || pane !== 'history') return
+    if (!repoId || pane !== 'history' || offset === null) return
     let live = true
-    void api.history(repoId, offset, historyPath, historyBranch).then(
+    void api.history(repoId, offset, historyPath, historyBranches).then(
       items => {
         if (live) setHistory(previous => offset === 0 ? items : [...previous.slice(0, offset), ...items])
       },
-      reason => { if (live) report(reason) },
+      reason => {
+        if (!live) return
+        if (historyBranches) {
+          setHistory([])
+          setOffset(null) // Require an explicit selection before restarting at page one.
+        }
+        report(reason)
+      },
     )
     return () => { live = false }
-  }, [repoId, pane, offset, historyPath, historyBranch, status.version])
+  }, [repoId, pane, offset, historyPath, historyBranches, status.version])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMenu('')
@@ -522,7 +536,7 @@ export function App() {
       if (updatesSvnCopy) {
         setPane('changes')
         setHistory([])
-        setHistoryPath(undefined)
+        setHistoryScope(undefined)
         setRevision(null)
       }
       await refreshStatus(repoId)
@@ -533,7 +547,7 @@ export function App() {
         if (epoch !== repositoryEpoch.current) return
         setPane('changes')
         setHistory([])
-        setHistoryPath(undefined)
+        setHistoryScope(undefined)
         setOffset(0)
         setSelection([])
         setIndexSelection([])
@@ -583,12 +597,11 @@ export function App() {
     setModal(null)
   }
 
-  function showHistory(path?: string, branch?: BranchReference) {
-    if (path !== historyPath || branch?.name !== historyBranch?.name || branch?.revision !== historyBranch?.revision) {
+  function showHistory(path?: string, branches?: BranchReference[]) {
+    if (path !== historyPath || branches !== historyBranches) {
       setHistory([])
       setOffset(0)
-      setHistoryPath(path)
-      setHistoryBranch(branch)
+      setHistoryScope({ id: repoId, path, branches })
     }
     setMenu('')
     setPane('history')
@@ -859,8 +872,11 @@ export function App() {
             <div className="history">
               <input ref={searchInput} type="search" placeholder={t('搜索已加载提交', 'Search loaded history')}
                 aria-label={t('搜索已加载提交', 'Search loaded history')} value={search} onChange={event => setSearch(event.target.value)} />
-              {(historyPath || historyBranch) && <div className="actions compact">
-                <code>{historyBranch?.name ?? historyPath}</code><button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
+              {(historyPath || historyBranches) && <div className="actions compact history-scope">
+                {historyPath && <code>{historyPath}</code>}
+                {historyBranches?.map(item => <code key={item.name} title={item.revision}>{item.name}</code>)}
+                {historyBranches && <button onClick={() => setModal('gitRefs')}>{t('选择分支…', 'Select branches…')}</button>}
+                <button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
               </div>}
               {visibleHistory.map(item => <div className="history-row" key={item.id}>
                 <div><code>{item.id.slice(0, 12)}</code> <span>{item.author}</span></div>
@@ -881,7 +897,7 @@ export function App() {
                   <button onClick={() => { setRevision(item); setModal('revision') }}>{t('详情…', 'Details…')}</button>
                 </div>
               </div>)}
-              {history.length === offset + 100 && history.length < 1000 &&
+              {offset !== null && history.length === offset + 100 && history.length < 1000 &&
                 <button onClick={() => setOffset(offset + 100)}>{t('加载更多', 'Load more')}</button>}
             </div>
           </>}
@@ -1074,7 +1090,7 @@ export function App() {
     </Dialog>}
     {modal === 'gitRefs' && repo?.kind === 'git' && <Dialog title={t('Git 引用', 'Git references')} onClose={close} closeLabel={cancelLabel}>
       <GitReferences key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
-        onHistory={branch => { close(); showHistory(undefined, branch) }}
+        historyBranches={historyBranches} onHistory={branches => { close(); showHistory(undefined, branches) }}
         branch={status.branch} version={status.version}/>
     </Dialog>}
     {modal === 'gitRemoteSettings' && repo?.kind === 'git' && <Dialog title={t('本地远端配置', 'Local remote configuration')} onClose={close} closeLabel={cancelLabel}>

@@ -574,9 +574,12 @@ export function RevisionPanel({ root, id, item, kind, t, onError, onCompare, onB
 
 const defaultFolders: ReadonlySet<string> = new Set()
 
-export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, version }: Common & {
-  branch: string; version: string; onHistory: (branch: BranchReference) => void
+const historyBranchLimit = 64
+
+export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHistory, branch, version }: Common & {
+  branch: string; version: string; historyBranches?: BranchReference[]; onHistory: (branches: BranchReference[]) => void
 }) {
+  const [selected, setSelected] = useState<BranchReference[]>(() => historyBranches ?? [])
   const [folders, setFolders] = useState(defaultFolders)
   const [folderError, setFolderError] = useState<'read' | 'write' | null>(null)
   const [items, setItems] = useState<GitReference[] | null>(null)
@@ -615,6 +618,24 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
     }
   }
 
+  // Keep the original tips across filtering and reopening. Never silently rebind a moved branch.
+  const tips = useMemo(() => {
+    const result = new Map<string, string>()
+    for (const item of items ?? []) {
+      if (!item.symbolic && (item.name.startsWith('refs/heads/') || item.name.startsWith('refs/remotes/'))) {
+        result.set(item.name, item.revision)
+      }
+    }
+    return result
+  }, [items])
+  const stale = items !== null && selected.some(item => tips.get(item.name) !== item.revision)
+  function toggleBranch(reference: BranchReference) {
+    setSelected(previous => {
+      const remaining = previous.filter(item => item.name !== reference.name)
+      if (remaining.length !== previous.length) return remaining
+      return previous.length < historyBranchLimit ? [...previous, reference] : previous
+    })
+  }
   const [filteredFolders, setFilteredFolders] = useState(defaultFolders)
   const search = filter.trim().toLowerCase()
   const filtering = !!search || pinnedOnly
@@ -649,6 +670,19 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
     </label>
     <label><input type="checkbox" checked={pinnedOnly}
       onChange={event => { setPinnedOnly(event.target.checked); resetResults() }}/> {t('仅固定分支', 'Pinned branches only')}</label>
+    <div className="actions history-selection">
+      <span role="status">{t('已选分支', 'Selected branches')}: {selected.length}/{historyBranchLimit}</span>
+      <button className="primary" disabled={!items || !selected.length || stale} onClick={() => onHistory([...selected])}>
+        {t('查看所选分支历史', 'View selected branch history')}</button>
+      <button disabled={!selected.length} onClick={() => setSelected([])}>{t('清除选择', 'Clear selection')}</button>
+    </div>
+    {stale && <p role="alert" className="warning">{t('所选分支已变化或不可用，请移除后重新选择。',
+      'A selected branch changed or is unavailable. Remove it and select again.')}</p>}
+    {selected.length > 0 && <div className="actions compact history-scope">
+      {selected.map(item => <button key={item.name} title={item.revision} onClick={() => toggleBranch(item)}
+        className={items && tips.get(item.name) !== item.revision ? 'warning' : undefined}
+        aria-label={t(`移除 ${item.name}`, `Remove ${item.name}`)}>{item.name} ×</button>)}
+    </div>}
     {folderError === 'read' && <p role="status">{t('无法读取展开偏好。本次展开或折叠不会保存。',
       'Could not load folder preferences. Changes will not be saved in this dialog.')}</p>}
     {folderError === 'write' && <p role="status">{t('未能保存展开偏好。', 'Could not save folder preferences.')} {' '}
@@ -697,15 +731,19 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
             upstreamHint = t('无上游', 'No upstream')
           }
         }
+        const checked = selected.some(entry => entry.name === item.name)
+        const historyLabel = t(`选择 ${item.name} 查看历史`, `Select ${item.name} for history`)
         return <div key={item.name} className="reference-row" style={style} role={upstreamHint ? 'group' : undefined}
           aria-label={upstreamHint ? item.name : undefined} aria-description={upstreamHint}>
+          {tips.has(item.name) && <input type="checkbox" aria-label={historyLabel} title={historyLabel}
+            checked={checked} disabled={!checked && selected.length >= historyBranchLimit} onChange={() => toggleBranch(reference)}/>}
           <code title={upstreamHint ? `${item.revision}\n${upstreamHint}` : item.revision}>{item.name}</code>
           {active && <span>{t('当前', 'Current')}</span>}
           {item.annotated && <span>{t('附注标签', 'Annotated tag')}</span>}
           {item.upstream && <span title={item.upstream}>→ {item.upstream}</span>}
           {upstreamBadge && <span className="muted" aria-hidden="true" title={upstreamHint}>{upstreamBadge}</span>}
           {!tag && !item.symbolic && <>
-            <button onClick={() => onHistory(reference)}>{t('分支历史', 'Branch history')}</button>
+            <button onClick={() => onHistory([reference])}>{t('分支历史', 'Branch history')}</button>
             <button onClick={() => onPrepare({ type: 'pinBranch', reference, pinned: !item.pinned })}>
               {item.pinned ? t('取消固定…', 'Unpin…') : t('固定…', 'Pin…')}</button>
           </>}

@@ -532,6 +532,103 @@ fn reference_folder_preferences_bound_names_depth_and_total_size() {
 }
 
 #[test]
+fn combined_history_pages_after_git_has_deduplicated_ancestors() {
+    let f = Fixture::new();
+    let repo = f.workbench.repository(&f.id).unwrap();
+    // Build a 101-commit chain in one temporary Git process, sharing its root with main.
+    let commit = concat!(
+        "commit refs/heads/long\n",
+        "committer Fixture <fixture@invalid.local> 1700000000 +0000\n",
+        "data 1\nx\n"
+    );
+    let mut input = format!("{commit}from {}\n\n", f.head);
+    input.push_str(&format!("{commit}\n").repeat(99));
+    input.push_str("done\n");
+    let mut command = f.workbench.git_command(&repo).unwrap();
+    command.args(["fast-import", "--quiet"]);
+    output_with_input(command, MAX_TEXT, Some(Zeroizing::new(input))).unwrap();
+    let branches = [
+        Upstream {
+            name: "refs/heads/main".into(),
+            revision: f.head.clone(),
+        },
+        Upstream {
+            name: "refs/heads/long".into(),
+            revision: git(&f.repo, &["rev-parse", "refs/heads/long"]),
+        },
+    ];
+    let page = |offset| {
+        f.workbench
+            .reference_history(&f.id, offset, None, Some(&branches))
+            .unwrap()
+    };
+    let first = page(0);
+    assert_eq!(first.len(), 100);
+    assert_eq!(first[0].id, branches[1].revision);
+    assert!(first.iter().all(|item| item.id != f.head));
+    let last = page(100);
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].id, f.head);
+}
+
+#[test]
+fn branch_history_unions_tips_and_rechecks_shared_tips_on_every_page() {
+    let f = Fixture::new();
+    let remote = f.remote_branch();
+    let source = Upstream {
+        name: "refs/heads/source".into(),
+        revision: remote.revision.clone(),
+    };
+    git(&f.repo, &["commit", "--allow-empty", "-m", "local"]);
+    let local = Upstream {
+        name: "refs/heads/main".into(),
+        revision: git(&f.repo, &["rev-parse", "HEAD"]),
+    };
+    git(&f.repo, &["switch", "-c", "unselected"]);
+    git(&f.repo, &["commit", "--allow-empty", "-m", "other"]);
+    let selected = [local.clone(), source, remote.clone()];
+    let page = |offset, branches: &[Upstream]| {
+        f.workbench
+            .reference_history(&f.id, offset, None, Some(branches))
+    };
+    let items = page(0, &selected).unwrap();
+    let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&local.revision.as_str()));
+    assert!(ids.contains(&remote.revision.as_str()));
+    assert_eq!(ids[2], f.head);
+    assert!(page(100, &selected).unwrap().is_empty());
+    let path = Some("literal[1].txt");
+    let files = f
+        .workbench
+        .reference_history(&f.id, 0, path, Some(&selected))
+        .unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].id, remote.revision);
+    assert_eq!(files[1].id, f.head);
+    assert!(page(0, &[]).is_err());
+    let mut invalid = remote.clone();
+    invalid.revision = "HEAD".into();
+    assert!(page(0, &[local.clone(), invalid]).is_err());
+    let mut missing = remote.clone();
+    missing.name = "refs/heads/missing".into();
+    assert!(page(0, &[local.clone(), missing]).is_err());
+    assert!(page(0, &vec![local.clone(); 65]).is_err());
+    assert!(page(0, &[local.clone(), local.clone()]).is_err());
+    git(&f.repo, &["tag", "topic", &remote.revision]);
+    let mut invalid = remote.clone();
+    invalid.name = "refs/tags/topic".into();
+    assert!(page(0, &[local.clone(), invalid]).is_err());
+    let alias = "refs/remotes/fixture/HEAD";
+    git(&f.repo, &["symbolic-ref", alias, &remote.name]);
+    let mut symbolic = remote.clone();
+    symbolic.name = alias.into();
+    assert!(page(0, &[local, symbolic]).is_err());
+    git(&f.repo, &["update-ref", &remote.name, &f.head]);
+    assert!(page(100, &selected).is_err());
+}
+
+#[test]
 fn branch_pin_is_repository_scoped_and_history_uses_selected_object() {
     let mut f = Fixture::new();
     let upstream = f.remote_branch();
@@ -539,16 +636,13 @@ fn branch_pin_is_repository_scoped_and_history_uses_selected_object() {
         name: "refs/heads/main".into(),
         revision: f.head.clone(),
     };
-    assert_eq!(
-        f.workbench
-            .reference_history(&f.id, 0, None, Some(&main))
-            .unwrap()
-            .len(),
-        1
-    );
+    let local = Some(std::slice::from_ref(&main));
+    let remote = Some(std::slice::from_ref(&upstream));
+    let history = f.workbench.reference_history(&f.id, 0, None, local).unwrap();
+    assert_eq!(history.len(), 1);
     let history = f
         .workbench
-        .reference_history(&f.id, 0, Some("literal[1].txt"), Some(&upstream))
+        .reference_history(&f.id, 0, Some("literal[1].txt"), remote)
         .unwrap();
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].id, upstream.revision);
@@ -597,11 +691,8 @@ fn branch_pin_is_repository_scoped_and_history_uses_selected_object() {
         &f.repo,
         &["update-ref", &upstream.name, &f.head, &upstream.revision],
     );
-    assert!(
-        f.workbench
-            .reference_history(&f.id, 0, None, Some(&upstream))
-            .is_err()
-    );
+    let stale = f.workbench.reference_history(&f.id, 0, None, remote);
+    assert!(stale.is_err());
     assert!(
         f.workbench
             .prepare_write(&f.id, pin(upstream, false))
