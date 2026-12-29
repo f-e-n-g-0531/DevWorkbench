@@ -26,11 +26,11 @@ jobs:
           - os: macos-15-intel
             platform: darwin-x86_64
             target: x86_64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - os: macos-15
             platform: darwin-aarch64
             target: aarch64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - os: ubuntu-24.04
             platform: linux-x86_64
             target: x86_64-unknown-linux-gnu

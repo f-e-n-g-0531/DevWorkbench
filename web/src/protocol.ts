@@ -116,8 +116,11 @@ interface GitConflictEditor {
 }
 export interface StashTarget { entry: number; revision: string; subject: string; snapshot: string }
 export interface GitStash extends StashTarget { base: string }
+export interface RestoreHistoricalFileAction {
+  type: 'restoreHistoricalFile'; path: string; source: string; sha256: string
+}
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
-  | { type: 'restoreHistoricalFile'; path: string; source: string; sha256: string }
+  | RestoreHistoricalFileAction
   | { type: 'chooseConflictSide'; path: string; side: Exclude<ConflictSide, 'base'>; object: string }
   | { type: 'resolveGitConflict'; path: string; snapshot: string; resolution: ConflictResolution }
   | { type: 'stashSelected'; paths: string[]; message: string }
@@ -152,6 +155,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
   id: string; repositoryId: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
+  restoreMode?: 'rewriteExisting' | 'recreateTracked' | 'createUntracked'
   conflict?: { workingSha256: string; format: ConflictTextFormat | null }
   gitSequence?: { kind: GitOperationKind; branch: string; target: string; commits: HistoryItem[] }
   svnWorkingCopy?: SvnWorkingCopyPlan
@@ -304,8 +308,19 @@ export const api = {
     invoke<void>('open_preview_pdf', { id, source, version, sha256 }),
   preview: (id: string, source: DiffSource, encoding: TextEncoding) =>
     invoke<FilePreview>('repository_preview', { id, source, encoding }),
-  prepareWrite: (id: string, action: WriteAction) =>
-    invoke<WriteApproval>('prepare_write', { id, action }),
+  prepareWrite: async (id: string, action: WriteAction) => {
+    const review = await invoke<WriteApproval>('prepare_write', { id, action })
+    if (action.type === 'restoreHistoricalFile' || review.action.type === 'restoreHistoricalFile') {
+      const returned = review.action
+      const mode = review.restoreMode
+      if (action.type !== 'restoreHistoricalFile' || returned.type !== 'restoreHistoricalFile' || review.repositoryId !== id
+        || returned.path !== action.path || returned.source !== action.source || returned.sha256 !== action.sha256
+        || (mode !== 'rewriteExisting' && mode !== 'recreateTracked' && mode !== 'createUntracked')) {
+        throw new Error('Invalid historical restore confirmation')
+      }
+    }
+    return review
+  },
   executeWrite: (approvalId: string, repositoryId: string) => invoke<void>('execute_write', { approvalId, repositoryId }),
   submitCapture: (input: Capture) => invoke<Task>('submit_capture', { input }),
   tasks: (workspaceId: string, before?: string) => invoke<TaskPage>('list_tasks', { workspaceId, before }),

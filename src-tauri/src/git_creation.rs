@@ -504,7 +504,7 @@ fn ambiguous_character(character: char) -> bool {
     character.is_control() || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn portable_name(name: &str) -> bool {
+pub(crate) fn portable_name(name: &str) -> bool {
     let device = name
         .split('.')
         .next()

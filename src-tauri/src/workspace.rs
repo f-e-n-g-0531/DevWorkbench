@@ -175,19 +175,7 @@ impl SelectedDirectory {
         let dir =
             cap_std::fs::Dir::open_ambient_dir(self.verified()?, cap_std::ambient_authority())
                 .map_err(|_| "Cannot open the selected directory")?;
-        #[cfg(unix)]
-        let identity = unix_identity(
-            &dir.try_clone()
-                .and_then(|file| file.into_std_file().metadata())
-                .map_err(|_| "Cannot identify the selected directory")?,
-        );
-        #[cfg(windows)]
-        let identity = windows_identity(
-            &dir.try_clone()
-                .map_err(|_| "Cannot identify the selected directory")?
-                .into_std_file(),
-        )?;
-        if identity != self.identity {
+        if directory_handle_identity(&dir)? != self.identity {
             return Err("The selected directory was replaced".into());
         }
         Ok(dir)
@@ -935,6 +923,25 @@ pub(crate) fn directory_identity(path: &Path) -> Result<String> {
             .open(path)
             .map_err(|_| "Directory is unavailable")?;
         windows_identity(&handle)
+    }
+}
+
+pub(crate) fn directory_handle_identity(directory: &cap_std::fs::Dir) -> Result<String> {
+    let file = directory
+        .try_clone()
+        .map_err(|_| "Cannot identify the selected directory")?
+        .into_std_file();
+    #[cfg(unix)]
+    {
+        Ok(unix_identity(
+            &file
+                .metadata()
+                .map_err(|_| "Cannot identify the selected directory")?,
+        ))
+    }
+    #[cfg(windows)]
+    {
+        windows_identity(&file)
     }
 }
 

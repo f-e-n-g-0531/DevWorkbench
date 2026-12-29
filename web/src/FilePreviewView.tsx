@@ -156,7 +156,7 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
       {onRestore && historicalFiles.map(file =>
         <button key={'restore' + file.key}
           onClick={() => onRestore(file.source.path, file.source.revision, file.source.sha256)}>
-          {t('恢复到工作区', 'Restore to worktree')} {file.key}…
+          {t('恢复到工作区（含已删除文件）', 'Restore to worktree, including deleted files')} {file.key}…
         </button>)}
       {historicalFiles.filter(file => file.side.content.kind === 'text').map(file =>
         <button key={'trace' + file.key} aria-pressed={traceRevision === file.source.revision}

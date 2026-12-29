@@ -5,6 +5,7 @@ import { api, type BranchReference, type Change, type ChangeSet, type DesktopToo
 import { DiffView } from './DiffView'
 import { DirectoryPicker } from './DirectoryPicker'
 import { GitCreationPanel, gitCreationLogLabel, gitCreationTitle } from './GitCreationPanel'
+import { HistoricalRestoreConfirmation } from './HistoricalRestoreConfirmation'
 import { PathRow } from './PathRow'
 import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
@@ -247,15 +248,30 @@ export function App() {
 
   function report(reason: unknown) {
     const message = reason instanceof Error ? reason.message : String(reason)
-    setError(message === 'Git push succeeded but tracking could not be verified. Check the remote again'
-      ? t('Git 推送已成功，但未能核实本地跟踪引用。请重新检查远端状态。', message)
-      : message === 'The Git conflict or working file changed. Review it again'
-      ? t('Git 冲突或工作文件已变化。请重新打开冲突并核对。', message)
-      : message === 'The Git operation has unresolved conflicts. Resolve and stage the files, or review an abort'
-      ? t('Git 操作因冲突暂停。请解决并暂存冲突文件，或审阅中止操作。', message)
-      : message === 'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping'
-      ? t('此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。', message)
-      : message)
+    const messages: Record<string, string> = {
+      'Git push succeeded but tracking could not be verified. Check the remote again': 'Git 推送已成功，但未能核实本地跟踪引用。请重新检查远端状态。',
+      'Git conflict or working file changed. Review it again': 'Git 冲突或工作文件已变化。请重新打开冲突并核对。',
+      'The Git conflict or working file changed. Review it again': 'Git 冲突或工作文件已变化。请重新打开冲突并核对。',
+      'The Git operation has unresolved conflicts. Resolve and stage the files, or review an abort': 'Git 操作因冲突暂停。请解决并暂存冲突文件，或审阅中止操作。',
+      'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping': '此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。',
+      'Invalid historical restore confirmation': '历史文件恢复确认无效，请重新审阅。',
+      'The working file cannot be safely restored': '工作文件当前无法安全恢复，请重新审阅。',
+      'The selected file index metadata changed': '所选文件的 Git 索引元数据已变化，请重新审阅。',
+      'The reviewed historical file changed': '已审阅的历史文件已变化，请重新选择。',
+      'The selected parent directory changed': '所选父目录已变化，请重新审阅。',
+      'The selected target appeared; review the operation again': '所选目标已出现，请重新审阅操作。',
+      'The selected parent directory entry is not an exact name': '所选父目录条目名称不再完全匹配，请重新审阅。',
+      'The selected path contains a reserved or unsupported name': '所选路径包含保留名称或不支持的名称。',
+      'The directory contains an invalid name': '目录包含无法安全识别的名称。',
+      'The directory is too large to verify file names': '目录过大，无法验证文件名安全性。',
+      'The selected path has a case-alias entry': '所选路径存在大小写别名条目，请重新选择。',
+      'The selected parent directory is not a safe ordinary directory': '所选父目录不是安全的普通目录。',
+      'Cannot create the historical working file': '无法创建历史工作文件。',
+      'Cannot write the complete historical working file': '无法完整写入历史工作文件。',
+      'Confirmation has expired': '确认已过期，请重新审阅。',
+      'The repository changed. Review the selection again': '仓库已变化，请重新审阅。',
+    }
+    setError(t(messages[message] ?? message, message))
   }
 
   function reportSvnWorkingCopy(reason: unknown) {
@@ -634,7 +650,7 @@ export function App() {
     editLines: t('应用所选差异行', 'Apply selected diff lines'),
     restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
     stopTracking: t('停止跟踪所选文件', 'Stop tracking selected files'),
-    restoreHistoricalFile: t('恢复历史文件', 'Restore historical file'),
+    restoreHistoricalFile: t('恢复历史文件（含已删除文件）', 'Restore historical file, including deleted files'),
     chooseConflictSide: t('写入所选冲突版本', 'Write selected conflict version'),
     resolveGitConflict: t('写入 Git 冲突处理结果', 'Write Git conflict resolution'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
@@ -1177,12 +1193,8 @@ export function App() {
         <p>{approval.repository}</p>
         <code>{approval.branch && `${approval.branch} · `}{approval.version || t('尚无提交', 'No commits yet')}</code>
         {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
-        {approval.action.type === 'restoreHistoricalFile' && <>
-          <p>{t('将历史版本恢复为未暂存的工作区更改。', 'Restore the historical version as an unstaged change.')}</p>
-          <p><code>{approval.action.path}</code></p>
-          <p>{t('来源提交', 'Source commit')} <code>{approval.action.source}</code></p>
-          <p>SHA-256 <code>{approval.action.sha256}</code></p>
-        </>}
+        {approval.action.type === 'restoreHistoricalFile' && approval.restoreMode &&
+          <HistoricalRestoreConfirmation action={approval.action} mode={approval.restoreMode} t={t}/>}
         {approval.action.type === 'chooseConflictSide' && <>
           <p>{t('用该版本覆盖工作文件。核对内容后可暂存以解决冲突。', 'Replace the working file with this version. Review its contents and stage the file to resolve the conflict.')}</p>
           <p><code>{approval.action.path}</code></p>

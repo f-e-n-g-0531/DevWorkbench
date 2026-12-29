@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { expect, it, vi } from 'vitest'
-import { api, type GitCreation, type GitCreationReview, type SvnRemotePath, type WriteAction } from './protocol'
+import { api, type GitCreation, type GitCreationReview, type RestoreHistoricalFileAction, type SvnRemotePath, type WriteAction } from './protocol'
 import protocol from './protocol.ts?raw'
 import manifest from '../../src-tauri/build.rs?raw'
 import handlers from '../../src-tauri/src/lib.rs?raw'
@@ -45,6 +45,35 @@ it('sends distinct SVN working-copy actions and executes only the returned appro
     expect(invoke).toHaveBeenLastCalledWith('execute_write', {
       approvalId: 'one-time-ticket', repositoryId: 'svn-copy',
     })
+  }
+})
+
+it('keeps deleted historical-file restoration typed and bound to the reviewed repository', async () => {
+  const action: RestoreHistoricalFileAction = {
+    type: 'restoreHistoricalFile', path: 'src/removed.bin', source: 'a'.repeat(40), sha256: 'b'.repeat(64),
+  }
+  const approval = {
+    id: 'one-use-review', repositoryId: 'git-repository', action, restoreMode: 'createUntracked' as const,
+  }
+  invoke.mockResolvedValueOnce(approval)
+  expect(await api.prepareWrite(approval.repositoryId, action)).toEqual(approval)
+  expect(invoke).toHaveBeenLastCalledWith('prepare_write', { id: approval.repositoryId, action })
+  await api.executeWrite(approval.id, approval.repositoryId)
+  expect(invoke).toHaveBeenLastCalledWith('execute_write', {
+    approvalId: approval.id, repositoryId: approval.repositoryId,
+  })
+})
+
+it('rejects a missing, unknown or mismatched historical restore review', async () => {
+  const action: RestoreHistoricalFileAction = {
+    type: 'restoreHistoricalFile', path: 'file.txt', source: 'a'.repeat(40), sha256: 'b'.repeat(64),
+  }
+  const valid = { repositoryId: 'git', action, restoreMode: 'rewriteExisting' }
+  for (const fields of [{ restoreMode: undefined }, { restoreMode: 'replace' }, { repositoryId: 'other' },
+    { action: { ...action, path: 'other.txt' } }, { action: { ...action, source: 'c'.repeat(40) } },
+    { action: { ...action, sha256: 'd'.repeat(64) } }, { action: { type: 'stage' } }]) {
+    invoke.mockResolvedValueOnce({ ...valid, ...fields })
+    await expect(api.prepareWrite('git', action)).rejects.toThrow('Invalid historical restore confirmation')
   }
 })
 

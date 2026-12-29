@@ -94,8 +94,10 @@ impl Process {
 
     fn finish(mut self) -> io::Result<ExitStatus> {
         let child = self.child.as_ref().expect("child before cleanup");
+        #[cfg(not(target_os = "macos"))]
+        self.tree.terminate(child)?;
+        #[cfg(target_os = "macos")]
         if let Err(error) = self.tree.terminate(child) {
-            #[cfg(target_os = "macos")]
             if error.raw_os_error() == Some(libc::EPERM) && platform::observe_exit(child)? {
                 // Take ownership before reaping: Drop must never signal a reused PID.
                 return platform::reap_and_check_group(self.child.take().unwrap());
