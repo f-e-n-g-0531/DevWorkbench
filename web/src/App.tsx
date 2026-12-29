@@ -1174,8 +1174,10 @@ export function App() {
         <code>{approval.branch && `${approval.branch} · `}{approval.version || t('尚无提交', 'No commits yet')}</code>
         {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'restoreHistoricalFile' && <>
-          <p>{t('将历史版本恢复为未暂存的工作区更改。已删除目标只会在安全的已有父目录中排他创建，索引和 HEAD 保持不变。',
-            'Restore the historical version as an unstaged change. A deleted target is created exclusively in its existing safe parent directory, without changing the index or HEAD.')}</p>
+          {approval.restoreMode === 'createUntracked' ? <p>{t('将在安全的已有父目录中排他新建未跟踪工作文件。索引和 HEAD 保持不变。',
+            'Create a new untracked working file exclusively in its existing safe parent directory. The index and HEAD remain unchanged.')}</p>
+            : <p>{t('改写已有工作文件为历史版本，保持未暂存状态。索引和 HEAD 保持不变。',
+              'Rewrite the existing working file with the historical version and keep it unstaged. The index and HEAD remain unchanged.')}</p>}
           <p><code>{approval.action.path}</code></p>
           <p>{t('来源提交', 'Source commit')} <code>{approval.action.source}</code></p>
           <p>SHA-256 <code>{approval.action.sha256}</code></p>

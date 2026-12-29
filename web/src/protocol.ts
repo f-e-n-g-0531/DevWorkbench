@@ -154,6 +154,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
   id: string; repositoryId: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
+  restoreMode?: 'rewriteExisting' | 'createUntracked'
   conflict?: { workingSha256: string; format: ConflictTextFormat | null }
   gitSequence?: { kind: GitOperationKind; branch: string; target: string; commits: HistoryItem[] }
   svnWorkingCopy?: SvnWorkingCopyPlan

@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::workspace::{
     Kind, Result, ScopedRepository, Workbench, canonical_unlinked, display_path,
-    directory_identity, is_link,
+    directory_handle_identity, directory_identity, is_link,
 };
 
 #[path = "svn_working_copy.rs"]
@@ -54,6 +54,22 @@ const MAX_STATUS: usize = 6 * 1024 * 1024;
 const MAX_SELECTION: usize = 256;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_APPROVAL_TTL: Duration = Duration::from_secs(120);
+
+struct HistoricalRestorePlan {
+    fingerprint: [u8; 32],
+    missing: bool,
+    path: String,
+    source: String,
+    historical: Vec<u8>,
+    parent_identity: Option<String>,
+}
+
+#[derive(Serialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum HistoricalRestoreMode {
+    RewriteExisting,
+    CreateUntracked,
+}
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -582,6 +598,8 @@ pub struct WriteApproval {
     pub branch: String,
     pub patch: Option<String>,
     pub affected_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restore_mode: Option<HistoricalRestoreMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     conflict: Option<ConflictWritePreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1758,14 +1776,14 @@ impl Workbench {
             .ok_or_else(|| "No file exists at the selected Git revision".into())
     }
 
-    fn historical_restore_plan(
+    fn historical_restore_state(
         &self,
         repo: &ScopedRepository,
         status: &ChangeSet,
         path: &str,
         source: &str,
         sha256: &str,
-    ) -> Result<(bool, Vec<u8>, Option<String>)> {
+    ) -> Result<(bool, Vec<u8>, Option<String>, Vec<u8>)> {
         if repo.item.kind != Kind::Git {
             return Err("Choose a Git repository".into());
         }
@@ -1786,6 +1804,7 @@ impl Workbench {
             Err(_) => return Err("The selected target cannot be inspected".into()),
         };
         let head = self.git_file_at(repo, path, Some(&status.version), 16 * MAX_TEXT)?;
+        let index_raw = self.git(repo, &["ls-files", "--stage", "-z", "--", path], 16_384)?;
         let index = self.git_file_at(repo, path, None, 16 * MAX_TEXT)?;
         let flags = self.git(repo, &["ls-files", "-v", "-z", "--", path], 16_384)?;
         let change = status.changes.iter().find(|change| change.path == path);
@@ -1808,13 +1827,16 @@ impl Workbench {
                         && change.index == " "
                         && change.worktree == "D"
                 });
-                if change.is_none() || flags != format!("H {path}\0").as_bytes() || index.is_none() {
+                if change.is_none()
+                    || flags != format!("H {path}\0").as_bytes()
+                    || index.is_none()
+                {
                     return Err(
                         "Restore a file deleted from the worktree without staged or conflicted changes".into(),
                     );
                 }
             } else {
-                let staged_deletion = change.map_or(true, |change| {
+                let staged_deletion = change.is_none_or(|change| {
                     !change.untracked
                         && !change.conflicted
                         && change.index == "D"
@@ -1833,7 +1855,58 @@ impl Workbench {
             let parent = target.parent().ok_or("The selected path has no parent")?;
             Some(directory_identity(parent)?)
         };
-        Ok((!existing, historical, parent_identity))
+        Ok((!existing, historical, parent_identity, index_raw))
+    }
+
+    fn historical_restore_plan(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        action: &WriteAction,
+    ) -> Result<HistoricalRestorePlan> {
+        let WriteAction::RestoreHistoricalFile {
+            path,
+            source,
+            sha256,
+        } = action
+        else {
+            return Err("Invalid historical restoration operation".into());
+        };
+        let (missing, historical, parent_identity, index_raw) =
+            self.historical_restore_state(repo, status, path, source, sha256)?;
+        let state = serde_json::to_vec(&(
+            &repo.item.id,
+            action,
+            &status.version,
+            &status.branch,
+            &status.changes,
+            &index_raw,
+            missing,
+            &parent_identity,
+        ))
+        .map_err(|_| "Invalid Git restoration state")?;
+        let mut hash = Sha256::new();
+        hash.update(state);
+        hash.update(Sha256::digest(&historical));
+        if missing {
+            hash.update(
+                parent_identity
+                    .as_deref()
+                    .ok_or("The selected path has no parent identity")?
+                    .as_bytes(),
+            );
+        } else {
+            let target = selected_path(repo, path)?;
+            hash.update(Sha256::digest(read_file(&target, 16 * MAX_TEXT)?));
+        }
+        Ok(HistoricalRestorePlan {
+            fingerprint: hash.finalize().into(),
+            missing,
+            path: path.clone(),
+            source: source.clone(),
+            historical,
+            parent_identity,
+        })
     }
 
     fn require_git_commit(&self, repo: &ScopedRepository, revision: &str) -> Result<()> {
@@ -2144,6 +2217,14 @@ impl Workbench {
         } else {
             None
         };
+        let historical_restore_plan = if matches!(
+            action,
+            WriteAction::RestoreHistoricalFile { .. }
+        ) {
+            Some(self.historical_restore_plan(&repo, &status, &action)?)
+        } else {
+            None
+        };
         let conflict = self.conflict_write_plan(&repo, &status, &action)?;
         let sequence = self.git_sequence_plan(&repo, &status, &action)?;
         let (fingerprint, affected_paths) = if let Some(plan) = &svn_working_copy {
@@ -2159,6 +2240,8 @@ impl Workbench {
             (plan.fingerprint, plan.paths.clone())
         } else if let Some((fingerprint, paths, _)) = &history_plan {
             (*fingerprint, paths.clone())
+        } else if let Some(plan) = &historical_restore_plan {
+            (plan.fingerprint, action.paths().to_vec())
         } else if let Some(plan) = &conflict {
             (plan.fingerprint, action.paths().to_vec())
         } else if let WriteAction::GitSync { operation, state } = &action {
@@ -2183,6 +2266,13 @@ impl Workbench {
         } else {
             self.selection_patch(&repo, &action)?
         };
+        let restore_mode = historical_restore_plan.as_ref().map(|plan| {
+            if plan.missing {
+                HistoricalRestoreMode::CreateUntracked
+            } else {
+                HistoricalRestoreMode::RewriteExisting
+            }
+        });
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
             id: approval_id.clone(),
@@ -2193,6 +2283,7 @@ impl Workbench {
             branch: status.branch,
             patch: patch.as_deref().map(|bytes| decode(bytes).text),
             affected_paths,
+            restore_mode,
             conflict: conflict.map(|plan| plan.preview),
             git_sequence: sequence.map(|plan| plan.preview),
             svn_working_copy: svn_working_copy.map(|plan| plan.preview),
@@ -2263,11 +2354,21 @@ impl Workbench {
         } else {
             None
         };
+        let historical_restore_plan = if matches!(
+            approved.action,
+            WriteAction::RestoreHistoricalFile { .. }
+        ) {
+            Some(self.historical_restore_plan(&repo, &status, &approved.action)?)
+        } else {
+            None
+        };
         let sequence = self.git_sequence_plan(&repo, &status, &approved.action)?;
         let (fingerprint, stash_paths) = if let Some(plan) = &sequence {
             (plan.fingerprint, Vec::new())
         } else if let Some((fingerprint, _, _)) = &history_plan {
             (*fingerprint, Vec::new())
+        } else if let Some(plan) = &historical_restore_plan {
+            (plan.fingerprint, Vec::new())
         } else if let Some(plan) = self.conflict_write_plan(&repo, &status, &approved.action)? {
             (plan.fingerprint, Vec::new())
         } else if approved.action.manages_stash() {
@@ -2281,10 +2382,15 @@ impl Workbench {
         if fingerprint != approved.fingerprint {
             return Err("The repository changed. Review the selection again".into());
         }
+        if approved.created.elapsed() > WRITE_APPROVAL_TTL {
+            return Err("Confirmation has expired".into());
+        }
         let result = if let Some(plan) = sequence {
             self.execute_git_sequence(&repo, &approved.action, plan.preview.kind)
         } else if let WriteAction::GitHistory { .. } = &approved.action {
             self.execute_git_history(&repo, &approved.action)
+        } else if let Some(plan) = historical_restore_plan {
+            self.apply_historical_restore(&repo, plan)
         } else if let WriteAction::ResolveGitConflict {
             path,
             snapshot,
@@ -2495,30 +2601,10 @@ impl Workbench {
         }
         let paths = action.paths();
         if let WriteAction::RestoreHistoricalFile {
-            path,
-            source,
-            sha256,
+            ..
         } = action
         {
-            let (missing, historical, parent_identity) =
-                self.historical_restore_plan(repo, status, path, source, sha256)?;
-            let state = serde_json::to_vec(&(action, &status.version, &status.branch))
-                .map_err(|_| "Invalid Git restoration state")?;
-            let mut hash = Sha256::new();
-            hash.update(state);
-            hash.update(Sha256::digest(&historical));
-            if missing {
-                hash.update(
-                    parent_identity
-                        .as_deref()
-                        .ok_or("The selected path has no parent identity")?
-                        .as_bytes(),
-                );
-            } else {
-                let target = selected_path(repo, path)?;
-                hash.update(Sha256::digest(read_file(&target, 16 * MAX_TEXT)?));
-            }
-            return Ok(hash.finalize().into());
+            return Ok(self.historical_restore_plan(repo, status, action)?.fingerprint);
         }
         if let Some(reference) = self.checked_git_ref(repo, status, action)? {
             let paths = self.branch_switch_paths(repo, status, action)?;
@@ -2934,31 +3020,27 @@ impl Workbench {
     fn apply_historical_restore(
         &self,
         repo: &ScopedRepository,
-        status: &ChangeSet,
-        action: &WriteAction,
+        plan: HistoricalRestorePlan,
     ) -> Result<()> {
-        let WriteAction::RestoreHistoricalFile {
-            path,
-            source,
-            sha256,
-        } = action
-        else {
-            return Err("Invalid historical restoration operation".into());
-        };
-        let (missing, historical, parent_identity) =
-            self.historical_restore_plan(repo, status, path, source, sha256)?;
-        if !missing {
+        if !plan.missing {
             self.git(
                 repo,
-                &["restore", "--source", source, "--worktree", "--", path],
+                &[
+                    "restore",
+                    "--source",
+                    &plan.source,
+                    "--worktree",
+                    "--",
+                    &plan.path,
+                ],
                 MAX_TEXT,
             )?;
             return Ok(());
         }
         let (parent, name) = open_historical_parent(
             repo,
-            path,
-            parent_identity
+            &plan.path,
+            plan.parent_identity
                 .as_deref()
                 .ok_or("The selected path has no parent identity")?,
         )?;
@@ -2978,7 +3060,7 @@ impl Workbench {
                 "Cannot create the historical working file"
             }
         })?;
-        file.write_all(&historical)
+        file.write_all(&plan.historical)
             .and_then(|_| file.sync_all())
             .map_err(|_| "Cannot write the complete historical working file".into())
     }
@@ -3170,7 +3252,7 @@ impl Workbench {
                 WriteAction::Unstage { .. } => vec!["restore", "--staged", "--"],
                 WriteAction::RestoreWorktree { .. } => vec!["restore", "--worktree", "--"],
                 WriteAction::RestoreHistoricalFile { .. } => {
-                    return self.apply_historical_restore(repo, status, action);
+                    return Err("Historical restoration requires its reviewed execution plan".into());
                 }
                 WriteAction::ChooseConflictSide { side, .. } => {
                     vec!["restore", side.worktree_option()?, "--worktree", "--"]
@@ -3903,6 +3985,24 @@ fn reject_case_alias(parent: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+fn require_exact_directory_entry(parent: &Path, name: &str) -> Result<()> {
+    let mut exact = false;
+    for entry in fs::read_dir(parent).map_err(|_| "The selected parent directory is unavailable")? {
+        let entry = entry.map_err(|_| "The selected parent directory is unavailable")?;
+        let candidate = entry.file_name().to_string_lossy().into_owned();
+        if candidate == name {
+            exact = true;
+        } else if candidate.to_lowercase() == name.to_lowercase() {
+            return Err("The selected path has a case-alias entry".into());
+        }
+    }
+    if exact {
+        Ok(())
+    } else {
+        Err("The selected parent directory entry is not an exact name".into())
+    }
+}
+
 fn validate_historical_missing_target(
     repo: &ScopedRepository,
     path: &str,
@@ -3916,12 +4016,18 @@ fn validate_historical_missing_target(
             .to_str()
             .ok_or("The selected path is not valid Unicode")?;
         validate_historical_component(name)?;
-        reject_case_alias(&parent, name)?;
+        if index + 1 == components.len() {
+            reject_case_alias(&parent, name)?;
+        } else {
+            require_exact_directory_entry(&parent, name)?;
+        }
         let current = parent.join(name);
         if index + 1 == components.len() {
             match fs::symlink_metadata(&current) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Ok(_) => return Err("The selected target appeared; review the operation again".into()),
+                Ok(_) => {
+                    return Err("The selected target appeared; review the operation again".into())
+                }
                 Err(_) => return Err("The selected target cannot be inspected".into()),
             }
         } else {
@@ -3956,8 +4062,13 @@ fn open_historical_parent(
         return Err("The selected parent directory changed".into());
     }
     let mut parent = repo.open_verified()?;
+    let mut parent_path = repo.directory.clone();
     if let Some(parts) = relative.parent() {
         for part in parts {
+            let name = part
+                .to_str()
+                .ok_or("The selected parent directory is not valid Unicode")?;
+            require_exact_directory_entry(&parent_path, name)?;
             let directory = cap_primitives::fs::open_dir_nofollow(
                 &parent.into_std_file(),
                 Path::new(part),
@@ -3970,7 +4081,11 @@ fn open_historical_parent(
                 return Err("The selected parent directory is not a safe ordinary directory".into());
             }
             parent = Dir::from_std_file(directory);
+            parent_path.push(part);
         }
+    }
+    if directory_handle_identity(&parent)? != expected_identity {
+        return Err("The selected parent directory changed".into());
     }
     Ok((parent, name))
 }
@@ -5088,6 +5203,7 @@ pub(crate) mod tests {
         let checkout = temp.path().join("checkout");
         fs::create_dir(&checkout).unwrap();
         fs::create_dir(checkout.join("src")).unwrap();
+        fs::create_dir(checkout.join("gone")).unwrap();
         run_fixture("git", &checkout, &["init"]);
         run_fixture("git", &checkout, &["config", "user.name", "Fixture"]);
         run_fixture(
@@ -5098,6 +5214,8 @@ pub(crate) mod tests {
         let path = "src/removed.bin";
         let original = [0, 123, 255];
         fs::write(checkout.join(path), original).unwrap();
+        fs::write(checkout.join("src/sibling.txt"), "keep beside it\n").unwrap();
+        fs::write(checkout.join("gone/removed.bin"), original).unwrap();
         fs::write(checkout.join("untouched.txt"), "keep\n").unwrap();
         run_fixture("git", &checkout, &["add", "."]);
         run_fixture("git", &checkout, &["commit", "-m", "historical file"]);
@@ -5114,19 +5232,42 @@ pub(crate) mod tests {
             source: source.clone(),
             sha256: format!("{:x}", Sha256::digest(original)),
         };
-        let approval = workbench.prepare_write(id, restore()).unwrap();
+        let target_appeared = workbench.prepare_write(id, restore()).unwrap();
+        fs::write(checkout.join(path), [4, 5, 6]).unwrap();
+        assert!(workbench.execute_write(&target_appeared.id).is_err());
+        assert_eq!(fs::read(checkout.join(path)).unwrap(), [4, 5, 6]);
+        fs::remove_file(checkout.join(path)).unwrap();
+        let parent_replaced = workbench.prepare_write(id, restore()).unwrap();
+        let saved_parent = checkout.join("src.saved");
+        fs::rename(checkout.join("src"), &saved_parent).unwrap();
+        fs::create_dir(checkout.join("src")).unwrap();
+        assert!(workbench.execute_write(&parent_replaced.id).is_err());
+        fs::remove_dir_all(checkout.join("src")).unwrap();
+        fs::rename(saved_parent, checkout.join("src")).unwrap();
+        run_fixture("git", &checkout, &["rm", "--", path]);
+        assert!(workbench.prepare_write(id, restore()).is_err());
+        run_fixture("git", &checkout, &["restore", "--staged", "--", path]);
+        assert!(fs::symlink_metadata(checkout.join(path)).is_err());
+        #[cfg(not(windows))]
+        {
+            fs::create_dir(checkout.join("SRC")).unwrap();
+            assert!(workbench.prepare_write(id, restore()).is_err());
+            fs::remove_dir(checkout.join("SRC")).unwrap();
+        }
         stage_or_commit(&workbench, id, restore());
         assert_eq!(fs::read(checkout.join(path)).unwrap(), original);
         assert_eq!(fs::read_to_string(checkout.join("untouched.txt")).unwrap(), "keep\n");
         assert!(workbench.status(id).unwrap().changes.iter().any(|change| {
             change.path == path && change.index == " " && change.worktree == "M"
         }));
-        assert!(workbench.execute_write(&approval.id).is_err());
-
         run_fixture("git", &checkout, &["restore", "--", path]);
         run_fixture("git", &checkout, &["rm", "--", path]);
         run_fixture("git", &checkout, &["commit", "-m", "delete historical file"]);
         assert!(fs::symlink_metadata(checkout.join(path)).is_err());
+        assert_eq!(
+            fs::read_to_string(checkout.join("src/sibling.txt")).unwrap(),
+            "keep beside it\n"
+        );
         let source = source.clone();
         let restore_head_deleted = || WriteAction::RestoreHistoricalFile {
             path: path.into(),
@@ -5138,8 +5279,9 @@ pub(crate) mod tests {
         assert!(workbench.status(id).unwrap().changes.iter().any(|change| {
             change.path == path && change.untracked
         }));
+        fs::remove_dir_all(checkout.join("gone")).unwrap();
         let missing_parent = WriteAction::RestoreHistoricalFile {
-            path: "missing/removed.bin".into(),
+            path: "gone/removed.bin".into(),
             source,
             sha256: format!("{:x}", Sha256::digest(original)),
         };

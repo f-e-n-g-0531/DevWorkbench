@@ -911,7 +911,7 @@ pub(crate) fn is_shared_file(metadata: &fs::Metadata) -> bool {
 }
 
 fn is_link_entry(entry: &fs::DirEntry) -> bool {
-    fs::symlink_metadata(entry.path()).map_or(true, |metadata| is_link(&metadata))
+    fs::symlink_metadata(entry.path()).is_none_or(|metadata| is_link(&metadata))
 }
 
 pub(crate) fn directory_identity(path: &Path) -> Result<String> {
@@ -935,6 +935,25 @@ pub(crate) fn directory_identity(path: &Path) -> Result<String> {
             .open(path)
             .map_err(|_| "Directory is unavailable")?;
         windows_identity(&handle)
+    }
+}
+
+pub(crate) fn directory_handle_identity(directory: &cap_std::fs::Dir) -> Result<String> {
+    let file = directory
+        .try_clone()
+        .map_err(|_| "Cannot identify the selected directory")?
+        .into_std_file();
+    #[cfg(unix)]
+    {
+        Ok(unix_identity(
+            &file
+                .metadata()
+                .map_err(|_| "Cannot identify the selected directory")?,
+        ))
+    }
+    #[cfg(windows)]
+    {
+        windows_identity(&file)
     }
 }
 
