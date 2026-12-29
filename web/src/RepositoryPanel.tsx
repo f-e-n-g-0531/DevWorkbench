@@ -668,11 +668,42 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
         const name = item.name.slice(local ? 'refs/heads/'.length : tag ? 'refs/tags/'.length : 'refs/remotes/'.length)
         const active = local && name === branch
         const reference = { name: item.name, revision: item.revision }
-        return <div key={item.name} className="reference-row" style={style}>
-          <code title={item.revision}>{item.name}</code>
+        const distance = item.upstream_distance
+        let upstreamHint: string | undefined
+        let upstreamBadge = ''
+        if (local && !item.symbolic) {
+          if (distance?.status === 'known') {
+            const { ahead, behind } = distance
+            if (ahead && behind) {
+              upstreamBadge = `${ahead}↑ ${behind}↓`
+              upstreamHint = t(`领先上游 ${ahead} 个提交，落后 ${behind} 个提交`,
+                `Upstream difference: ${ahead} ahead, ${behind} behind`)
+            } else if (ahead) {
+              upstreamBadge = `${ahead}↑`
+              upstreamHint = t(`领先上游 ${ahead} 个提交`, `Commits ahead of upstream: ${ahead}`)
+            } else if (behind) {
+              upstreamBadge = `${behind}↓`
+              upstreamHint = t(`落后上游 ${behind} 个提交`, `Commits behind upstream: ${behind}`)
+            } else {
+              upstreamHint = t('与上游同步', 'In sync with upstream')
+            }
+          } else if (distance?.status === 'gone') {
+            upstreamHint = t('上游引用已失效', 'Upstream reference is gone')
+            upstreamBadge = upstreamHint
+          } else if (distance?.status === 'unknown' || item.upstream) {
+            upstreamHint = t('无法确定上游差异', 'Upstream difference unavailable')
+            upstreamBadge = upstreamHint
+          } else {
+            upstreamHint = t('无上游', 'No upstream')
+          }
+        }
+        return <div key={item.name} className="reference-row" style={style} role={upstreamHint ? 'group' : undefined}
+          aria-label={upstreamHint ? item.name : undefined} aria-description={upstreamHint}>
+          <code title={upstreamHint ? `${item.revision}\n${upstreamHint}` : item.revision}>{item.name}</code>
           {active && <span>{t('当前', 'Current')}</span>}
           {item.annotated && <span>{t('附注标签', 'Annotated tag')}</span>}
           {item.upstream && <span title={item.upstream}>→ {item.upstream}</span>}
+          {upstreamBadge && <span className="muted" aria-hidden="true" title={upstreamHint}>{upstreamBadge}</span>}
           {!tag && !item.symbolic && <>
             <button onClick={() => onHistory(reference)}>{t('分支历史', 'Branch history')}</button>
             <button onClick={() => onPrepare({ type: 'pinBranch', reference, pinned: !item.pinned })}>

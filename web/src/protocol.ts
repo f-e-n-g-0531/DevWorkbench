@@ -55,7 +55,13 @@ export interface HistoryItem { id: string; author: string; date: string; message
 export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
 export type RefKind = 'branch' | 'tag'
 export interface BranchReference { name: string; revision: string }
-export interface GitReference extends BranchReference { upstream: string; symbolic: boolean; pinned: boolean; annotated: boolean }
+export interface GitReference extends BranchReference {
+  upstream: string
+  upstream_distance: { status: 'known'; ahead: number; behind: number } | { status: 'gone' | 'unknown' } | null
+  symbolic: boolean
+  pinned: boolean
+  annotated: boolean
+}
 export interface GitRemoteConfiguration {
   configuration: string
   remotes: { name: string; endpoint: string | null }[]

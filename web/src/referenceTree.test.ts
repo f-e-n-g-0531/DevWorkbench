@@ -3,7 +3,7 @@ import type { GitReference } from './protocol'
 import { referenceRows } from './referenceTree'
 
 function ref(name: string, pinned = false): GitReference {
-  return { name, pinned, revision: 'a'.repeat(40), symbolic: false, annotated: false, upstream: '' }
+  return { name, pinned, revision: 'a'.repeat(40), symbolic: false, annotated: false, upstream: '', upstream_distance: null }
 }
 
 const pinned = ref('refs/remotes/origin/release/main', true)
@@ -51,5 +51,18 @@ describe('Git reference folders', () => {
     expect(result.rows.length).toBeLessThan(20)
     expect(result.rows.at(-1)).toMatchObject({ kind: 'reference', item })
     expect(result.more).toBe(false)
+  })
+
+  it('keeps upstream details attached to the full reference when pinned or filtered', () => {
+    const item: GitReference = {
+      ...ref('refs/heads/feature/login', true),
+      upstream: 'refs/remotes/origin/feature/login',
+      upstream_distance: { status: 'known', ahead: 2, behind: 3 },
+    }
+    for (const [search, pinnedOnly] of [['', true], ['login', false]] as const) {
+      const { rows } = referenceRows([item], search, pinnedOnly, new Set(), 150)
+      const leaf = rows.at(-1)
+      expect(leaf?.kind === 'reference' && leaf.item).toBe(item)
+    }
   })
 })

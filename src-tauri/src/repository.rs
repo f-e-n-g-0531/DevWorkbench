@@ -177,9 +177,49 @@ pub struct GitReference {
     pub name: String,
     pub revision: String,
     pub upstream: String,
+    upstream_distance: Option<GitUpstreamDistance>,
     pub symbolic: bool,
     pub pinned: bool,
     pub annotated: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum GitUpstreamDistance {
+    Known { ahead: u32, behind: u32 },
+    Gone,
+    Unknown,
+}
+
+impl GitUpstreamDistance {
+    fn from_git(upstream: &str, tracking: &str) -> Option<Self> {
+        match (upstream.is_empty(), tracking) {
+            (true, "") => None,
+            (true, _) => Some(Self::Unknown),
+            // Git leaves the tracking field empty when the tracked tips are in sync.
+            (false, "") => Some(Self::Known { ahead: 0, behind: 0 }),
+            (false, "gone") => Some(Self::Gone),
+            (false, _) => Some(Self::parse_counts(tracking).unwrap_or(Self::Unknown)),
+        }
+    }
+
+    fn parse_counts(tracking: &str) -> Option<Self> {
+        let count = |part: &str, prefix: &str| {
+            let digits = part.strip_prefix(prefix)?;
+            if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<u32>().ok().filter(|&value| value > 0)
+        };
+        let (ahead, behind) = if let Some((ahead, behind)) = tracking.split_once(", ") {
+            (count(ahead, "ahead ")?, count(behind, "behind ")?)
+        } else if tracking.starts_with("ahead ") {
+            (count(tracking, "ahead ")?, 0)
+        } else {
+            (0, count(tracking, "behind ")?)
+        };
+        Some(Self::Known { ahead, behind })
+    }
 }
 
 #[derive(Serialize)]
@@ -748,7 +788,11 @@ impl Workbench {
 
     pub fn git_references(&self, id: &str) -> Result<Vec<GitReference>> {
         let repo = self.repository(id)?;
-        let mut refs = self.read_git_refs(&repo, &["refs/heads", "refs/remotes", "refs/tags"])?;
+        let mut refs = self.read_git_refs_with_tracking(
+            &repo,
+            &["refs/heads", "refs/remotes", "refs/tags"],
+            true,
+        )?;
         let pins = self.branch_pins(&repo)?;
         for reference in &mut refs {
             reference.pinned = pins.contains(&reference.name);
@@ -880,29 +924,55 @@ impl Workbench {
         repo: &ScopedRepository,
         prefixes: &[&str],
     ) -> Result<Vec<GitReference>> {
+        self.read_git_refs_with_tracking(repo, prefixes, false)
+    }
+
+    fn read_git_refs_with_tracking(
+        &self,
+        repo: &ScopedRepository,
+        prefixes: &[&str],
+        include_tracking: bool,
+    ) -> Result<Vec<GitReference>> {
         if repo.item.kind != Kind::Git {
             return Err("This repository does not have Git references".into());
         }
-        let mut arguments = vec![
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)%00%(objecttype)",
-        ];
+        const FORMAT: &str =
+            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)%00%(objecttype)";
+        let tracking_format =
+            include_tracking.then(|| format!("{FORMAT}%00%(upstream:track,nobracket)"));
+        let mut arguments = vec!["for-each-ref", tracking_format.as_deref().unwrap_or(FORMAT)];
         arguments.extend_from_slice(prefixes);
-        let bytes = self.git(repo, &arguments, MAX_STATUS)?;
+        let mut command = self.git_command(repo)?;
+        if include_tracking {
+            // Walking commit history for tracking counts must stay local.
+            command
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "");
+        }
+        command.args(arguments);
+        let bytes = output(command, MAX_STATUS)?;
         utf8(&bytes)?
             .lines()
             .map(|line| {
                 let fields: Vec<_> = line.split('\0').collect();
-                let [name, revision, upstream, symbolic, object_type] = fields.as_slice() else {
+                let [name, revision, upstream, symref, kind, extra @ ..] = fields.as_slice() else {
                     return Err("Unexpected Git reference format".into());
+                };
+                let upstream_distance = match (include_tracking, extra) {
+                    (true, [tracking]) if name.starts_with("refs/heads/") && symref.is_empty() => {
+                        GitUpstreamDistance::from_git(upstream, tracking)
+                    }
+                    (true, [_]) | (false, []) => None,
+                    _ => return Err("Unexpected Git reference format".into()),
                 };
                 Ok(GitReference {
                     name: (*name).into(),
                     revision: (*revision).into(),
                     upstream: (*upstream).into(),
-                    symbolic: !symbolic.is_empty(),
+                    upstream_distance,
+                    symbolic: !symref.is_empty(),
                     pinned: false,
-                    annotated: *object_type == "tag",
+                    annotated: *kind == "tag",
                 })
             })
             .collect()
@@ -3324,6 +3394,12 @@ impl Workbench {
     }
 
     fn git(&self, repo: &ScopedRepository, arguments: &[&str], maximum: usize) -> Result<Vec<u8>> {
+        let mut command = self.git_command(repo)?;
+        command.args(arguments);
+        output(command, maximum)
+    }
+
+    fn git_command(&self, repo: &ScopedRepository) -> Result<Command> {
         let metadata = repo.directory.join(".git");
         let mut command = local_command("git", &self.root)?;
         command
@@ -3384,9 +3460,8 @@ impl Workbench {
                 "commit.gpgSign=false",
             ])
             .arg("-c")
-            .arg(git_hook_override(&self.root))
-            .args(arguments);
-        output(command, maximum)
+            .arg(git_hook_override(&self.root));
+        Ok(command)
     }
 
     pub(crate) fn svn(

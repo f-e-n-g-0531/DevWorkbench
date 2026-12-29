@@ -170,8 +170,8 @@ try {
     console.log(`${language} ${theme} legacy archive: destination, explicit import, paging, digest, text-only preview`)
     await evalPage(`document.querySelector('dialog[open] > header button').click()`)
     await until(async () => !(await dialogName()))
-    await checkReferences({ t, click, evalPage })
-    console.log(`${language} ${theme} Git references: folders, filter isolation, exact remote history`)
+    await checkReferences({ t, click, evalPage, send })
+    console.log(`${language} ${theme} Git references: folders, filter isolation, exact remote history, accessible upstream distances`)
     await checkPaths({ t, click, evalPage, send })
     console.log(`${language} ${theme} paths: Git/SVN, keyboard, selection, context dialog, focus, denied write, history`)
     await checkSvnLists({ t, click, evalPage })
@@ -245,8 +245,19 @@ function mock(theme, language) {
       return
     }
     if (method === 'git_references' && args.id === repository.id) return [
-      'refs/heads/main', 'refs/heads/feature/login', 'refs/remotes/origin/feature/login', 'refs/tags/release/v1',
-    ].map((name, i) => ({ name, revision: 'abcd'[i].repeat(40), pinned: i === 0, upstream: '', symbolic: false, annotated: false }))
+      ['refs/heads/main', 'a', 'refs/remotes/origin/main', { status: 'known', ahead: 2, behind: 0 }],
+      ['refs/heads/feature/login', 'b', 'refs/remotes/origin/feature/login', { status: 'known', ahead: 2, behind: 3 }],
+      ['refs/remotes/origin/feature/login', 'c'],
+      ['refs/tags/release/v1', 'd'],
+      ['refs/heads/tracking/behind', 'e', 'refs/remotes/origin/behind', { status: 'known', ahead: 0, behind: 3 }],
+      ['refs/heads/tracking/synced', 'a', 'refs/heads/main', { status: 'known', ahead: 0, behind: 0 }],
+      ['refs/heads/tracking/untracked', 'a'],
+      ['refs/heads/tracking/gone', 'a', 'refs/remotes/origin/gone', { status: 'gone' }],
+      ['refs/heads/tracking/unknown', 'a', 'refs/remotes/origin/unknown', { status: 'unknown' }],
+    ].map(([name, hash, upstream = '', upstream_distance = null]) => ({
+      name, revision: hash.repeat(40), pinned: name === 'refs/heads/main', upstream, upstream_distance,
+      symbolic: false, annotated: false,
+    }))
     if (method === 'svn_changelists' && args.id === svn.id) return [
       { name: '<review> & verify', paths: ['src/clean & 说明.txt', 'svn.txt'] },
       { name: 'queue', paths: Array.from({ length: 151 }, (_, i) => `queue/${i}.txt`) },
@@ -281,7 +292,7 @@ function mock(theme, language) {
   } }
 }
 
-async function checkReferences({ t, click, evalPage }) {
+async function checkReferences({ t, click, evalPage, send }) {
   const open = async () => {
     await click('Git', '.menu-bar button')
     await click(t('分支、远端引用与标签…', 'Branches, remote references and tags…'))
@@ -294,16 +305,53 @@ async function checkReferences({ t, click, evalPage }) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)})
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })()`)
+  async function checkDistance(name, badgeText, hint) {
+    const row = await evalPage(`(() => {
+      const row = [...document.querySelectorAll('.git-references .reference-row')]
+        .find(node => node.querySelector('code').textContent === ${JSON.stringify(name)})
+      const badge = row.querySelector('.muted')
+      return {
+        title: row.querySelector('code').title,
+        badge: badge && { text: badge.textContent, title: badge.title, hidden: badge.getAttribute('aria-hidden'),
+          foreground: getComputedStyle(badge).color, background: getComputedStyle(row.closest('dialog')).backgroundColor },
+      }
+    })()`)
+    assert.equal(row.badge?.text ?? null, badgeText, name)
+    assert.equal(row.title.split('\n')[1] ?? null, hint, name)
+    if (row.badge) {
+      assert.equal(row.badge.title, hint, name)
+      assert.equal(row.badge.hidden, 'true', name)
+      assert(contrastRatio(row.badge.foreground, row.badge.background) >= 4.5, name)
+    }
+    const { nodes } = await send('Accessibility.getFullAXTree', {})
+    const group = nodes.find(node => node.role?.value === 'group' && node.name?.value === name)
+    assert.equal(group?.description?.value ?? null, hint, name)
+  }
   const local = 'refs/heads/feature/login', remote = 'refs/remotes/origin/feature/login'
   await open()
   assert.deepEqual(await evalPage(names), ['refs/heads/main'])
+  await checkDistance('refs/heads/main', '2↑', t('领先上游 2 个提交', 'Commits ahead of upstream: 2'))
   await folder(t('分支列表', 'Local branches'))
   await folder('feature')
   await until(() => evalPage(`${names}.length === 2`))
   assert.deepEqual(await evalPage(names), ['refs/heads/main', local])
+  await checkDistance(local, '2↑ 3↓', t('领先上游 2 个提交，落后 3 个提交', 'Upstream difference: 2 ahead, 3 behind'))
+  await filter('refs/heads/tracking/')
+  await until(() => evalPage(`${names}.length === 5`))
+  await checkDistance('refs/heads/tracking/behind', '3↓', t('落后上游 3 个提交', 'Commits behind upstream: 3'))
+  await checkDistance('refs/heads/tracking/synced', null, t('与上游同步', 'In sync with upstream'))
+  await checkDistance('refs/heads/tracking/untracked', null, t('无上游', 'No upstream'))
+  const gone = t('上游引用已失效', 'Upstream reference is gone')
+  const unknown = t('无法确定上游差异', 'Upstream difference unavailable')
+  await checkDistance('refs/heads/tracking/gone', gone, gone)
+  await checkDistance('refs/heads/tracking/unknown', unknown, unknown)
+  await filter('refs/tags/')
+  await until(() => evalPage(`${names}.includes('refs/tags/release/v1')`))
+  await checkDistance('refs/tags/release/v1', null, null)
   await filter(' LOGIN ')
   await until(() => evalPage(`${names}.includes('${remote}')`))
   assert.deepEqual(await evalPage(names), [local, remote])
+  await checkDistance(remote, null, null)
   await folder(t('分支列表', 'Local branches'))
   await until(() => evalPage(`${names}.length === 1`))
   assert.deepEqual(await evalPage(names), [remote])
