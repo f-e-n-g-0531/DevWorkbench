@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { referenceRows } from './referenceTree'
 import { api, type BranchReference, type ConflictSide, type GitOperationKind, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource,
   type SvnChangelist, type SvnWorkingCopyPlan } from './protocol'
@@ -571,8 +572,11 @@ export function RevisionPanel({ root, id, item, kind, t, onError, onCompare, onB
   </div>
 }
 
-export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, version }: Common & {
+const defaultFolders: ReadonlySet<string> = new Set()
+
+export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, version, folders = defaultFolders, onFolders }: Common & {
   branch: string; version: string; onHistory: (branch: BranchReference) => void
+  folders?: ReadonlySet<string>; onFolders: (folders: ReadonlySet<string>) => void
 }) {
   const [items, setItems] = useState<GitReference[] | null>(null)
   const [rename, setRename] = useState<{ name: string; revision: string } | null>(null)
@@ -605,27 +609,49 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
     }
   }
 
-  const search = filter.toLowerCase()
-  const matches = (items ?? []).filter(item => (!pinnedOnly || item.pinned) && item.name.toLowerCase().includes(search))
-    .sort((left, right) => Number(right.pinned) - Number(left.pinned))
+  const [filteredFolders, setFilteredFolders] = useState(defaultFolders)
+  const search = filter.trim().toLowerCase()
+  const filtering = !!search || pinnedOnly
+  const toggled = filtering ? filteredFolders : folders
+  const { rows, more } = useMemo(() => referenceRows(items ?? [], search, pinnedOnly, toggled, limit),
+    [items, search, pinnedOnly, toggled, limit])
+  const titles = {
+    pinned: t('已固定分支', 'Pinned branches'), local: t('分支列表', 'Local branches'),
+    remote: t('远端仓库', 'Remotes'), tags: t('标签', 'Tags'),
+  }
+  function toggleFolder(key: string) {
+    const next = new Set(toggled)
+    if (!next.delete(key)) next.add(key)
+    if (filtering) setFilteredFolders(next)
+    else onFolders(next)
+  }
+  function resetResults() {
+    setFilteredFolders(defaultFolders)
+    setLimit(150)
+  }
   const remotes = items?.filter(item => item.name.startsWith('refs/remotes/') && !item.symbolic) ?? []
-  return <div className="repository-panel">
+  return <div className="repository-panel git-references">
     <label className="field">{t('筛选引用', 'Filter references')}
-      <input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(150) }}/>
+      <input type="search" value={filter} onChange={event => { setFilter(event.target.value); resetResults() }}/>
     </label>
     <label><input type="checkbox" checked={pinnedOnly}
-      onChange={event => { setPinnedOnly(event.target.checked); setLimit(150) }}/> {t('仅固定分支', 'Pinned branches only')}</label>
+      onChange={event => { setPinnedOnly(event.target.checked); resetResults() }}/> {t('仅固定分支', 'Pinned branches only')}</label>
     <div className="scroll-list">
       {items === null && <p role="status">{t('正在读取…', 'Reading…')}</p>}
-      {items !== null && !matches.length && <p>{t('没有匹配的引用', 'No matching references')}</p>}
-      {matches.slice(0, limit).map(item => {
+      {items !== null && !rows.length && <p>{t('没有匹配的引用', 'No matching references')}</p>}
+      {rows.map(row => {
+        const style = { paddingInlineStart: `${Math.min(row.depth, 8) * 1.1 + 0.4}rem` }
+        if (row.kind === 'folder') return <button key={row.key} className="reference-folder" style={style}
+          aria-expanded={row.expanded} onClick={() => toggleFolder(row.key)}>
+          {row.label || titles[row.section]}</button>
+        const item = row.item
         const local = item.name.startsWith('refs/heads/')
         const tag = item.name.startsWith('refs/tags/')
         const remote = !local && !tag
         const name = item.name.slice(local ? 'refs/heads/'.length : tag ? 'refs/tags/'.length : 'refs/remotes/'.length)
         const active = local && name === branch
         const reference = { name: item.name, revision: item.revision }
-        return <div key={item.name} className="reference-row">
+        return <div key={item.name} className="reference-row" style={style}>
           <code title={item.revision}>{item.name}</code>
           {active && <span>{t('当前', 'Current')}</span>}
           {item.annotated && <span>{t('附注标签', 'Annotated tag')}</span>}
@@ -654,7 +680,7 @@ export function GitReferences({ id, t, onError, onPrepare, onHistory, branch, ve
           })}>{t('删除…', 'Delete…')}</button>}
         </div>
       })}
-      {matches.length > limit && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
+      {more && <button onClick={() => setLimit(limit + 150)}>{t('加载更多', 'Load more')}</button>}
     </div>
     {checkout && <form key={checkout.name} onSubmit={event => {
       event.preventDefault()

@@ -199,6 +199,12 @@ fieldset label, fieldset button { margin-right: 10px; }
 .reference-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 4px; }
 .reference-row code, .reference-row span { overflow-wrap: anywhere; }
 .reference-row button { margin-inline-start: auto; }
+.reference-folder {
+  display: block; width: 100%; text-align: start; white-space: normal; overflow-wrap: anywhere;
+  background: transparent; border-color: transparent; color: var(--text); font-weight: 600;
+}
+.reference-folder::before { content: '▸'; margin-inline-end: 6px; color: var(--muted); }
+.reference-folder[aria-expanded="true"]::before { content: '▾'; }
 .error-text { padding: 0 11px; overflow-wrap: anywhere; }
 .ai-panel { max-height: 74dvh; overflow: auto; padding: 10px; }
 .ai-panel pre { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
