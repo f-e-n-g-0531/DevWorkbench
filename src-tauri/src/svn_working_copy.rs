@@ -359,12 +359,20 @@ impl Workbench {
         if admin_identity != inspect_admin(repo)? {
             return Err(CLEAN_COPY.into());
         }
-        let active = self
-            .active
-            .lock()
-            .map_err(|_| "Workbench state is unavailable")?;
-        let workspace = active.as_ref().ok_or("No workspace is open")?;
-        repo.verify_in(&workspace.directory, &workspace.identity)?;
+        // The caller holds mutations. Don't hold active across filesystem or account lookups.
+        let workspace = {
+            let active = self
+                .active
+                .lock()
+                .map_err(|_| "Workbench state is unavailable")?;
+            let workspace = active.as_ref().ok_or("No workspace is open")?;
+            (
+                workspace.item.id.clone(),
+                workspace.directory.clone(),
+                workspace.identity.clone(),
+            )
+        };
+        repo.verify_in(&workspace.1, &workspace.2)?;
         let preview = SvnWorkingCopyPreview {
             current_url: current_url.to_string(),
             current_revision: current_revision.clone(),
@@ -373,7 +381,7 @@ impl Workbench {
             changes,
         };
         let snapshot = serde_json::to_vec(&(
-            (&workspace.item.id, &workspace.directory, &workspace.identity),
+            workspace,
             (
                 &repo.item.id,
                 &repo.directory,

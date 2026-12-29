@@ -157,6 +157,8 @@ try {
     await until(async () => !(await dialogName()))
     await checkPaths({ t, click, evalPage, send })
     console.log(`${language} ${theme} paths: Git/SVN, keyboard, selection, context dialog, focus, denied write, history`)
+    await checkSvnReview({ t, click, evalPage })
+    console.log(`${language} ${theme} SVN: stale confirmation and error discarded, current error localized`)
   }
   await checkTheme({ language: 'zh-CN', theme: 'dark', menu: '贮藏…', open: 'Git 贮藏',
     action: '弹出…', dialog: '弹出 Git 贮藏', cancel: '取消', actionType: 'popStash' })
@@ -213,6 +215,16 @@ function mock(theme, language) {
     if (method === 'legacy_report') return { text: '<em>plain text</em>', truncated: true }
     if (method === 'git_stashes') return [{ entry: 0, revision: 'b'.repeat(40), base: status.version,
       snapshot: 'c'.repeat(64), subject: 'fixture stash' }]
+    if (method === 'prepare_write' && args.action.type === 'svnUpdateWorkingCopy') {
+      return new Promise((resolve, reject) => {
+        window.finishReview = fail => {
+          delete window.finishReview
+          if (fail) reject(new Error('The SVN repository identity or revision changed'))
+          else resolve({ id: 'expired', repositoryId: svn.id, repository: svn.path, action: args.action,
+            version: '42', branch: 'trunk', patch: null, affectedPaths: [] })
+        }
+      })
+    }
     if (method === 'prepare_write') return { id: 'approved-stash', repositoryId: repository.id, repository: repository.path,
       action: args.action, version: status.version, branch: status.branch, patch: null, affectedPaths: ['touched.txt'] }
     if (method === 'execute_write') return
@@ -308,6 +320,38 @@ async function checkPaths({ t, click, evalPage, send }) {
     await click(t('版本变更', 'Changes'), '.toolbar button')
   }
   assert.equal(await evalPage(`window.smokeCalls.filter(([method]) => method === 'prepare_write').length`), 3)
+  assert.equal(await evalPage(executions), before)
+}
+
+async function checkSvnReview({ t, click, evalPage }) {
+  const executions = `window.smokeCalls.filter(([method]) => method === 'execute_write').length`
+  const before = await evalPage(executions)
+  const prepare = async () => {
+    await click('SVN', '.menu-bar button')
+    await click(t('更新整个 SVN 工作副本…', 'Update entire SVN working copy…'))
+    await until(() => evalPage(`!!document.querySelector('dialog[open] input[name=target]')`))
+    await evalPage(`document.querySelector('dialog[open] input[name=target]').value = '43'`)
+    await click(t('审阅整个工作副本的更新…', 'Review entire working copy update…'), 'dialog[open] button')
+    await until(() => evalPage(`!!window.finishReview && !document.querySelector('dialog[open]')`))
+    assert.deepEqual(await evalPage(`window.smokeCalls.filter(([m]) => m === 'prepare_write').at(-1)[1]`),
+      { id: 'fixture-svn', action: { type: 'svnUpdateWorkingCopy', target: '43' } })
+  }
+  for (const fail of [false, true]) {
+    await prepare()
+    for (const name of ['repo', 'svn']) {
+      const tab = `document.querySelector('.repository-tabs button[title="C:/fixture/${name}"]')`
+      await evalPage(`${tab}.click()`)
+      await until(() => evalPage(`${tab}.getAttribute('aria-pressed') === 'true'`))
+    }
+    await evalPage(`window.finishReview(${fail})`)
+    await until(() => evalPage(`!!document.querySelector('.toolbar button:last-child:enabled')`))
+    assert.equal(await evalPage(`!!document.querySelector('dialog[open]')`), false)
+  }
+  await prepare()
+  await evalPage('window.finishReview(true)')
+  const error = `document.querySelector('dialog[open] [role=alert]')?.textContent`
+  await until(() => evalPage(error))
+  assert.equal(await evalPage(error), t('SVN 仓库身份或修订已变化，请重新审阅。', 'The SVN repository identity or revision changed'))
   assert.equal(await evalPage(executions), before)
 }
 

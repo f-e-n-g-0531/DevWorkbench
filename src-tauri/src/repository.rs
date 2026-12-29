@@ -3195,15 +3195,7 @@ impl Workbench {
             canonical_unlinked(&repo.directory.join(".svn/wc.db"))?;
         }
         command.args(["--non-interactive", "--no-auth-cache", "--config-dir"]);
-        let switch_login_arguments;
-        let login_arguments: &[&str] = if let ["switch", rest @ ..] = arguments {
-            // Switch authenticates against its verified target, just like update.
-            switch_login_arguments = [&["update"][..], rest].concat();
-            &switch_login_arguments
-        } else {
-            arguments
-        };
-        if let Some((login, origin)) = self.svn_login(repo, login_arguments)? {
+        if let Some((login, origin)) = self.svn_login(repo, arguments)? {
             let config = tempfile::tempdir_in(&self.root)
                 .map_err(|_| "Cannot allocate SVN configuration")?;
             let tunnel = crate::svn_tunnel::SvnTunnel::start(&origin)?;

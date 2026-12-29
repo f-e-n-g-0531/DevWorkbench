@@ -104,6 +104,25 @@ impl SvnLogin {
     }
 }
 
+fn svn_needs_login(command: &str, args: &[&str]) -> bool {
+    match command {
+        "list" | "log" | "commit" | "update" | "switch" | "lock" | "unlock" | "merge" => true,
+        "cat" => {
+            // Only our exact local BASE reads are served by the pristine store.
+            let args = args.strip_prefix(&["--ignore-keywords"]).unwrap_or(args);
+            match args {
+                ["-r", "BASE", "--", path] => !path.starts_with("./") || !path.ends_with('@'),
+                _ => true,
+            }
+        }
+        "status" => args.contains(&"--show-updates"),
+        "info" | "proplist" | "diff" => args
+            .iter()
+            .any(|arg| matches!(*arg, "-r" | "--revision") || arg.starts_with("https://")),
+        _ => false,
+    }
+}
+
 impl Workbench {
     pub fn svn_account(&self, repository: Option<&str>) -> Result<SvnAccountStatus> {
         let repo = repository.map(|id| self.repository(id)).transpose()?;
@@ -206,15 +225,7 @@ impl Workbench {
         let [command, args @ ..] = arguments else {
             return Ok(None);
         };
-        let remote = match *command {
-            "list" | "cat" | "log" | "commit" | "update" | "lock" | "unlock" | "merge" => true,
-            "status" => args.contains(&"--show-updates"),
-            "info" | "proplist" | "diff" => args
-                .iter()
-                .any(|arg| matches!(*arg, "-r" | "--revision") || arg.starts_with("https://")),
-            _ => false,
-        };
-        if !remote {
+        if !svn_needs_login(command, args) {
             return Ok(None);
         }
         let Some(account) = self.svn_account_for(repo)? else {
@@ -243,6 +254,20 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_checks_credentials_but_pristine_reads_do_not() {
+        let url = "https://svn.invalid/trunk@42";
+        let base = ["-r", "BASE", "--", "./file@"];
+        let pristine = ["--ignore-keywords", "-r", "BASE", "--", "./file@"];
+        assert!(!svn_needs_login("cat", &base));
+        assert!(!svn_needs_login("cat", &pristine));
+        assert!(svn_needs_login("switch", &["--", url, ".@"]));
+        assert!(svn_needs_login("cat", &["-r", "42", "--", url]));
+        assert!(svn_needs_login("cat", &["-r", "BASE", "--", url]));
+        let mixed = ["-r", "BASE", "--", "./file@", url];
+        assert!(svn_needs_login("cat", &mixed));
+    }
 
     #[test]
     fn svn_credentials_round_trip_in_mock_vault_and_never_serialize_in_status() {

@@ -234,6 +234,8 @@ export function App() {
   const searchInput = useRef<HTMLInputElement>(null)
   const switching = useRef(false)
   const statusEpoch = useRef(0)
+  // An ID alone cannot distinguish leaving a repository and returning to it.
+  const repositoryEpoch = useRef(0)
   const selectedRepository = useRef(repoId)
   const repo = workspace.repositories.find(item => item.id === repoId)
   const t: Translate = (chinese, english) => preferences.language === 'zh-CN' ? chinese : english
@@ -260,6 +262,14 @@ export function App() {
       'The SVN directories do not have a verified common ancestor': '无法验证两个 SVN 目录有共同祖先。',
       'Choose a different SVN directory in the repository browser': '请在仓库浏览器中选择其他 SVN 目录。',
       'Choose a newer numeric SVN revision': '请选择较新的 SVN 数字修订。',
+      'Choose a canonical numeric SVN revision': '请输入不带前导零的 SVN 数字修订。',
+      'Select a numeric SVN revision': '请选择 SVN 数字修订。',
+      'Invalid SVN revision': 'SVN 修订号无效。',
+      'The selected repository changed. Review the operation again': '选中的仓库已变化，请重新审阅。',
+      'The SVN repository selection has expired': 'SVN 仓库选择已过期，请重新选择。',
+      'The SVN repository identity or revision changed': 'SVN 仓库身份或修订已变化，请重新审阅。',
+      'The SVN path is outside the reviewed directory': 'SVN 路径不在已审阅的目录内。',
+      'The selected SVN endpoint does not match the saved account': '所选 SVN 地址与已保存账号的服务地址不一致。',
       'Confirmation has expired': '确认已过期，请重新审阅。',
       'The repository changed. Review the selection again': '仓库已变化，请重新审阅。',
       'The SVN working copy changed. Review the operation again': 'SVN 工作副本已变化，请重新审阅。',
@@ -271,13 +281,14 @@ export function App() {
   }
 
   function applyWorkspace(next: WorkspaceState) {
+    repositoryEpoch.current++
     setApproval(null)
     setWorkspace(next)
     setRepoId(current => next.repositories.some(item => item.id === current) ? current : next.repositories[0]?.id ?? '')
   }
 
   async function updateWorkspace(request: () => Promise<WorkspaceState>) {
-    if (switching.current) return
+    if (switching.current || busy) return
     switching.current = true
     setBusy(true)
     try {
@@ -364,7 +375,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [repoId])
+  }, [repoId, busy])
 
   async function openPicker(mode: ImportMode | null = null, source: ExportSource | null = null) {
     setMenu('')
@@ -435,18 +446,17 @@ export function App() {
 
   async function prepare(action: WriteAction) {
     if (!repo || busy) return
-    const reviewsSvnCopy = action.type === 'svnUpdateWorkingCopy' || action.type === 'svnSwitch'
+    const epoch = repositoryEpoch.current
     setBusy(true)
     try {
       if (action.type !== 'resolveGitConflict' && action.type !== 'startGitRebase') setModal(null)
       const next = await api.prepareWrite(repo.id, action)
-      if (reviewsSvnCopy && selectedRepository.current !== next.repositoryId) return
+      if (epoch !== repositoryEpoch.current || next.repositoryId !== repo.id) return
       setApproval(next)
       setHardResetConfirmed(false)
     } catch (reason) {
-      if (reviewsSvnCopy) {
-        if (selectedRepository.current === repo.id) reportSvnWorkingCopy(reason)
-      }
+      if (epoch !== repositoryEpoch.current) return
+      if (action.type === 'svnUpdateWorkingCopy' || action.type === 'svnSwitch') reportSvnWorkingCopy(reason)
       else report(reason)
     }
     finally { setBusy(false) }
@@ -463,6 +473,7 @@ export function App() {
 
   async function execute() {
     if (!approval || busy) return
+    const epoch = repositoryEpoch.current
     const type = approval.action.type
     const changesHistory = type === 'gitHistory' || type === 'startGitRebase' || type === 'finishGitOperation'
     const updatesSvnCopy = type === 'svnUpdateWorkingCopy' || type === 'svnSwitch'
@@ -471,7 +482,7 @@ export function App() {
     if (type === 'startGitRebase') setModal(null)
     try {
       await api.executeWrite(approval.id, repoId)
-      if (updatesSvnCopy && selectedRepository.current !== approval.repositoryId) return
+      if (epoch !== repositoryEpoch.current) return
       if (approval.action.type === 'resolveGitConflict') setModal(null)
       else setSelection([])
       setIndexSelection([])
@@ -486,11 +497,16 @@ export function App() {
       }
       await refreshStatus(repoId)
     } catch (reason) {
+      if (epoch !== repositoryEpoch.current) return
       if (updatesSvnCopy) {
-        if (selectedRepository.current !== approval.repositoryId) return
         await refreshStatus(repoId)
-        if (selectedRepository.current !== approval.repositoryId) return
+        if (epoch !== repositoryEpoch.current) return
         setPane('changes')
+        setHistory([])
+        setHistoryPath(undefined)
+        setOffset(0)
+        setSelection([])
+        setIndexSelection([])
         setRevision(null)
         setSource(null)
         setDiff(null)
@@ -501,8 +517,11 @@ export function App() {
         setOffset(0)
       }
       if (changesHistory || type === 'applyStash' || type === 'popStash') await refreshStatus(repoId)
+    } finally {
+      // A write may have finished after the user switched away and back.
+      if (epoch !== repositoryEpoch.current && selectedRepository.current === repoId) void refreshStatus(repoId)
+      setBusy(false)
     }
-    finally { setBusy(false) }
   }
 
   async function savePreferences(event: FormEvent<HTMLFormElement>) {
@@ -518,6 +537,9 @@ export function App() {
 
   function chooseRepository(repository: Repository) {
     setMenu('')
+    if (repository.id === repoId) return
+    repositoryEpoch.current++
+    statusEpoch.current++
     setApproval(null)
     setRepoId(repository.id)
   }
