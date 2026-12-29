@@ -146,6 +146,7 @@ jobs:
       - name: Restore frozen frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Check and build frontend
+        id: frontend
         run: |
           pnpm typecheck
           pnpm test
@@ -155,12 +156,30 @@ jobs:
         timeout-minutes: 3
         run: node scripts/tests/stash_ui_smoke.mjs "$(command -v google-chrome)"
       - name: Check Rust formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        run: |
+          rustfmt --version
+          if cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check --color never > "$BUILD_ROOT/rustfmt.log"; then
+            exit 0
+          else
+            status=$?
+          fi
+          cat "$BUILD_ROOT/rustfmt.log"
+          if [[ "$APP_PLATFORM" == linux-x86_64 && "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/integration/* ]]; then
+            python -I scripts/ci_format_notes.py "$BUILD_ROOT/rustfmt.log"
+          fi
+          exit "$status"
+      # Independent checks still report failures; the default success() gate on
+      # packaging requires every preceding step, including formatting, to pass.
       - name: Check Rust on the native target
+        id: rust_check
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: bash scripts/ci-rust.sh check
       - name: Run Rust tests including Git and SVN fixtures
+        if: ${{ !cancelled() && steps.rust_check.outcome == 'success' }}
         run: bash scripts/ci-rust.sh test
       - name: Enforce Clippy warnings on all targets
+        if: ${{ !cancelled() && steps.rust_check.outcome == 'success' }}
         run: bash scripts/ci-rust.sh clippy --all-targets -- -D warnings
       - name: Build unsigned Tauri installers
         run: |
