@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { expect, it, vi } from 'vitest'
-import { api, type SvnRemotePath, type WriteAction } from './protocol'
+import { api, type GitCreation, type GitCreationReview, type SvnRemotePath, type WriteAction } from './protocol'
 import protocol from './protocol.ts?raw'
 import manifest from '../../src-tauri/build.rs?raw'
 import handlers from '../../src-tauri/src/lib.rs?raw'
@@ -38,5 +38,30 @@ it('sends distinct SVN working-copy actions and executes only the returned appro
     expect(invoke).toHaveBeenLastCalledWith('execute_write', {
       approvalId: 'one-time-ticket', repositoryId: 'svn-copy',
     })
+  }
+})
+
+it('uses picker pages to bind Git creation and sends only the one-time ID to execute', async () => {
+  const local = { id: 'local-source-id', path: '/fixture/source.git' }
+  invoke.mockResolvedValueOnce(local)
+  expect(await api.selectGitCloneSource('source-page')).toEqual(local)
+  expect(invoke).toHaveBeenLastCalledWith('select_git_clone_source', { pageId: 'source-page' })
+
+  const actions: GitCreation[] = [
+    { type: 'init' },
+    { type: 'clone', name: 'project', source: { type: 'local', id: local.id } },
+    { type: 'clone', name: 'project', source: { type: 'https', url: 'https://example.invalid/project.git' } },
+  ]
+  for (const action of actions) {
+    const approval: GitCreationReview = {
+      id: 'one-use-review', operation: action.type, destination: '/fixture/project', expiresInSeconds: 120,
+      source: action.type === 'init' ? null : action.source.type === 'https' ? action.source : { type: 'local', path: local.path },
+    }
+    invoke.mockResolvedValueOnce(approval)
+    const review = await api.prepareGitCreation('target-page', action)
+    expect(review).toEqual(approval)
+    expect(invoke).toHaveBeenLastCalledWith('prepare_git_creation', { pageId: 'target-page', action })
+    await api.executeGitCreation(review.id)
+    expect(invoke).toHaveBeenLastCalledWith('execute_git_creation', { approvalId: 'one-use-review' })
   }
 })

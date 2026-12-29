@@ -22,6 +22,7 @@ pub struct Workbench {
     picker: Mutex<Picker>,
     pub(crate) mutations: Mutex<()>,
     pub(crate) approvals: Mutex<HashMap<String, crate::repository::ApprovedWrite>>,
+    pub(crate) git_creation: Mutex<crate::git_creation::CreationState>,
     pub(crate) task_worker: crate::tasks::TaskWorker,
     pub(crate) ai_gate: Mutex<()>,
     pub(crate) ai_request: Mutex<Option<(String, crate::ai::AiRequest)>>,
@@ -137,10 +138,17 @@ pub(crate) struct SelectedDirectory {
 }
 
 impl SelectedDirectory {
-    fn new(path: &Path) -> Result<Self> {
+    pub(crate) fn new(path: &Path) -> Result<Self> {
         let path = canonical_unlinked(path)?;
         let identity = directory_identity(&path)?;
         Ok(Self { path, identity })
+    }
+
+    pub(crate) fn at_path(&self, path: PathBuf) -> Self {
+        Self {
+            path,
+            identity: self.identity.clone(),
+        }
     }
 
     pub(crate) fn verified(&self) -> Result<&Path> {
@@ -286,6 +294,7 @@ impl Workbench {
             picker: Mutex::new(Picker::default()),
             mutations: Mutex::new(()),
             approvals: Mutex::new(HashMap::new()),
+            git_creation: Mutex::default(),
             task_worker: Mutex::new(()),
             ai_gate: Mutex::new(()),
             ai_request: Mutex::new(None),
@@ -437,13 +446,21 @@ impl Workbench {
     }
 
     pub(crate) fn open_workspace(&self, path: &Path) -> Result<WorkspaceState> {
-        let _mutation = lock(&self.mutations)?;
-        let path = canonical_unlinked(path)?;
+        let mutation = lock(&self.mutations)?;
+        self.open_verified_workspace(&SelectedDirectory::new(path)?, &mutation)
+    }
+
+    pub(crate) fn open_verified_workspace(
+        &self,
+        selected: &SelectedDirectory,
+        _mutation: &MutexGuard<'_, ()>,
+    ) -> Result<WorkspaceState> {
+        let path = selected.verified()?;
         if path.starts_with(&self.root) {
             return Err("The data directory cannot be a workspace".into());
         }
-        let identity = directory_identity(&path)?;
-        let displayed = display_path(&path);
+        let identity = &selected.identity;
+        let displayed = display_path(path);
         let id = Uuid::new_v4().to_string();
         self.db()?
             .execute(
@@ -456,7 +473,7 @@ impl Workbench {
             .db()?
             .query_row(
                 "SELECT id FROM workspace WHERE identity=?1",
-                [&identity],
+                [identity],
                 |row| row.get(0),
             )
             .map_err(database_error)?;

@@ -1,6 +1,7 @@
 mod ai;
 mod credentials;
 mod export;
+mod git_creation;
 mod git_patch;
 mod migration;
 mod preview;
@@ -53,6 +54,31 @@ async fn select_directory(
     page_id: String,
 ) -> Result<WorkspaceState> {
     run_local(state, move |workbench| workbench.select_directory(&page_id)).await
+}
+
+#[tauri::command]
+async fn select_git_clone_source(
+    state: State<'_, Arc<Workbench>>,
+    page_id: String,
+) -> Result<git_creation::LocalSourceChoice> {
+    run_local(state, move |wb| wb.select_git_clone_source(&page_id)).await
+}
+
+#[tauri::command]
+async fn prepare_git_creation(
+    state: State<'_, Arc<Workbench>>,
+    page_id: String,
+    action: git_creation::CreateAction,
+) -> Result<git_creation::CreationReview> {
+    run_local(state, move |wb| wb.prepare_git_creation(&page_id, action)).await
+}
+
+#[tauri::command]
+async fn execute_git_creation(
+    state: State<'_, Arc<Workbench>>,
+    approval_id: String,
+) -> Result<WorkspaceState> {
+    run_local(state, move |wb| wb.execute_git_creation(&approval_id)).await
 }
 
 #[tauri::command]
@@ -710,6 +736,9 @@ pub fn run() {
             workspace_state,
             browse_directory,
             select_directory,
+            select_git_clone_source,
+            prepare_git_creation,
+            execute_git_creation,
             reopen_workspace,
             refresh_workspace,
             set_scan_depth,

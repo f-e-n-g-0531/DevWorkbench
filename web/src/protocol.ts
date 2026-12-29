@@ -25,6 +25,18 @@ export interface PickerPage {
 type Navigation = { action: 'start' } | { action: 'parent'; pageId: string }
   | { action: 'enter'; pageId: string; id: string }
 
+export type GitCreation = { type: 'init' } | {
+  type: 'clone'; name: string; source: { type: 'https'; url: string } | { type: 'local'; id: string }
+}
+export interface GitCloneSourceChoice { id: string; path: string }
+export interface GitCreationReview {
+  id: string
+  operation: 'init' | 'clone'
+  destination: string
+  source: { type: 'https'; url: string } | { type: 'local'; path: string } | null
+  expiresInSeconds: number
+}
+
 export interface Change {
   path: string
   index: string
@@ -237,6 +249,10 @@ export const api = {
   state: () => invoke<WorkspaceState>('workspace_state'),
   browse: (navigation: Navigation) => invoke<PickerPage>('browse_directory', { navigation }),
   selectDirectory: (pageId: string) => invoke<WorkspaceState>('select_directory', { pageId }),
+  selectGitCloneSource: (pageId: string) => invoke<GitCloneSourceChoice>('select_git_clone_source', { pageId }),
+  prepareGitCreation: (pageId: string, action: GitCreation) =>
+    invoke<GitCreationReview>('prepare_git_creation', { pageId, action }),
+  executeGitCreation: (approvalId: string) => invoke<WorkspaceState>('execute_git_creation', { approvalId }),
   importLegacy: (pageId: string, mode: ImportMode, repositoryId?: string, workspaceId?: string) =>
     invoke<ImportSummary>('import_legacy', { pageId, mode, repositoryId, workspaceId }),
   legacyArchive: (workspaceId: string, offset: number) =>

@@ -3386,7 +3386,7 @@ fn safe_git_config(key: &str, value: &str) -> bool {
     }
 }
 
-fn local_command(program: &str, directory: &Path) -> Result<Command> {
+pub(crate) fn local_command(program: &str, directory: &Path) -> Result<Command> {
     let path = std::env::var_os("PATH").ok_or("Executable search path is unavailable")?;
     let name = if cfg!(windows) {
         format!("{program}.exe")
@@ -3422,7 +3422,7 @@ fn local_command(program: &str, directory: &Path) -> Result<Command> {
     Ok(command)
 }
 
-fn output(command: Command, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn output(command: Command, limit: usize) -> Result<Vec<u8>> {
     output_with_input(command, limit, None)
 }
 
