@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { expect, it, vi } from 'vitest'
-import { api, type GitCreation, type GitCreationReview, type SvnRemotePath, type WriteAction } from './protocol'
+import { api, type GitCreation, type GitCreationReview, type RestoreHistoricalFileAction, type SvnRemotePath, type WriteAction } from './protocol'
 import protocol from './protocol.ts?raw'
 import manifest from '../../src-tauri/build.rs?raw'
 import handlers from '../../src-tauri/src/lib.rs?raw'
@@ -39,6 +39,20 @@ it('sends distinct SVN working-copy actions and executes only the returned appro
       approvalId: 'one-time-ticket', repositoryId: 'svn-copy',
     })
   }
+})
+
+it('keeps deleted historical-file restoration typed and bound to the reviewed repository', async () => {
+  const action: RestoreHistoricalFileAction = {
+    type: 'restoreHistoricalFile', path: 'src/removed.bin', source: 'a'.repeat(40), sha256: 'b'.repeat(64),
+  }
+  const approval = { id: 'one-use-review', repositoryId: 'git-repository', action }
+  invoke.mockResolvedValueOnce(approval)
+  expect(await api.prepareWrite(approval.repositoryId, action)).toEqual(approval)
+  expect(invoke).toHaveBeenLastCalledWith('prepare_write', { id: approval.repositoryId, action })
+  await api.executeWrite(approval.id, approval.repositoryId)
+  expect(invoke).toHaveBeenLastCalledWith('execute_write', {
+    approvalId: approval.id, repositoryId: approval.repositoryId,
+  })
 })
 
 it('uses picker pages to bind Git creation and sends only the one-time ID to execute', async () => {

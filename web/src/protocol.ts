@@ -115,8 +115,11 @@ interface GitConflictEditor {
 }
 export interface StashTarget { entry: number; revision: string; subject: string; snapshot: string }
 export interface GitStash extends StashTarget { base: string }
+export interface RestoreHistoricalFileAction {
+  type: 'restoreHistoricalFile'; path: string; source: string; sha256: string
+}
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
-  | { type: 'restoreHistoricalFile'; path: string; source: string; sha256: string }
+  | RestoreHistoricalFileAction
   | { type: 'chooseConflictSide'; path: string; side: Exclude<ConflictSide, 'base'>; object: string }
   | { type: 'resolveGitConflict'; path: string; snapshot: string; resolution: ConflictResolution }
   | { type: 'stashSelected'; paths: string[]; message: string }

@@ -634,7 +634,7 @@ export function App() {
     editLines: t('应用所选差异行', 'Apply selected diff lines'),
     restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
     stopTracking: t('停止跟踪所选文件', 'Stop tracking selected files'),
-    restoreHistoricalFile: t('恢复历史文件', 'Restore historical file'),
+    restoreHistoricalFile: t('恢复历史文件（含已删除文件）', 'Restore historical file, including deleted files'),
     chooseConflictSide: t('写入所选冲突版本', 'Write selected conflict version'),
     resolveGitConflict: t('写入 Git 冲突处理结果', 'Write Git conflict resolution'),
     add: t('加入版本控制', 'Add to version control'), revert: t('还原所选', 'Revert selected'),
@@ -1174,7 +1174,8 @@ export function App() {
         <code>{approval.branch && `${approval.branch} · `}{approval.version || t('尚无提交', 'No commits yet')}</code>
         {'paths' in approval.action && <ul>{approval.action.paths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'restoreHistoricalFile' && <>
-          <p>{t('将历史版本恢复为未暂存的工作区更改。', 'Restore the historical version as an unstaged change.')}</p>
+          <p>{t('将历史版本恢复为未暂存的工作区更改。已删除目标只会在安全的已有父目录中排他创建，索引和 HEAD 保持不变。',
+            'Restore the historical version as an unstaged change. A deleted target is created exclusively in its existing safe parent directory, without changing the index or HEAD.')}</p>
           <p><code>{approval.action.path}</code></p>
           <p>{t('来源提交', 'Source commit')} <code>{approval.action.source}</code></p>
           <p>SHA-256 <code>{approval.action.sha256}</code></p>
