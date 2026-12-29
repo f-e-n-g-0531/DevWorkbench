@@ -1,10 +1,16 @@
 use super::{ArchiveEntry, Content, MAX_ARCHIVE_ROWS, Result};
 
+#[path = "rar4.rs"]
+mod rar4;
+
 const SIGNATURE: &[u8] = b"Rar!\x1a\x07\x01\x00";
 
-// RAR 5.0 stores each header and its packed payload in separate ranges.
 // The directory only reads clear headers, even for solid archives.
 pub(super) fn directory(data: &[u8]) -> Result<Content> {
+    if let Some(blocks) = data.strip_prefix(rar4::SIGNATURE) {
+        return rar4::directory(blocks);
+    }
+    // RAR 5.0 stores each header and its packed payload in separate ranges.
     let mut remaining = data
         .strip_prefix(SIGNATURE)
         .ok_or("Unsupported RAR signature")?;
