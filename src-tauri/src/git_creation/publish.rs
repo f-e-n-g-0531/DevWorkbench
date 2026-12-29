@@ -1,11 +1,23 @@
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, time::Instant};
 
 use cap_std::fs::Dir;
+
+fn check_deadline(expires: Instant) -> io::Result<()> {
+    if Instant::now() >= expires {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(())
+}
 
 // The destination is a single component relative to the already verified directory handle.
 // The kernel rejects existing entries, including empty directories and links.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn rename(source: &Path, destination: &Dir, name: &str) -> io::Result<()> {
+pub(super) fn rename(
+    source: &Path,
+    destination: &Dir,
+    name: &str,
+    expires: Instant,
+) -> io::Result<()> {
     use std::{ffi::CString, os::fd::AsRawFd};
 
     let parent = fs::File::open(source.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
@@ -16,6 +28,7 @@ pub(super) fn rename(source: &Path, destination: &Dir, name: &str) -> io::Result
             .as_encoded_bytes(),
     )?;
     let name = CString::new(name)?;
+    check_deadline(expires)?;
     #[cfg(target_os = "linux")]
     // Both directory descriptors stay open for the duration of the call.
     let status = unsafe {
@@ -45,7 +58,12 @@ pub(super) fn rename(source: &Path, destination: &Dir, name: &str) -> io::Result
 }
 
 #[cfg(windows)]
-pub(super) fn rename(source: &Path, destination: &Dir, name: &str) -> io::Result<()> {
+pub(super) fn rename(
+    source: &Path,
+    destination: &Dir,
+    name: &str,
+    expires: Instant,
+) -> io::Result<()> {
     use std::os::windows::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle},
@@ -124,6 +142,7 @@ pub(super) fn rename(source: &Path, destination: &Dir, name: &str) -> io::Result
         status_or_pointer: 0,
         information: 0,
     };
+    check_deadline(expires)?;
     // The aligned buffer and both handles remain valid for this synchronous rename.
     let result = unsafe {
         nt_set_information_file(

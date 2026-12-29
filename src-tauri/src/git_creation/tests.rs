@@ -34,7 +34,8 @@ impl Fixture {
     }
 
     fn bare(&self, stored_path: &str) -> PathBuf {
-        let stage = &self.root;
+        let stage = staging(&self.workbench.root).unwrap();
+        let stage = stage.path();
         let worktree = self.directory("fixture-worktree");
         git_run(stage, &worktree, &["init", "--template="], 4096).unwrap();
         let file = worktree.join(stored_path);
@@ -56,7 +57,7 @@ impl Fixture {
             4096,
         )
         .unwrap();
-        let mut command = git_command(stage, stage).unwrap();
+        let mut command = git_command(stage, &self.root).unwrap();
         command.env("GIT_ALLOW_PROTOCOL", "file").args([
             "clone",
             "--bare",
@@ -332,6 +333,42 @@ fn endpoint_tree_and_wire_validation_are_fail_closed() {
 }
 
 #[test]
+fn git_commands_use_an_empty_private_home_and_private_temporary_paths() {
+    use std::{collections::HashMap, ffi::OsStr};
+
+    let f = Fixture::new();
+    let stage = staging(&f.workbench.root).unwrap();
+    let home = stage.path().join("home");
+    let command = git_command(stage.path(), stage.path()).unwrap();
+    let env = command.get_envs().collect::<HashMap<_, _>>();
+    let home_value = display_path(&home);
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "CURL_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        assert_eq!(env[OsStr::new(key)], Some(OsStr::new(&home_value)));
+    }
+    let netrc = display_path(&home.join("netrc"));
+    assert_eq!(env[OsStr::new("NETRC")], Some(OsStr::new(&netrc)));
+    assert!(fs::read_dir(&home).unwrap().next().is_none());
+    let temp = display_path(stage.path());
+    for key in ["TMP", "TEMP", "TMPDIR"] {
+        assert_eq!(env[OsStr::new(key)], Some(OsStr::new(&temp)));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = fs::metadata(stage.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+}
+
+#[test]
 fn publication_uses_the_directory_handle_and_never_replaces_entries() {
     let f = Fixture::new();
     let source = f.directory("staging");
@@ -341,12 +378,30 @@ fn publication_uses_the_directory_handle_and_never_replaces_entries() {
         .open_verified()
         .unwrap();
     fs::create_dir(target.join("occupied")).unwrap();
-    assert!(publish::rename(&source, &selected, "occupied").is_err());
+    let expires = Instant::now() + TTL;
+    assert!(publish::rename(&source, &selected, "occupied", expires).is_err());
     assert!(source.is_dir());
     assert!(target.join("occupied").is_dir());
-    publish::rename(&source, &selected, "x").unwrap();
+    publish::rename(&source, &selected, "x", expires).unwrap();
     assert!(target.join("x").is_dir());
     assert!(!source.exists());
+}
+
+#[test]
+fn completed_staging_is_never_published_after_the_review_deadline() {
+    let f = Fixture::new();
+    let source = f.directory("staging");
+    let target = f.directory("destination");
+    let selected = SelectedDirectory::new(&target)
+        .unwrap()
+        .open_verified()
+        .unwrap();
+    fs::write(source.join("staged.txt"), "prepared").unwrap();
+
+    let error = publish::rename(&source, &selected, "copy", Instant::now()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::TimedOut);
+    assert!(source.join("staged.txt").is_file());
+    assert!(!target.join("copy").exists());
 }
 
 #[cfg(unix)]

@@ -13,16 +13,18 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    repository::{local_command, output, utf8},
+    repository::{local_command, utf8},
     workspace::{Kind, Result, SelectedDirectory, Workbench, WorkspaceState, display_path},
 };
 
 mod bare;
+mod process;
 mod publish;
 #[cfg(test)]
 mod tests;
 
 const TTL: Duration = Duration::from_secs(120);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TREE: usize = 2 * 1024 * 1024;
 const EXPIRED: &str = "Git creation confirmation expired";
 const DESTINATION: &str = "Git destination is unavailable or has changed";
@@ -298,6 +300,7 @@ impl Workbench {
                     return Err(FAILED.into());
                 }
                 checkout(stage, &repo)?;
+                approval.check_expiry()?;
                 if let Some(origin) = origin {
                     git_run(stage, &repo, &["remote", "set-url", "origin", &origin], 4096)?;
                 }
@@ -326,13 +329,13 @@ impl Workbench {
         if checked != destination {
             return Err(DESTINATION.into());
         }
-        publish::rename(&staged, &parent, published).map_err(|error| {
-            if error.kind() == ErrorKind::AlreadyExists {
-                COLLISION
-            } else {
-                PUBLISH
-            }
-        })?;
+        publish::rename(&staged, &parent, published, approval.expires).map_err(
+            |error| match error.kind() {
+                ErrorKind::AlreadyExists => COLLISION,
+                ErrorKind::TimedOut => EXPIRED,
+                _ => PUBLISH,
+            },
+        )?;
         git_dir
             .at_path(destination.join(".git"))
             .verified()
@@ -362,10 +365,17 @@ impl ApprovedCreation {
 }
 
 fn staging(root: &Path) -> Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .prefix("git-create-")
-        .tempdir_in(root)
-        .map_err(|_| FAILED.into())
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("git-create-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let stage = builder.tempdir_in(root).map_err(|_| FAILED)?;
+    fs::create_dir(stage.path().join("home")).map_err(|_| FAILED)?;
+    Ok(stage)
 }
 
 fn check_destination(
@@ -550,8 +560,22 @@ fn git_command(stage: &Path, cwd: &Path) -> Result<Command> {
     if ceiling.contains(if cfg!(windows) { ';' } else { ':' }) {
         return Err(FAILED.into());
     }
+    let home = stage.join("home");
+    let home_path = display_path(&home);
+    let temp_path = display_path(stage);
     command
         .env("PATH", search_path)
+        .env("HOME", &home_path)
+        .env("USERPROFILE", &home_path)
+        .env("XDG_CONFIG_HOME", &home_path)
+        .env("CURL_HOME", &home_path)
+        .env("APPDATA", &home_path)
+        .env("LOCALAPPDATA", &home_path)
+        // libcurl versions that do not honor NETRC use the isolated home instead.
+        .env("NETRC", display_path(&home.join("netrc")))
+        .env("TMP", &temp_path)
+        .env("TEMP", &temp_path)
+        .env("TMPDIR", &temp_path)
         .env("GIT_CEILING_DIRECTORIES", ceiling)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
@@ -607,21 +631,22 @@ fn git_run(stage: &Path, cwd: &Path, args: &[&str], limit: usize) -> Result<Vec<
 }
 
 fn git_output(command: Command, limit: usize) -> Result<Vec<u8>> {
-    output(command, limit).map_err(|error| {
-        if error.contains("timed out") {
-            TIMEOUT.into()
-        } else {
-            FAILED.into()
-        }
-    })
+    process::output(command, limit, COMMAND_TIMEOUT).map_err(git_error)
+}
+
+fn git_error(error: process::Error) -> String {
+    match error {
+        process::Error::CommandTimedOut | process::Error::OutputTimedOut => TIMEOUT.into(),
+        _ => FAILED.into(),
+    }
 }
 
 fn checkout(stage: &Path, repository: &Path) -> Result<()> {
     let mut command = git_command(stage, repository)?;
     command.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
-    match output(command, 256) {
+    match process::output(command, 256, COMMAND_TIMEOUT) {
         Ok(_) => {}
-        Err(error) if error == "Version control command failed (exit 1)" => {
+        Err(process::Error::Exit(1)) => {
             // An empty repository has a symbolic HEAD whose branch has no object yet.
             git_run(stage, repository, &["symbolic-ref", "HEAD"], 4096)?;
             if !git_run(
@@ -641,8 +666,7 @@ fn checkout(stage: &Path, repository: &Path) -> Result<()> {
             }
             return Ok(());
         }
-        Err(error) if error.contains("timed out") => return Err(TIMEOUT.into()),
-        Err(_) => return Err(FAILED.into()),
+        Err(error) => return Err(git_error(error)),
     }
     let tree = git_run(
         stage,
