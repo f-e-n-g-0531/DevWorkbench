@@ -227,6 +227,110 @@ fn remote_config_rejects_tracking_scope_nonliteral_addresses_and_hidden_credenti
 }
 
 #[test]
+fn reference_list_reports_local_tracking_distances_without_affecting_pin_approval() {
+    let f = Fixture::new();
+    let tree = git(&f.repo, &["rev-parse", "HEAD^{tree}"]);
+    let commit = |parent: &str, message: &str| {
+        git(&f.repo, &["commit-tree", &tree, "-p", parent, "-m", message])
+    };
+    let local = commit(&commit(&f.head, "local 1"), "local 2");
+    let remote = commit(&commit(&f.head, "remote 1"), "remote 2");
+    let remote = commit(&remote, "remote 3");
+    git(
+        &f.repo,
+        &["remote", "add", "fixture", &display_path(&f.bare)],
+    );
+    for (name, tip, upstream_tip) in [
+        ("ahead", &local, &f.head),
+        ("behind", &f.head, &remote),
+        ("diverged", &local, &remote),
+        ("synced", &f.head, &f.head),
+        ("gone", &f.head, &f.head),
+    ] {
+        let upstream = format!("refs/remotes/fixture/{name}");
+        git(&f.repo, &["branch", name, tip]);
+        git(&f.repo, &["update-ref", &upstream, upstream_tip]);
+        git(&f.repo, &["branch", "--set-upstream-to", &upstream, name]);
+    }
+    git(&f.repo, &["update-ref", "-d", "refs/remotes/fixture/gone"]);
+    git(&f.repo, &["branch", "--track", "local-upstream", "main"]);
+    git(&f.repo, &["tag", "keep"]);
+
+    let list = || f.workbench.git_references(&f.id).unwrap();
+    let references = list();
+    let find = |name: &str| references.iter().find(|item| item.name == name).unwrap();
+    let known = |ahead: u32, behind: u32| {
+        serde_json::json!({"status": "known", "ahead": ahead, "behind": behind})
+    };
+    let check = |name: &str, upstream: &str, distance: serde_json::Value| {
+        let item = find(name);
+        assert_eq!(item.upstream, upstream, "{name}");
+        assert_eq!(
+            serde_json::to_value(item).unwrap()["upstream_distance"],
+            distance,
+            "{name}"
+        );
+    };
+    for (name, distance) in [
+        ("ahead", known(2, 0)),
+        ("behind", known(0, 3)),
+        ("diverged", known(2, 3)),
+        ("synced", known(0, 0)),
+        ("gone", serde_json::json!({"status": "gone"})),
+    ] {
+        let branch = format!("refs/heads/{name}");
+        let upstream = format!("refs/remotes/fixture/{name}");
+        check(&branch, &upstream, distance);
+    }
+    check("refs/heads/local-upstream", "refs/heads/main", known(0, 0));
+    check("refs/heads/main", "", serde_json::Value::Null);
+    check("refs/remotes/fixture/behind", "", serde_json::Value::Null);
+    check("refs/tags/keep", "", serde_json::Value::Null);
+
+    let ahead = find("refs/heads/ahead");
+    let repo = f.workbench.repository(&f.id).unwrap();
+    let approval_refs = f.workbench.read_git_refs(&repo, &[&ahead.name]).unwrap();
+    assert_eq!(approval_refs[0].revision, ahead.revision);
+    assert!(approval_refs[0].upstream_distance.is_none());
+    let approval = f.approve(WriteAction::PinBranch {
+        reference: Upstream {
+            name: ahead.name.clone(),
+            revision: ahead.revision.clone(),
+        },
+        pinned: true,
+    });
+    git(&f.repo, &["update-ref", "refs/remotes/fixture/ahead", &local]);
+    f.workbench.execute_write(&approval.id).unwrap();
+    let pinned = list()
+        .into_iter()
+        .find(|item| item.name == ahead.name)
+        .unwrap();
+    assert!(pinned.pinned);
+    assert_eq!(
+        serde_json::to_value(pinned).unwrap()["upstream_distance"],
+        known(0, 0)
+    );
+}
+
+#[test]
+fn unrecognized_tracking_output_has_no_fabricated_distance() {
+    let unknown = serde_json::json!({"status": "unknown"});
+    for tracking in [
+        "ahead 0",
+        "behind -2",
+        "ahead +1",
+        "ahead 4294967296",
+        "ahead 2, behind ?",
+        "unexpected",
+    ] {
+        let distance = GitUpstreamDistance::from_git("refs/remotes/fixture/topic", tracking);
+        assert_eq!(serde_json::to_value(distance).unwrap(), unknown, "{tracking}");
+    }
+    let distance = GitUpstreamDistance::from_git("", "ahead 1");
+    assert_eq!(serde_json::to_value(distance).unwrap(), unknown);
+}
+
+#[test]
 fn annotated_tag_binds_object_and_keeps_unselected_tag() {
     let f = Fixture::new();
     git(&f.repo, &["tag", "keep"]);
