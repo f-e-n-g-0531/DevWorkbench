@@ -468,10 +468,8 @@ fn stream_archive_preview(path: &str, extension: &str, data: &[u8]) -> Result<Co
         "gz" | "tgz" => Box::new(flate2::bufread::MultiGzDecoder::new(data)),
         "bz2" | "tbz" | "tbz2" => Box::new(bzip2::bufread::MultiBzDecoder::new(data)),
         "xz" | "txz" => {
-            let stream = xz2::stream::Stream::new_stream_decoder(
-                16 * 1024 * 1024,
-                xz2::stream::CONCATENATED,
-            )
+            let flags = xz2::stream::CONCATENATED;
+            let stream = xz2::stream::Stream::new_stream_decoder(16 * 1024 * 1024, flags)
                 .map_err(|_| "Cannot initialize the bounded XZ decoder")?;
             Box::new(xz2::bufread::XzDecoder::new_stream(data, stream))
         }
@@ -857,7 +855,6 @@ mod tests {
 
     #[test]
     fn reads_tar_split_across_compressed_members() {
-        use std::io::Write;
         let body = b"tar content split over members\n";
         let mut archive = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_ustar();
@@ -867,7 +864,7 @@ mod tests {
             .append_data(&mut header, "split/sample.txt", &body[..])
             .unwrap();
         let tar = archive.into_inner().unwrap();
-        let split = tar.len() / 2;
+        let split = 512 + body.len() / 2;
         let fixtures = [
             (
                 "split.tar.gz",
@@ -893,7 +890,43 @@ mod tests {
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].name, "split/sample.txt");
             assert_eq!(entries[0].bytes, body.len() as u64);
+            assert_eq!(
+                entries[0].sha256,
+                Some(format!("{:x}", Sha256::digest(body)))
+            );
         }
+    }
+
+    #[test]
+    fn drains_truncated_tar_before_accepting_later_members() {
+        let mut archive = tar::Builder::new(Vec::new());
+        let empty = [];
+        for index in 0..=MAX_ARCHIVE_ROWS {
+            let mut header = tar::Header::new_ustar();
+            header.set_mode(0o644);
+            header.set_size(0);
+            archive
+                .append_data(&mut header, format!("empty/{index}"), &empty[..])
+                .unwrap();
+        }
+        let tar = archive.into_inner().unwrap();
+        let first = gzip_member(&tar);
+        let Content::Archive {
+            entries, truncated, ..
+        } = preview_data("many.tar.gz", &first, TextEncoding::Auto).unwrap()
+        else {
+            panic!("many.tar.gz should produce an archive preview");
+        };
+        assert!(truncated);
+        assert_eq!(entries.len(), MAX_ARCHIVE_ROWS);
+
+        let mut damaged = gzip_member(b"later member");
+        damaged.pop();
+        let corrupt = join_members(first, damaged);
+        assert!(matches!(
+            preview_data("many-corrupt.tar.gz", &corrupt, TextEncoding::Auto).unwrap(),
+            Content::Binary { .. }
+        ));
     }
 
     #[test]
