@@ -540,6 +540,134 @@ fn reference_folder_preferences_bound_names_depth_and_total_size() {
 }
 
 #[test]
+fn history_object_requires_one_unambiguous_full_id() {
+    fn lookup(output: &str) -> Result<Option<&str>> {
+        unique_history_object(output, "aaaa")
+    }
+    let id = "a".repeat(40);
+    let other = format!("aaaa{}", "b".repeat(36));
+    let both = format!("{id}\n{other}\n");
+    assert_eq!(lookup(&both).unwrap(), None);
+    assert_eq!(lookup("").unwrap(), None);
+    assert!(lookup("aaaa").is_err());
+    assert!(lookup(&"b".repeat(40)).is_err());
+    let long = "a".repeat(64);
+    assert_eq!(lookup(&long).unwrap(), Some(long.as_str()));
+}
+
+#[test]
+fn history_lookup_prefers_objects_and_exact_tags_over_names_and_messages() {
+    let f = Fixture::new();
+    let prefix = &f.head[..12];
+    git(&f.repo, &["commit", "--allow-empty", "-m", "release/One"]);
+    let latest = git(&f.repo, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["branch", prefix]);
+    git(&f.repo, &["tag", prefix]);
+    git(&f.repo, &["tag", "release/One", &f.head]);
+    git(&f.repo, &["tag", "-a", "v1.2", "-m", "version", &f.head]);
+    let tag = git(&f.repo, &["rev-parse", "refs/tags/v1.2"]);
+    let wb = &f.workbench;
+    let search = |text: &str, offset| {
+        let query = GitHistorySearch::Message(text.into());
+        wb.reference_history(&f.id, offset, None, None, Some(&query))
+            .unwrap()
+    };
+    let check = |text: &str, expected: &str| {
+        let rows = search(text, 0);
+        assert_eq!(rows.len(), 1, "{text}");
+        assert!(rows[0].revision_lookup, "{text}");
+        assert_eq!(rows[0].id, expected, "{text}");
+    };
+    check(prefix, &f.head);
+    check(&prefix.to_ascii_uppercase(), &f.head);
+    check(&f.head, &f.head);
+    check(&format!("refs/tags/{prefix}"), &latest);
+    check(" release/One ", &f.head);
+    check("refs/tags/release/One", &f.head);
+    check("1.2", &f.head);
+    check("v1.2", &f.head);
+    check(&tag, &f.head);
+    assert!(search("1.2", 100).is_empty());
+    assert!(search("refs/tags/1.2", 0).is_empty());
+    git(&f.repo, &["tag", "1.2"]);
+    check("1.2", &latest);
+    let literal = search("release/one", 0);
+    assert_eq!(literal[0].id, latest);
+    assert!(!literal[0].revision_lookup);
+    let path = Some("literal[1].txt");
+    let query = GitHistorySearch::Message("release/One".into());
+    let scoped = wb.reference_history(&f.id, 0, path, None, Some(&query));
+    assert!(scoped.unwrap().is_empty());
+    let author = GitHistorySearch::Author("v1.2".into());
+    let rows = wb.reference_history(&f.id, 0, None, None, Some(&author));
+    assert!(rows.unwrap().is_empty());
+}
+
+#[test]
+fn history_misses_search_messages_without_evaluating_revision_syntax() {
+    let f = Fixture::new();
+    let blob = git(&f.repo, &["rev-parse", "HEAD:literal[1].txt"]);
+    let tree = git(&f.repo, &["rev-parse", "HEAD^{tree}"]);
+    git(&f.repo, &["tag", "not-commit", &blob]);
+    let alias = "refs/tags/alias";
+    git(&f.repo, &["symbolic-ref", alias, "refs/heads/main"]);
+    let long = "a".repeat(65);
+    let terms = [
+        blob.as_str(),
+        &tree,
+        "not-commit",
+        "alias",
+        "abc",
+        &long,
+        "HEAD~1",
+        "main^{commit}",
+        "--all",
+    ];
+    let message = terms.join(" ");
+    git(&f.repo, &["commit", "--allow-empty", "-m", &message]);
+    let latest = git(&f.repo, &["rev-parse", "HEAD"]);
+    let wb = &f.workbench;
+    for text in terms {
+        let query = GitHistorySearch::Message(text.into());
+        let rows = wb.reference_history(&f.id, 0, None, None, Some(&query));
+        let rows = rows.unwrap();
+        assert_eq!(rows.len(), 1, "{text}");
+        assert_eq!(rows[0].id, latest, "{text}");
+        assert!(!rows[0].revision_lookup, "{text}");
+    }
+}
+
+#[test]
+fn repository_lookup_can_find_hidden_commits_but_rejects_stale_scopes() {
+    let f = Fixture::new();
+    let remote = f.remote_branch();
+    let local = Upstream {
+        name: "refs/heads/source".into(),
+        revision: remote.revision.clone(),
+    };
+    let wb = &f.workbench;
+    wb.set_git_branch_hidden(&f.id, &local, true).unwrap();
+    wb.set_git_branch_hidden(&f.id, &remote, true).unwrap();
+    let query = GitHistorySearch::Message(local.revision.clone());
+    let id = &f.id;
+    let find = |refs: Option<&[Upstream]>| wb.reference_history(id, 0, None, refs, Some(&query));
+    assert_eq!(find(None).unwrap()[0].id, local.revision);
+    let main = Upstream {
+        name: "refs/heads/main".into(),
+        revision: f.head.clone(),
+    };
+    git(&f.repo, &["branch", "same"]);
+    let mut same = main.clone();
+    same.name = "refs/heads/same".into();
+    let selected = [main, same];
+    assert_eq!(find(Some(&selected)).unwrap()[0].id, local.revision);
+    assert!(find(Some(&[])).is_err());
+    git(&f.repo, &["branch", "-d", "same"]);
+    assert!(find(Some(&selected)).is_err());
+    assert_eq!(wb.history(&f.id, 0, None).unwrap().len(), 1);
+}
+
+#[test]
 fn history_search_keeps_patterns_literal_and_respects_paths() {
     let f = Fixture::new();
     let path = "literal[1].txt";

@@ -272,6 +272,7 @@ export function App() {
       'Ambiguous history selection': '不能同时指定单分支和组合历史。',
       'Enter a single-line Git search of 1 to 256 characters': '请输入 1 至 256 个字符的单行 Git 搜索词。',
       'Choose a Git repository for history search': '请先选择 Git 仓库再搜索历史。',
+      'Unexpected Git history format': '无法识别 Git 返回的历史记录格式。',
       'Select a full Git commit ID': '请选择完整的 Git 提交 ID。',
       'Invalid historical restore confirmation': '历史文件恢复确认无效，请重新审阅。',
       'The working file cannot be safely restored': '工作文件当前无法安全恢复，请重新审阅。',
@@ -702,7 +703,10 @@ export function App() {
     message: t('提交消息', 'Message'), author: t('作者', 'Author'), loaded: t('已加载', 'Loaded'),
   }
   const searchLabel = field === 'loaded' ? t('搜索已加载提交', 'Search loaded history')
-    : field === 'message' ? t('搜索提交消息', 'Search commit messages') : t('搜索作者或邮箱', 'Search author or email')
+    : field === 'author' ? t('搜索作者或邮箱', 'Search author or email')
+      : historyPath ? t('搜索提交消息', 'Search commit messages')
+        : t('搜索消息、提交 ID 或标签', 'Search messages, commit IDs or tags')
+  const revisionLookup = history.length === 1 && history[0]?.revision_lookup
   const visibleHistory = field !== 'loaded' ? history : history.filter(item =>
     [item.id, item.author, item.message].some(value => value.toLowerCase().includes(search.toLowerCase())),
   )
@@ -949,7 +953,8 @@ export function App() {
                   {t('搜索', 'Search')}</button>}
               </form>
               {historySearch && <div className="actions compact history-scope">
-                <code>{searchLabels[historySearch.field]}: {historySearch.text}</code>
+                <code>{revisionLookup ? t('版本查询（整个仓库）', 'Revision lookup (entire repository)')
+                  : searchLabels[historySearch.field]}: {historySearch.text}</code>
                 <button disabled={offset === null} onClick={() => { setSearch(''); applyHistorySearch() }}>
                   {t('清除搜索', 'Clear search')}</button>
               </div>}

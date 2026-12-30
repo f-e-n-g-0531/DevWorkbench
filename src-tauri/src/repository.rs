@@ -160,12 +160,34 @@ impl GitHistorySearch {
     }
 }
 
+enum GitHistoryRoots {
+    Revision(String),
+    Tips(String),
+}
+
+// Ambiguity is across all objects, not just commits. Never pick the first match.
+fn unique_history_object<'a>(output: &'a str, prefix: &str) -> Result<Option<&'a str>> {
+    let mut candidates = output.lines();
+    let Some(id) = candidates.next() else {
+        return Ok(None);
+    };
+    if candidates.next().is_some() {
+        return Ok(None);
+    }
+    validate_git_revision(id)?;
+    if !id.starts_with(prefix) {
+        return Err("Unexpected Git history format".into());
+    }
+    Ok(Some(id))
+}
+
 #[derive(Serialize)]
 pub struct HistoryItem {
     pub id: String,
     pub author: String,
     pub date: String,
     pub message: String,
+    pub revision_lookup: bool,
 }
 
 #[derive(Serialize)]
@@ -1572,24 +1594,75 @@ impl Workbench {
         Ok(tips)
     }
 
-    // Drop hidden roots, not their ancestors: another branch or tag may still reach them.
-    fn visible_history_tips(&self, repo: &ScopedRepository) -> Result<String> {
+    fn history_command(&self, repo: &ScopedRepository) -> Result<Command> {
+        let mut command = self.git_command(repo)?;
+        command
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+        Ok(command)
+    }
+
+    fn history_object(&self, repo: &ScopedRepository, text: &str) -> Result<Option<String>> {
+        if !(4..=64).contains(&text.len()) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let prefix = text.to_ascii_lowercase();
+        let mut command = self.history_command(repo)?;
+        command.args(["rev-parse", &format!("--disambiguate={prefix}")]);
+        let bytes = output(command, MAX_STATUS)?;
+        let Some(id) = unique_history_object(utf8(&bytes)?, &prefix)? else {
+            return Ok(None);
+        };
+        // Peel only Git's full object ID. A tree or blob is a miss, not a command error.
+        let mut command = self.history_command(repo)?;
+        command.args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+        let input = Zeroizing::new(format!("{id}^{{}}\n"));
+        let bytes = output_with_input(command, 128, Some(input))?;
+        let (target, kind) = utf8(&bytes)?
+            .trim_end()
+            .split_once(' ')
+            .ok_or("Unexpected Git history format")?;
+        validate_git_revision(target)?;
+        match kind {
+            "commit" => Ok(Some(target.into())),
+            "tree" | "blob" => Ok(None),
+            _ => Err("Unexpected Git history format".into()),
+        }
+    }
+
+    fn history_roots(
+        &self,
+        repo: &ScopedRepository,
+        branches: Option<&[Upstream]>,
+        lookup: Option<&str>,
+    ) -> Result<GitHistoryRoots> {
+        // A repository-wide lookup takes precedence, but never revives a stale selection.
+        let selected = branches
+            .map(|items| self.history_tips(repo, items))
+            .transpose()?
+            .map(|tips| tips.join("\n"));
+        if let Some(text) = lookup {
+            if let Some(id) = self.history_object(repo, text)? {
+                return Ok(GitHistoryRoots::Revision(id));
+            }
+        } else if let Some(tips) = selected {
+            return Ok(GitHistoryRoots::Tips(tips));
+        }
+        let exact = lookup.map(|text| text.strip_prefix("refs/tags/").unwrap_or(text));
+        let version = lookup
+            .filter(|text| text.starts_with(|c: char| c.is_ascii_digit()) && text.contains('.'))
+            .map(|text| format!("v{text}"));
+        let mut version_tip = None;
         const FORMAT: &str = concat!(
             "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)",
             "%00%(*objecttype)%00%(*objectname)"
         );
         let hidden = self.hidden_branches(repo)?;
-        let mut command = self.git_command(repo)?;
-        command
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .args([
-                "for-each-ref",
-                FORMAT,
-                "refs/heads",
-                "refs/remotes",
-                "refs/tags",
-            ]);
+        let mut command = self.history_command(repo)?;
+        command.args(["for-each-ref", FORMAT, "refs/tags"]);
+        if selected.is_none() {
+            command.args(["refs/heads", "refs/remotes"]);
+        }
         let bytes = output(command, MAX_STATUS)?;
         let mut tips = BTreeSet::new();
         for line in utf8(&bytes)?.lines() {
@@ -1606,7 +1679,24 @@ impl Workbench {
                 _ => continue,
             };
             validate_git_revision(tip)?;
-            tips.insert(tip);
+            if let Some(tag) = name.strip_prefix("refs/tags/") {
+                if exact == Some(tag) {
+                    return Ok(GitHistoryRoots::Revision(tip.into()));
+                }
+                if version.as_deref() == Some(tag) {
+                    version_tip = Some(tip);
+                }
+            }
+            // Drop hidden roots, not their ancestors: another branch or tag may reach them.
+            if selected.is_none() {
+                tips.insert(tip);
+            }
+        }
+        if let Some(tip) = version_tip {
+            return Ok(GitHistoryRoots::Revision(tip.into()));
+        }
+        if let Some(tips) = selected {
+            return Ok(GitHistoryRoots::Tips(tips));
         }
         // An attached HEAD (including an unborn branch) must not bypass visibility.
         let head = read_file(&repo.directory.join(".git/HEAD"), 4096)?;
@@ -1615,7 +1705,8 @@ impl Workbench {
             validate_git_revision(head)?;
             tips.insert(head);
         }
-        Ok(tips.into_iter().collect::<Vec<_>>().join("\n"))
+        let tips = tips.into_iter().collect::<Vec<_>>().join("\n");
+        Ok(GitHistoryRoots::Tips(tips))
     }
 
     pub fn reference_history(
@@ -1635,26 +1726,38 @@ impl Workbench {
         }
         match repo.item.kind {
             Kind::Git => {
+                let pattern = search.map(GitHistorySearch::argument).transpose()?;
+                // Path history is always a literal, scoped search, never a repository jump.
+                let lookup = match (path, search) {
+                    (None, Some(GitHistorySearch::Message(text))) => Some(text.trim()),
+                    _ => None,
+                };
                 let skip = format!("--skip={offset}");
                 let mut args = vec![
                     "log",
-                    "--topo-order",
                     "--no-show-signature",
+                    "--no-decorate",
+                    "--no-notes",
                     "-z",
-                    "-n",
-                    "100",
-                    &skip,
                     "--format=%H%x00%an%x00%aI%x00%B",
                 ];
-                let pattern = search.map(GitHistorySearch::argument).transpose()?;
-                if let Some(pattern) = pattern.as_deref() {
-                    args.push("--no-notes");
-                    args.extend(["--fixed-strings", "--regexp-ignore-case", pattern]);
-                }
                 // Keep the command line bounded even for repositories with thousands of tips.
-                let mut tips = match branches {
-                    Some(selected) => self.history_tips(&repo, selected)?.join("\n"),
-                    None => self.visible_history_tips(&repo)?,
+                let roots = self.history_roots(&repo, branches, lookup)?;
+                let (mut tips, revision_lookup) = match roots {
+                    GitHistoryRoots::Revision(id) => {
+                        if offset != 0 {
+                            return Ok(Vec::new());
+                        }
+                        args.extend(["--no-walk", "-1"]);
+                        (id, true)
+                    }
+                    GitHistoryRoots::Tips(tips) => {
+                        args.extend(["--topo-order", "-n", "100", &skip]);
+                        if let Some(pattern) = pattern.as_deref() {
+                            args.extend(["--fixed-strings", "--regexp-ignore-case", pattern]);
+                        }
+                        (tips, false)
+                    }
                 };
                 if tips.is_empty() {
                     return Ok(Vec::new());
@@ -1664,11 +1767,8 @@ impl Workbench {
                 if let Some(path) = path {
                     args.push(path);
                 }
-                let mut command = self.git_command(&repo)?;
-                command
-                    .env("GIT_NO_LAZY_FETCH", "1")
-                    .env("GIT_ALLOW_PROTOCOL", "")
-                    .args(args);
+                let mut command = self.history_command(&repo)?;
+                command.args(args);
                 let raw = output_with_input(command, MAX_STATUS, Some(Zeroizing::new(tips)))?;
                 let mut fields: Vec<_> = utf8(&raw)?.split('\0').collect();
                 if fields.last() == Some(&"") {
@@ -1685,6 +1785,7 @@ impl Workbench {
                         author: parts[1].into(),
                         date: parts[2].into(),
                         message: parts[3].trim_end().into(),
+                        revision_lookup,
                     })
                     .collect())
             }
@@ -1716,6 +1817,7 @@ impl Workbench {
                         author: item.author.unwrap_or_default(),
                         date: item.date.unwrap_or_default(),
                         message: item.msg.unwrap_or_default(),
+                        revision_lookup: false,
                     })
                     .collect())
             }

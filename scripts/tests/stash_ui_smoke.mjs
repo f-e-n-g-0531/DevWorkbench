@@ -273,6 +273,9 @@ function mock(theme, language) {
     ]
     if (method === 'repository_history' && args.branches) {
       if (window.movedBranch) throw new Error('The selected branch changed or is symbolic')
+      if (args.search?.field === 'message' && args.search.text === 'release/v1') return [{
+        id: 'd'.repeat(40), author: 'fixture', date: '2026-01-01', message: 'Release', revision_lookup: true,
+      }]
       if (args.search?.field === 'message') return [{ id: 'a'.repeat(40), author: 'fixture',
         date: '2026-01-01', message: `Older commit\n${args.search.text}` }]
       return Array.from({ length: 100 }, (_, index) => ({
@@ -447,6 +450,19 @@ async function checkReferences({ t, click, evalPage, send }) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })()`)
   const submitSearch = () => click(t('搜索', 'Search'), '.history-search button')
+  const lookup = t('版本查询（整个仓库）', 'Revision lookup (entire repository)')
+  await enterSearch('release/v1')
+  await submitSearch()
+  await until(() => evalPage(`${count} === 1 && ${scope}[0] === ${JSON.stringify(`${lookup}: release/v1`)}`))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branches,
+    search: { field: 'message', text: 'release/v1' } })
+  assert.equal(await evalPage(`document.querySelector('.history-row code').textContent`), 'd'.repeat(12))
+  assert.equal(await evalPage(`!!document.querySelector('.history > button')`), false)
+  await enterSearch('draft')
+  assert.deepEqual(await evalPage(scope), [`${lookup}: release/v1`, local, remote])
+  await click(t('清除搜索', 'Clear search'), '.history button')
+  await until(() => evalPage(`${count} === 100`))
+  assert.deepEqual(await evalPage(scope), [local, remote])
   await enterSearch(' --all [ticket].* ')
   await submitSearch()
   await until(() => evalPage(`${count} === 1`))

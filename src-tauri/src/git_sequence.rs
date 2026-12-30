@@ -563,6 +563,7 @@ impl Workbench {
             author: (*author).into(),
             date: (*date).into(),
             message: (*message).into(),
+            revision_lookup: false,
         })
     }
 

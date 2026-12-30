@@ -19,7 +19,7 @@ Windows ARM64、x86、macOS universal 和其他 Linux 包格式暂未纳入矩�
 ### 依赖
 
 - 通用依赖包括 Node.js 24、根 `package.json` 的 `packageManager` 固定版本的 pnpm、Rust stable 与目标组件、`rustfmt`、`clippy`、Python 3.12、Git、`svn`、`svnadmin` 和 `svnlook`。SVN 在 Windows runner 使用 SlikSVN 1.14.5。macOS 缺失工具时，Apple Silicon 用 Homebrew，Intel 用核过 SHA-256 的 micromamba 安装固定版本的 conda-forge Subversion，仅将三个 SVN 命令加入工具路径。Git/SVN 测试使用临时仓库。
-- Linux x64 在构建前端后用无头 Chrome 和模拟 IPC 检查中英文、主题、归档、Git 引用分组与筛选、上游差异提示、组合历史翻页与失效处理、隐藏分支与筛选互斥及保存失败保护、消息和作者搜索与清除条件、路径操作和 SVN 审批响应隔离。Rust 格式、编译检查、测试和严格 Clippy 分步执行；`scripts/ci-rust.sh` 将失败用例名和源码位置写入运行注解，不附加断言值。
+- Linux x64 在构建前端后用无头 Chrome 和模拟 IPC 检查中英文、主题、归档、Git 引用分组与筛选、上游差异提示、组合历史翻页与失效处理、隐藏分支与筛选互斥及保存失败保护、消息和作者搜索、版本查询提示与清除条件、路径操作和 SVN 审批响应隔离。Rust 格式、编译检查、测试和严格 Clippy 分步执行；`scripts/ci-rust.sh` 将失败用例名和源码位置写入运行注解，不附加断言值。
 - 根目录提交 `pnpm-lock.yaml`，Rust 提交 `src-tauri/Cargo.lock`。前端安装使用 `--frozen-lockfile`，Cargo 检查、测试和打包均使用 `--locked`。锁定版本的 Tauri CLI 需支持 `build --no-sign`，例如 `@tauri-apps/cli` 2.13.1。已查阅该版本的命令实现。
 - Windows 需要 MSVC C++ Build Tools、Windows SDK、WebView2 Runtime、WiX 所需的 Windows 功能和 7-Zip。Tauri 可还原公开 NSIS/WiX 打包工具。MSI 检查使用 Windows Installer 的只读数据库接口。
 - macOS 需要 Xcode Command Line Tools 与系统 `hdiutil`，Intel 与 Apple Silicon 分开出包。

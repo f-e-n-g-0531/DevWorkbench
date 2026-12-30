@@ -51,7 +51,7 @@ export interface ChangeSet {
   changes: Change[]; version: string; branch: string
   gitOperation?: GitOperationState; gitOperationError?: string
 }
-export interface HistoryItem { id: string; author: string; date: string; message: string }
+export interface HistoryItem { id: string; author: string; date: string; message: string; revision_lookup: boolean }
 export interface GitHistorySearch { field: 'message' | 'author'; text: string }
 export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
 export type RefKind = 'branch' | 'tag'
