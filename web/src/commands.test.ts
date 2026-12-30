@@ -32,11 +32,17 @@ it('keeps plain, single and combined history requests distinct on every page', a
   await api.history('repo', 0, path, [remote])
   await api.history('repo', 100, path, [local, remote])
   await api.history('repo', 0, path, [])
+  const message = { field: 'message', text: '--all [ticket].*' } as const
+  const author = { field: 'author', text: 'fixture@' } as const
+  await api.history('repo', 0, path, [local], message)
+  await api.history('repo', 100, path, [local, remote], author)
   expect(JSON.parse(JSON.stringify(invoke.mock.calls))).toStrictEqual([
     ['repository_history', { id: 'repo', offset: 0 }],
     ['repository_history', { id: 'repo', offset: 0, path, branch: remote }],
     ['repository_history', { id: 'repo', offset: 100, path, branches: [local, remote] }],
     ['repository_history', { id: 'repo', offset: 0, path, branches: [] }],
+    ['repository_history', { id: 'repo', offset: 0, path, branch: local, search: message }],
+    ['repository_history', { id: 'repo', offset: 100, path, branches: [local, remote], search: author }],
   ])
 })
 

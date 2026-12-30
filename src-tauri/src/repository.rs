@@ -136,6 +136,29 @@ struct SvnRemoteChange {
     local_change: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "field", content = "text")]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum GitHistorySearch {
+    Author(String),
+    Message(String),
+}
+
+impl GitHistorySearch {
+    fn argument(&self) -> Result<String> {
+        let (option, text) = match self {
+            Self::Author(text) => ("--author", text),
+            Self::Message(text) => ("--grep", text),
+        };
+        // Git interprets newlines as separate patterns, even with --fixed-strings.
+        let invalid = text.chars().any(char::is_control) || text.chars().count() > 256;
+        if invalid || text.trim().is_empty() {
+            return Err("Enter a single-line Git search of 1 to 256 characters".into());
+        }
+        Ok(format!("{option}={}", text.trim()))
+    }
+}
+
 #[derive(Serialize)]
 pub struct HistoryItem {
     pub id: String,
@@ -1465,8 +1488,9 @@ impl Workbench {
         }
     }
 
+    #[cfg(test)]
     pub fn history(&self, id: &str, offset: usize, path: Option<&str>) -> Result<Vec<HistoryItem>> {
-        self.reference_history(id, offset, path, None)
+        self.reference_history(id, offset, path, None, None)
     }
 
     fn history_tips<'a>(
@@ -1526,6 +1550,7 @@ impl Workbench {
         offset: usize,
         path: Option<&str>,
         branches: Option<&[Upstream]>,
+        search: Option<&GitHistorySearch>,
     ) -> Result<Vec<HistoryItem>> {
         let repo = self.repository(id)?;
         if offset >= 1_000 || !offset.is_multiple_of(100) {
@@ -1547,6 +1572,11 @@ impl Workbench {
                     &skip,
                     "--format=%H%x00%an%x00%aI%x00%B",
                 ];
+                let pattern = search.map(GitHistorySearch::argument).transpose()?;
+                if let Some(pattern) = pattern.as_deref() {
+                    args.push("--no-notes");
+                    args.extend(["--fixed-strings", "--regexp-ignore-case", pattern]);
+                }
                 if let Some(branches) = branches {
                     args.extend(self.history_tips(&repo, branches)?);
                 } else {
@@ -1577,6 +1607,9 @@ impl Workbench {
                     .collect())
             }
             Kind::Svn => {
+                if search.is_some() {
+                    return Err("Choose a Git repository for history search".into());
+                }
                 if branches.is_some() {
                     return Err("Choose a Git repository for branch history".into());
                 }
@@ -5689,6 +5722,9 @@ pub(crate) mod tests {
                 message: "SVN fixture".into(),
             },
         );
+        let query = GitHistorySearch::Message("SVN fixture".into());
+        let result = workbench.reference_history(repo, 0, None, None, Some(&query));
+        assert!(result.is_err());
         assert_eq!(
             workbench.history(repo, 0, None).unwrap()[0].message,
             "SVN fixture"

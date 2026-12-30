@@ -381,15 +381,21 @@ async fn repository_history(
     path: Option<String>,
     branch: Option<Upstream>,
     branches: Option<Vec<Upstream>>,
+    search: Option<repository::GitHistorySearch>,
 ) -> Result<Vec<HistoryItem>> {
     run_local(state, move |workbench| {
         let selected = match (branch, branches) {
             (Some(_), Some(_)) => return Err("Ambiguous history selection".into()),
-            (Some(single), None) => vec![single],
-            (None, Some(multiple)) => multiple,
-            (None, None) => return workbench.history(&id, offset, path.as_deref()),
+            (Some(single), None) => Some(vec![single]),
+            (None, multiple) => multiple,
         };
-        workbench.reference_history(&id, offset, path.as_deref(), Some(&selected))
+        workbench.reference_history(
+            &id,
+            offset,
+            path.as_deref(),
+            selected.as_deref(),
+            search.as_ref(),
+        )
     })
     .await
 }

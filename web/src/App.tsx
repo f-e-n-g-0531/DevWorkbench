@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type BranchReference, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
-  type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo } from './protocol'
+  type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo, type GitHistorySearch } from './protocol'
 import { DiffView } from './DiffView'
 import { DirectoryPicker } from './DirectoryPicker'
 import { GitCreationPanel, gitCreationLogLabel, gitCreationTitle } from './GitCreationPanel'
@@ -223,7 +223,11 @@ export function App() {
   const [layout, setLayout] = useState<DiffLayout>('unified')
   const [filePreview, setFilePreview] = useState(false)
   const [history, setHistory] = useState<HistoryItem[]>([])
-  const [historyScope, setHistoryScope] = useState<{ id: string; path?: string; branches?: BranchReference[] }>()
+  const [historyScope, setHistoryScope] = useState<{
+    id: string; path?: string; branches?: BranchReference[]; search?: GitHistorySearch
+  }>()
+  const historySearch = historyScope?.id === repoId ? historyScope.search : undefined
+  const [searchMode, setSearchMode] = useState<GitHistorySearch['field'] | 'loaded'>('message')
   const historyPath = historyScope?.id === repoId ? historyScope.path : undefined
   const historyBranches = historyScope?.id === repoId ? historyScope.branches : undefined
   const [rebaseBase, setRebaseBase] = useState('')
@@ -261,6 +265,8 @@ export function App() {
       'Choose a local or remote-tracking branch': '请选择本地分支或远端跟踪分支。',
       'Duplicate history branch': '所选历史分支重复。',
       'Ambiguous history selection': '不能同时指定单分支和组合历史。',
+      'Enter a single-line Git search of 1 to 256 characters': '请输入 1 至 256 个字符的单行 Git 搜索词。',
+      'Choose a Git repository for history search': '请先选择 Git 仓库再搜索历史。',
       'Select a full Git commit ID': '请选择完整的 Git 提交 ID。',
       'Invalid historical restore confirmation': '历史文件恢复确认无效，请重新审阅。',
       'The working file cannot be safely restored': '工作文件当前无法安全恢复，请重新审阅。',
@@ -358,6 +364,8 @@ export function App() {
     setIndexSelection([])
     setHistory([])
     setHistoryScope(undefined)
+    setSearch('')
+    setSearchMode('message')
     setRebaseBase('')
     setRevision(null)
     setOffset(0)
@@ -380,7 +388,7 @@ export function App() {
   useEffect(() => {
     if (!repoId || pane !== 'history' || offset === null) return
     let live = true
-    void api.history(repoId, offset, historyPath, historyBranches).then(
+    void api.history(repoId, offset, historyPath, historyBranches, historySearch).then(
       items => {
         if (live) setHistory(previous => offset === 0 ? items : [...previous.slice(0, offset), ...items])
       },
@@ -394,7 +402,7 @@ export function App() {
       },
     )
     return () => { live = false }
-  }, [repoId, pane, offset, historyPath, historyBranches, status.version])
+  }, [repoId, pane, offset, historyPath, historyBranches, historySearch, status.version])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMenu('')
@@ -597,8 +605,16 @@ export function App() {
     setModal(null)
   }
 
+  function applyHistorySearch(query?: GitHistorySearch) {
+    if (offset === null || (!query && !historySearch)) return
+    setHistory([])
+    setOffset(0)
+    setHistoryScope({ id: repoId, path: historyPath, branches: historyBranches, search: query })
+  }
+
   function showHistory(path?: string, branches?: BranchReference[]) {
-    if (path !== historyPath || branches !== historyBranches) {
+    setSearch('')
+    if (path !== historyPath || branches !== historyBranches || historySearch) {
       setHistory([])
       setOffset(0)
       setHistoryScope({ id: repoId, path, branches })
@@ -652,8 +668,14 @@ export function App() {
     ? working.find(change => change.path === selection[0] && change.conflicted)?.path : undefined
   const staged = status.changes.filter(change => !change.untracked && change.index !== ' ')
   const trackedWorking = working.filter(change => !change.untracked)
-  const visibleHistory = history.filter(item =>
-    [item.id, item.author, item.message].some(field => field.toLowerCase().includes(search.toLowerCase())),
+  const field = repo?.kind === 'git' ? searchMode : 'loaded'
+  const searchLabels = {
+    message: t('提交消息', 'Message'), author: t('作者', 'Author'), loaded: t('已加载', 'Loaded'),
+  }
+  const searchLabel = field === 'loaded' ? t('搜索已加载提交', 'Search loaded history')
+    : field === 'message' ? t('搜索提交消息', 'Search commit messages') : t('搜索作者或邮箱', 'Search author or email')
+  const visibleHistory = field !== 'loaded' ? history : history.filter(item =>
+    [item.id, item.author, item.message].some(value => value.toLowerCase().includes(search.toLowerCase())),
   )
   const actions = {
     stage: t('暂存所选', 'Stage selected'), unstage: t('取消暂存', 'Unstage selected'),
@@ -870,8 +892,38 @@ export function App() {
           </> : <>
             <div className="section-title"><strong>{t('提交历史', 'History')}</strong><span>{history.length}</span></div>
             <div className="history">
-              <input ref={searchInput} type="search" placeholder={t('搜索已加载提交', 'Search loaded history')}
-                aria-label={t('搜索已加载提交', 'Search loaded history')} value={search} onChange={event => setSearch(event.target.value)} />
+              <form className="history-search" onSubmit={event => {
+                event.preventDefault()
+                if (field === 'loaded' || offset === null) return
+                const text = search.trim()
+                if ([...text].length > 256 || /\p{Cc}/u.test(text)) {
+                  report('Enter a single-line Git search of 1 to 256 characters')
+                  return
+                }
+                applyHistorySearch(text ? { field, text } : undefined)
+              }}>
+                {repo?.kind === 'git' && <div className="actions compact" role="group" aria-label={t('搜索范围', 'Search by')}>
+                  {(['message', 'author', 'loaded'] as const).map(mode =>
+                    <button key={mode} type="button" aria-pressed={mode === field} disabled={offset === null}
+                      onClick={() => {
+                        if (mode === 'loaded') applyHistorySearch()
+                        setSearchMode(mode)
+                        searchInput.current?.focus()
+                      }}>{searchLabels[mode]}</button>)}
+                </div>}
+                <input ref={searchInput} type="search" placeholder={searchLabel} aria-label={searchLabel}
+                  value={search} disabled={offset === null} onChange={event => {
+                    setSearch(event.target.value)
+                    if (!event.target.value) applyHistorySearch()
+                  }} />
+                {field !== 'loaded' && <button type="submit" disabled={offset === null || !search.trim()}>
+                  {t('搜索', 'Search')}</button>}
+              </form>
+              {historySearch && <div className="actions compact history-scope">
+                <code>{searchLabels[historySearch.field]}: {historySearch.text}</code>
+                <button disabled={offset === null} onClick={() => { setSearch(''); applyHistorySearch() }}>
+                  {t('清除搜索', 'Clear search')}</button>
+              </div>}
               {(historyPath || historyBranches) && <div className="actions compact history-scope">
                 {historyPath && <code>{historyPath}</code>}
                 {historyBranches?.map(item => <code key={item.name} title={item.revision}>{item.name}</code>)}

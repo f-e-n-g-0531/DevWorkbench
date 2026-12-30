@@ -265,6 +265,8 @@ function mock(theme, language) {
     ]
     if (method === 'repository_history' && args.branches) {
       if (window.movedBranch) throw new Error('The selected branch changed or is symbolic')
+      if (args.search?.field === 'message') return [{ id: 'a'.repeat(40), author: 'fixture',
+        date: '2026-01-01', message: `Older commit\n${args.search.text}` }]
       return Array.from({ length: 100 }, (_, index) => ({
         id: (args.offset + index + 1).toString(16).padStart(40, '0'),
         author: 'fixture', date: '2026-01-01', message: `Combined ${args.offset + index}`,
@@ -431,12 +433,37 @@ async function checkReferences({ t, click, evalPage, send }) {
   await click(t('加载更多', 'Load more'), '.history > button')
   await until(() => evalPage(`${count} === 200`))
   assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 100, branches })
+  const enterSearch = text => evalPage(`(() => {
+    const input = document.querySelector('.history-search input')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(text)})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  const submitSearch = () => click(t('搜索', 'Search'), '.history-search button')
+  await enterSearch(' --all [ticket].* ')
+  await submitSearch()
+  await until(() => evalPage(`${count} === 1`))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branches,
+    search: { field: 'message', text: '--all [ticket].*' } })
+  await click(t('作者', 'Author'), '.history-search button')
+  await enterSearch('fixture@')
+  await submitSearch()
+  await until(() => evalPage(`${count} === 100`))
+  const search = { field: 'author', text: 'fixture@' }
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branches, search })
+  await enterSearch('draft')
+  await click(t('加载更多', 'Load more'), '.history > button')
+  await until(() => evalPage(`${count} === 200`))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 100, branches, search })
+  await click(t('清除搜索', 'Clear search'), '.history button')
+  await until(() => evalPage(`${count} === 100`))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branches })
   await evalPage('window.movedBranch = true')
   await click(t('加载更多', 'Load more'), '.history > button')
   const message = t('所选分支已变化或是符号引用，请重新选择分支。', 'The selected branch changed or is symbolic')
   await until(() => evalPage(`document.querySelector('dialog[open] .error-text')?.textContent === ${JSON.stringify(message)}`))
   assert.equal(await evalPage(count), 0)
-  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 200, branches })
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 100, branches })
+  assert.equal(await evalPage(`document.querySelector('.history-search input').disabled`), true)
   await click(t('确定', 'OK'), 'dialog[open] button')
   await click(edit, '.history button')
   await until(() => evalPage(`!!document.querySelector('.git-references [role=alert]')`))

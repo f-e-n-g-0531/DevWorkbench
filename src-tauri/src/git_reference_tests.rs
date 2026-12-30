@@ -540,6 +540,33 @@ fn reference_folder_preferences_bound_names_depth_and_total_size() {
 }
 
 #[test]
+fn history_search_keeps_patterns_literal_and_respects_paths() {
+    let f = Fixture::new();
+    let path = "literal[1].txt";
+    fs::write(f.repo.join(path), "update\n").unwrap();
+    let body = "--all [ticket].*";
+    git(&f.repo, &["commit", "-am", "subject", "-m", body]);
+    git(&f.repo, &["commit", "--allow-empty", "-m", body]);
+    let search = |query| {
+        f.workbench
+            .reference_history(&f.id, 0, Some(path), None, Some(&query))
+    };
+    let json = r#"{"field":"message","text":" --ALL [ticket].* "}"#;
+    let message = serde_json::from_str::<GitHistorySearch>(json).unwrap();
+    let found = search(message).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].message.starts_with("subject"));
+    let author = GitHistorySearch::Author("FIXTURE".into());
+    assert_eq!(search(author).unwrap().len(), 2);
+    let wrong_field = GitHistorySearch::Message("FIXTURE".into());
+    assert!(search(wrong_field).unwrap().is_empty());
+    for invalid in ["", "  ", "x\ny", "x\ry", "\0", &"x".repeat(257)] {
+        let query = GitHistorySearch::Message(invalid.into());
+        assert!(query.argument().is_err());
+    }
+}
+
+#[test]
 fn combined_history_pages_after_git_has_deduplicated_ancestors() {
     let f = Fixture::new();
     let repo = f.workbench.repository(&f.id).unwrap();
@@ -565,18 +592,26 @@ fn combined_history_pages_after_git_has_deduplicated_ancestors() {
             revision: git(&f.repo, &["rev-parse", "refs/heads/long"]),
         },
     ];
-    let page = |offset| {
+    let scope = Some(branches.as_slice());
+    let page = |offset, search| {
         f.workbench
-            .reference_history(&f.id, offset, None, Some(&branches))
+            .reference_history(&f.id, offset, None, scope, search)
             .unwrap()
     };
-    let first = page(0);
+    let base = GitHistorySearch::Message("BASE".into());
+    let author = GitHistorySearch::Author("fixture@".into());
+    let first = page(0, None);
     assert_eq!(first.len(), 100);
     assert_eq!(first[0].id, branches[1].revision);
     assert!(first.iter().all(|item| item.id != f.head));
-    let last = page(100);
+    let last = page(100, None);
     assert_eq!(last.len(), 1);
     assert_eq!(last[0].id, f.head);
+    let found = page(0, Some(&base));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, f.head);
+    assert!(page(100, Some(&base)).is_empty());
+    assert_eq!(page(100, Some(&author))[0].id, f.head);
 }
 
 #[test]
@@ -597,7 +632,7 @@ fn branch_history_unions_tips_and_rechecks_shared_tips_on_every_page() {
     let selected = [local.clone(), source, remote.clone()];
     let page = |offset, branches: &[Upstream]| {
         f.workbench
-            .reference_history(&f.id, offset, None, Some(branches))
+            .reference_history(&f.id, offset, None, Some(branches), None)
     };
     let items = page(0, &selected).unwrap();
     let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
@@ -609,7 +644,7 @@ fn branch_history_unions_tips_and_rechecks_shared_tips_on_every_page() {
     let path = Some("literal[1].txt");
     let files = f
         .workbench
-        .reference_history(&f.id, 0, path, Some(&selected))
+        .reference_history(&f.id, 0, path, Some(&selected), None)
         .unwrap();
     assert_eq!(files.len(), 2);
     assert_eq!(files[0].id, remote.revision);
@@ -648,12 +683,13 @@ fn branch_pin_is_repository_scoped_and_history_uses_selected_object() {
     let remote = Some(std::slice::from_ref(&upstream));
     let history = f
         .workbench
-        .reference_history(&f.id, 0, None, local)
+        .reference_history(&f.id, 0, None, local, None)
         .unwrap();
     assert_eq!(history.len(), 1);
+    let path = Some("literal[1].txt");
     let history = f
         .workbench
-        .reference_history(&f.id, 0, Some("literal[1].txt"), remote)
+        .reference_history(&f.id, 0, path, remote, None)
         .unwrap();
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].id, upstream.revision);
@@ -702,7 +738,7 @@ fn branch_pin_is_repository_scoped_and_history_uses_selected_object() {
         &f.repo,
         &["update-ref", &upstream.name, &f.head, &upstream.revision],
     );
-    let stale = f.workbench.reference_history(&f.id, 0, None, remote);
+    let stale = f.workbench.reference_history(&f.id, 0, None, remote, None);
     assert!(stale.is_err());
     assert!(
         f.workbench
