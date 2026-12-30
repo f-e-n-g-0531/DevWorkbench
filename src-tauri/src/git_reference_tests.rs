@@ -109,7 +109,13 @@ fn worktrees_report_registered_paths_heads_and_locks() {
     );
     git(
         &f.repo,
-        &["worktree", "lock", "--reason", "keep for review", "../linked"],
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "keep for review",
+            "../linked",
+        ],
     );
     git(
         &f.repo,
