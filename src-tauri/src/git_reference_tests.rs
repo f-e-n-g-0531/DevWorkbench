@@ -219,7 +219,10 @@ fn remote_config_rejects_tracking_scope_nonliteral_addresses_and_hidden_credenti
         serde_json::to_string(&f.workbench.git_remote_configuration(&f.id).unwrap()).unwrap();
     assert!(listed.contains("redacted"));
     assert!(!listed.contains("fixture-user"));
-    assert_eq!(git(&f.repo, &["rev-parse", &remote.name]), remote.revision);
+    assert_eq!(
+        git(&f.repo, &["rev-parse", &remote.name]),
+        remote.revision
+    );
     assert_eq!(
         git(&f.repo, &["rev-parse", "refs/remotes/orphan/extra"]),
         f.head
@@ -259,9 +262,7 @@ fn reference_list_reports_local_tracking_distances_without_affecting_pin_approva
     let list = || f.workbench.git_references(&f.id).unwrap();
     let references = list();
     let find = |name: &str| references.iter().find(|item| item.name == name).unwrap();
-    let known = |ahead: u32, behind: u32| {
-        serde_json::json!({"status": "known", "ahead": ahead, "behind": behind})
-    };
+    let known = |ahead: u32, behind: u32| serde_json::json!({"status": "known", "ahead": ahead, "behind": behind});
     let check = |name: &str, upstream: &str, distance: serde_json::Value| {
         let item = find(name);
         assert_eq!(item.upstream, upstream, "{name}");
@@ -299,7 +300,10 @@ fn reference_list_reports_local_tracking_distances_without_affecting_pin_approva
         },
         pinned: true,
     });
-    git(&f.repo, &["update-ref", "refs/remotes/fixture/ahead", &local]);
+    git(
+        &f.repo,
+        &["update-ref", "refs/remotes/fixture/ahead", &local],
+    );
     f.workbench.execute_write(&approval.id).unwrap();
     let pinned = list()
         .into_iter()
@@ -324,7 +328,11 @@ fn unrecognized_tracking_output_has_no_fabricated_distance() {
         "unexpected",
     ] {
         let distance = GitUpstreamDistance::from_git("refs/remotes/fixture/topic", tracking);
-        assert_eq!(serde_json::to_value(distance).unwrap(), unknown, "{tracking}");
+        assert_eq!(
+            serde_json::to_value(distance).unwrap(),
+            unknown,
+            "{tracking}"
+        );
     }
     let distance = GitUpstreamDistance::from_git("", "ahead 1");
     assert_eq!(serde_json::to_value(distance).unwrap(), unknown);
@@ -638,7 +646,10 @@ fn branch_pin_is_repository_scoped_and_history_uses_selected_object() {
     };
     let local = Some(std::slice::from_ref(&main));
     let remote = Some(std::slice::from_ref(&upstream));
-    let history = f.workbench.reference_history(&f.id, 0, None, local).unwrap();
+    let history = f
+        .workbench
+        .reference_history(&f.id, 0, None, local)
+        .unwrap();
     assert_eq!(history.len(), 1);
     let history = f
         .workbench

@@ -199,7 +199,10 @@ impl GitUpstreamDistance {
             (true, "") => None,
             (true, _) => Some(Self::Unknown),
             // Git leaves the tracking field empty when the tracked tips are in sync.
-            (false, "") => Some(Self::Known { ahead: 0, behind: 0 }),
+            (false, "") => Some(Self::Known {
+                ahead: 0,
+                behind: 0,
+            }),
             (false, "gone") => Some(Self::Gone),
             (false, _) => Some(Self::parse_counts(tracking).unwrap_or(Self::Unknown)),
         }
