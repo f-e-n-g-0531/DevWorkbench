@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type BranchReference, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
-  type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo, type GitHistorySearch } from './protocol'
+  type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo, type GitHistorySearch, type StashTarget } from './protocol'
 import { DiffView } from './DiffView'
 import { DirectoryPicker } from './DirectoryPicker'
 import { GitCreationPanel, gitCreationLogLabel, gitCreationTitle } from './GitCreationPanel'
@@ -227,13 +227,14 @@ export function App() {
   const [filePreview, setFilePreview] = useState(false)
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [historyScope, setHistoryScope] = useState<{
-    id: string; path?: string; branches?: BranchReference[]; search?: GitHistorySearch; direct?: boolean
+    id: string; path?: string; branches?: BranchReference[]; search?: GitHistorySearch; direct?: boolean; stash?: StashTarget
   }>()
   const directHistory = historyScope?.id === repoId && historyScope.direct
   const historySearch = historyScope?.id === repoId ? historyScope.search : undefined
   const [searchMode, setSearchMode] = useState<GitHistorySearch['field'] | 'loaded'>('message')
   const historyPath = historyScope?.id === repoId ? historyScope.path : undefined
   const historyBranches = historyScope?.id === repoId ? historyScope.branches : undefined
+  const historyStash = historyScope?.id === repoId ? historyScope.stash : undefined
   const [rebaseBase, setRebaseBase] = useState('')
   const [revision, setRevision] = useState<HistoryItem | null>(null)
   const [offset, setOffset] = useState<number | null>(0)
@@ -264,6 +265,8 @@ export function App() {
       'The Git operation has unresolved conflicts. Resolve and stage the files, or review an abort': 'Git 操作因冲突暂停。请解决并暂存冲突文件，或审阅中止操作。',
       'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping': '此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。',
       'The selected branch changed or is symbolic': '所选分支已变化或是符号引用，请重新选择分支。',
+      'The selected Git stash changed': '所选贮藏已变化，请重新选择。',
+      'The Git stash list changed. Reload it and try again': '贮藏列表已变化，请重新打开列表后选择。',
       'Too many hidden branches': '最多可隐藏 4096 个分支。',
       'Invalid settings': '无法读取已保存的设置。',
       'Choose the target Git working tree': '请选择要导入偏好的 Git 工作树。',
@@ -430,13 +433,13 @@ export function App() {
     if (!repoId || pane !== 'history' || offset === null) return
     let live = true
     const scope = historyScope?.id === repoId ? historyScope : undefined
-    void api.history(repoId, offset, scope?.path, scope?.branches, scope?.search).then(
+    void api.history(repoId, offset, scope?.path, scope?.branches, scope?.search, scope?.stash).then(
       items => {
         if (live) setHistory(previous => offset === 0 ? items : [...previous.slice(0, offset), ...items])
       },
       reason => {
         if (!live) return
-        if (scope?.branches) {
+        if (scope?.branches || scope?.stash) {
           setHistory([])
           setOffset(null) // Require an explicit selection before restarting at page one.
         }
@@ -614,6 +617,8 @@ export function App() {
     const epoch = repositoryEpoch.current
     const type = approval.action.type
     const changesHistory = type === 'gitHistory' || type === 'startGitRebase' || type === 'finishGitOperation'
+    const changesStashes = type === 'stashSelected' || type === 'stashAll' || type === 'popStash' ||
+      type === 'dropStash' || type === 'renameStash'
     const updatesSvnCopy = type === 'svnUpdateWorkingCopy' || type === 'svnSwitch'
     setBusy(true)
     setApproval(null)
@@ -627,6 +632,11 @@ export function App() {
       setSource(null)
       setDiff(null)
       if (changesHistory || updatesSvnCopy) setOffset(0)
+      if (changesStashes && !historyPath && !historyBranches) {
+        setHistory([])
+        setOffset(0)
+        setHistoryScope(previous => ({ ...previous, id: repoId }))
+      }
       if (updatesSvnCopy) {
         setPane('changes')
         setHistory([])
@@ -695,7 +705,7 @@ export function App() {
     if (offset === null || (!query && !historySearch)) return
     setHistory([])
     setOffset(0)
-    setHistoryScope({ id: repoId, path: historyPath, branches: historyBranches, search: query, direct: directHistory })
+    setHistoryScope({ id: repoId, path: historyPath, branches: historyBranches, search: query, direct: directHistory, stash: historyStash })
   }
 
   async function setBranchHidden(branch: BranchReference, hidden: boolean) {
@@ -723,12 +733,21 @@ export function App() {
 
   function showHistory(path?: string, branches?: BranchReference[], direct = false) {
     setSearch('')
-    if (path !== historyPath || branches !== historyBranches || historySearch) {
+    if (path !== historyPath || branches !== historyBranches || historySearch || historyStash) {
       setHistory([])
       setOffset(0)
       setHistoryScope({ id: repoId, path, branches, direct })
     }
     setMenu('')
+    setPane('history')
+  }
+
+  function showStashHistory({ entry, revision, subject, snapshot }: StashTarget) {
+    setSearch('')
+    setHistory([])
+    setOffset(0)
+    setHistoryScope({ id: repoId, direct: true, stash: { entry, revision, subject, snapshot } })
+    setModal(null)
     setPane('history')
   }
 
@@ -783,7 +802,7 @@ export function App() {
   }
   const searchLabel = field === 'loaded' ? t('搜索已加载提交', 'Search loaded history')
     : field === 'author' ? t('搜索作者或邮箱', 'Search author or email')
-      : historyPath ? t('搜索提交消息', 'Search commit messages')
+      : historyPath || historyStash ? t('搜索提交消息', 'Search commit messages')
         : t('搜索消息、提交 ID 或标签', 'Search messages, commit IDs or tags')
   const revisionLookup = history.length === 1 && history[0]?.revision_lookup
   const visibleHistory = field !== 'loaded' ? history : history.filter(item =>
@@ -1039,20 +1058,26 @@ export function App() {
               </div>}
               {offset === null && historyBranches && <p role="status">{t('所选分支已变化、已隐藏或无法核实。请重新选择分支或查看全部提交。',
                 'Selected branches changed, are hidden or could not be verified. Select branches again or view all history.')}</p>}
-              {(historyPath || historyBranches) && <div className="actions compact history-scope">
+              {(historyPath || historyBranches || historyStash) && <div className="actions compact history-scope">
                 {historyPath && <code>{historyPath}</code>}
+                {historyStash && <>
+                  <code title={historyStash.revision}>{`stash@{${historyStash.entry}} · ${historyStash.subject}`}</code>
+                  <button onClick={() => setModal('gitStashes')}>{t('选择贮藏…', 'Select stash…')}</button>
+                </>}
                 {historyBranches?.map(item => <code key={item.name} title={item.revision}>{item.name}</code>)}
                 {historyBranches && <button onClick={() => setModal('gitRefs')}>{t('选择分支…', 'Select branches…')}</button>}
                 <button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
               </div>}
               {visibleHistory.map(item => <div className="history-row" key={item.id}>
-                <div><code>{item.id.slice(0, 12)}</code> <span>{item.author}</span></div>
+                <div><code>{item.id.slice(0, 12)}</code> <span>{item.author}</span>
+                  {item.stash && <code>{` stash@{${item.stash.entry}}`}</code>}</div>
                 <strong title={item.message}>{item.message.split('\n')[0]}</strong>
                 <small>{item.date}</small>
                 <div className="actions compact">
                   <button onClick={() => setBase(item.id)} aria-pressed={base === item.id}>{t('设为基线 A', 'Set base A')}</button>
                   <button onClick={() => setTarget(item.id)} aria-pressed={target === item.id}>{t('设为目标 B', 'Set target B')}</button>
-                  {repo?.kind === 'git' && <>
+                  {item.stash && <button onClick={() => { if (item.stash) showStashHistory(item.stash) }}>{t('查看贮藏历史', 'View stash history')}</button>}
+                  {repo?.kind === 'git' && !item.stash && <>
                     <button onClick={() => prepareHistory('cherryPick', item.id)}>{t('拣选…', 'Cherry-pick…')}</button>
                     <button onClick={() => prepareHistory('revertCommit', item.id)}>{t('反转提交…', 'Revert commit…')}</button>
                     <button onClick={() => prepareHistory('resetSoft', item.id)}>{t('软重置…', 'Soft reset…')}</button>
@@ -1300,7 +1325,7 @@ export function App() {
       <GitStashes key={repo.id} id={repo.id} t={t} canStashAll={Boolean(status.version && status.changes.length &&
         !status.changes.some(change => change.conflicted))} paths={!staged.length && selection.every(path =>
         trackedWorking.some(change => change.path === path && change.worktree === 'M' && !change.conflicted))
-        ? selection : []} onPrepare={action => void prepare(action)} onCompare={(base, target) => {
+        ? selection : []} onPrepare={action => void prepare(action)} onHistory={showStashHistory} onCompare={(base, target) => {
           setBase(base); setTarget(target); setSource({ type: 'compare', base, target }); setFilePreview(false); close()
         }}/>
     </Dialog>}

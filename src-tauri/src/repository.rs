@@ -188,6 +188,8 @@ pub struct HistoryItem {
     pub date: String,
     pub message: String,
     pub revision_lookup: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stash: Option<GitStash>,
 }
 
 #[derive(Serialize)]
@@ -1789,6 +1791,7 @@ impl Workbench {
         Ok(GitHistoryRoots::Tips(tips))
     }
 
+    #[cfg(test)]
     pub fn reference_history(
         &self,
         id: &str,
@@ -1797,6 +1800,18 @@ impl Workbench {
         branches: Option<&[Upstream]>,
         search: Option<&GitHistorySearch>,
     ) -> Result<Vec<HistoryItem>> {
+        self.scoped_history(id, offset, path, branches, search, None)
+    }
+
+    pub fn scoped_history(
+        &self,
+        id: &str,
+        offset: usize,
+        path: Option<&str>,
+        branches: Option<&[Upstream]>,
+        search: Option<&GitHistorySearch>,
+        stash: Option<&StashTarget>,
+    ) -> Result<Vec<HistoryItem>> {
         let repo = self.repository(id)?;
         if offset >= 1_000 || !offset.is_multiple_of(100) {
             return Err("History page is out of range".into());
@@ -1804,70 +1819,40 @@ impl Workbench {
         if let Some(path) = path {
             checked_repository_path(&repo, path, true)?;
         }
+        if stash.is_some() && (repo.item.kind != Kind::Git || path.is_some() || branches.is_some()) {
+            return Err("Choose one Git stash or another history scope".into());
+        }
         match repo.item.kind {
             Kind::Git => {
                 let pattern = search.map(GitHistorySearch::argument).transpose()?;
-                // Path history is always a literal, scoped search, never a repository jump.
-                let lookup = match (path, search) {
-                    (None, Some(GitHistorySearch::Message(text))) => Some(text.trim()),
+                let lookup = match (path, stash, search) {
+                    (None, None, Some(GitHistorySearch::Message(text))) => Some(text.trim()),
                     _ => None,
                 };
-                let skip = format!("--skip={offset}");
-                let mut args = vec![
-                    "log",
-                    "--no-show-signature",
-                    "--no-decorate",
-                    "--no-notes",
-                    "-z",
-                    "--format=%H%x00%an%x00%aI%x00%B",
-                ];
-                // Keep the command line bounded even for repositories with thousands of tips.
-                let roots = self.history_roots(&repo, branches, lookup)?;
-                let (mut tips, revision_lookup) = match roots {
-                    GitHistoryRoots::Revision(id) => {
-                        if offset != 0 {
-                            return Ok(Vec::new());
-                        }
-                        args.extend(["--no-walk", "-1"]);
-                        (id, true)
-                    }
-                    GitHistoryRoots::Tips(tips) => {
-                        args.extend(["--topo-order", "-n", "100", &skip]);
-                        if let Some(pattern) = pattern.as_deref() {
-                            args.extend(["--fixed-strings", "--regexp-ignore-case", pattern]);
-                        }
-                        (tips, false)
-                    }
+                let (roots, entries) = if let Some(stash) = stash {
+                    let log = git_stash::stash_log(&repo)?;
+                    let selected = self.checked_stash(&repo, stash, &log)?;
+                    (GitHistoryRoots::Tips(selected.base.clone()), vec![selected])
+                } else {
+                    let roots = self.history_roots(&repo, branches, lookup)?;
+                    let entries = if path.is_none()
+                        && branches.is_none()
+                        && matches!(&roots, GitHistoryRoots::Tips(_))
+                    {
+                        self.read_git_stashes(&repo, &git_stash::stash_log(&repo)?)?
+                    } else {
+                        Vec::new()
+                    };
+                    (roots, entries)
                 };
-                if tips.is_empty() {
-                    return Ok(Vec::new());
-                }
-                tips.push('\n');
-                args.extend(["--stdin", "--"]);
-                if let Some(path) = path {
-                    args.push(path);
-                }
-                let mut command = self.history_command(&repo)?;
-                command.args(args);
-                let raw = output_with_input(command, MAX_STATUS, Some(Zeroizing::new(tips)))?;
-                let mut fields: Vec<_> = utf8(&raw)?.split('\0').collect();
-                if fields.last() == Some(&"") {
-                    fields.pop();
-                }
-                let (groups, remainder) = fields.as_chunks::<4>();
-                if !remainder.is_empty() {
-                    return Err("Unexpected Git history format".into());
-                }
-                Ok(groups
-                    .iter()
-                    .map(|parts| HistoryItem {
-                        id: parts[0].into(),
-                        author: parts[1].into(),
-                        date: parts[2].into(),
-                        message: parts[3].trim_end().into(),
-                        revision_lookup,
-                    })
-                    .collect())
+                let mut seen = BTreeSet::new();
+                let stashes = entries
+                    .into_iter()
+                    .filter(|item| search.is_none_or(|search| item.matches_history(search)))
+                    .filter(|item| seen.insert(item.target.revision.clone()))
+                    .map(GitStash::history_item)
+                    .collect();
+                self.git_history_page(&repo, offset, path, pattern.as_deref(), roots, stashes)
             }
             Kind::Svn => {
                 if search.is_some() {
@@ -1898,10 +1883,104 @@ impl Workbench {
                         date: item.date.unwrap_or_default(),
                         message: item.msg.unwrap_or_default(),
                         revision_lookup: false,
+                        stash: None,
                     })
                     .collect())
             }
         }
+    }
+
+    fn git_history_page(
+        &self,
+        repo: &ScopedRepository,
+        offset: usize,
+        path: Option<&str>,
+        pattern: Option<&str>,
+        roots: GitHistoryRoots,
+        mut stashes: Vec<HistoryItem>,
+    ) -> Result<Vec<HistoryItem>> {
+        const DETAILS: &str = "--format=%H%x00%an%x00%aI%x00%B";
+        let revision_lookup = matches!(&roots, GitHistoryRoots::Revision(_));
+        if revision_lookup && offset != 0 {
+            return Ok(Vec::new());
+        }
+        let (tips, traversal) = match roots {
+            GitHistoryRoots::Revision(id) => (id, vec!["--no-walk", "-1"]),
+            GitHistoryRoots::Tips(tips) => {
+                let mut walk = vec!["--topo-order"];
+                if let Some(pattern) = pattern {
+                    walk.extend(["--fixed-strings", "--regexp-ignore-case", pattern]);
+                }
+                (tips, walk)
+            }
+        };
+        if tips.is_empty() {
+            return Ok(stashes.into_iter().skip(offset).collect());
+        }
+        let log = |input: String, format: &str, options: &[&str]| {
+            let mut command = self.history_command(repo)?;
+            command
+                .args([
+                    "log",
+                    "--no-show-signature",
+                    "--no-decorate",
+                    "--no-notes",
+                    "-z",
+                    format,
+                ])
+                .args(options)
+                .args(["--stdin", "--"])
+                .args(path);
+            output_with_input(command, MAX_STATUS, Some(Zeroizing::new(input + "\n")))
+        };
+        let raw = if stashes.is_empty() {
+            let skip = format!("--skip={offset}");
+            let mut options = traversal;
+            if !revision_lookup {
+                options.extend(["-n", "100", &skip]);
+            }
+            log(tips, DETAILS, &options)?
+        } else {
+            // Stashes can also be reachable through a branch or tag. Page the merged
+            // list by ID before asking Git for commit bodies, even on later pages.
+            let count = (offset + 100).to_string();
+            let mut options = traversal;
+            options.extend(["-n", &count]);
+            let ids = log(tips, "--format=%H", &options)?;
+            let seen: BTreeSet<_> = stashes.iter().map(|item| item.id.as_str()).collect();
+            let mut page_ids = Vec::new();
+            for id in utf8(&ids)?.split_terminator('\0') {
+                validate_git_revision(id)?;
+                if !seen.contains(id) {
+                    page_ids.push(id);
+                }
+            }
+            let skip = offset.saturating_sub(stashes.len());
+            drop(stashes.drain(..offset.min(stashes.len())));
+            let page: Vec<_> = page_ids
+                .into_iter()
+                .skip(skip)
+                .take(100 - stashes.len())
+                .collect();
+            if page.is_empty() {
+                return Ok(stashes);
+            }
+            log(page.join("\n"), DETAILS, &["--no-walk=unsorted"])?
+        };
+        let fields: Vec<_> = utf8(&raw)?.split_terminator('\0').collect();
+        let (groups, remainder) = fields.as_chunks::<4>();
+        if !remainder.is_empty() {
+            return Err("Unexpected Git history format".into());
+        }
+        stashes.extend(groups.iter().map(|parts| HistoryItem {
+            id: parts[0].into(),
+            author: parts[1].into(),
+            date: parts[2].into(),
+            message: parts[3].trim_end().into(),
+            revision_lookup,
+            stash: None,
+        }));
+        Ok(stashes)
     }
 
     pub fn revision_details(

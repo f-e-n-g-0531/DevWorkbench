@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { referenceRows } from './referenceTree'
 import { api, type BranchReference, type ConflictSide, type GitOperationKind, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource,
-  type SvnChangelist, type SvnWorkingCopyPlan } from './protocol'
+  type StashTarget, type SvnChangelist, type SvnWorkingCopyPlan } from './protocol'
 import { PathRow } from './PathRow'
 import { FilePreviewSide } from './FilePreviewView'
 
@@ -268,9 +268,10 @@ export function IgnoredPaths({ id, t }: { id: string; t: Translate }) {
   </div>
 }
 
-export function GitStashes({ id, t, paths, canStashAll, onPrepare, onCompare }: {
+export function GitStashes({ id, t, paths, canStashAll, onPrepare, onCompare, onHistory }: {
   id: string; t: Translate; paths: string[]; canStashAll: boolean; onPrepare: (action: WriteAction) => void
   onCompare: (base: string, target: string) => void
+  onHistory: (stash: StashTarget) => void
 }) {
   const [items, setItems] = useState<Awaited<ReturnType<typeof api.gitStashes>> | null>(null)
   const [error, setError] = useState('')
@@ -306,6 +307,7 @@ export function GitStashes({ id, t, paths, canStashAll, onPrepare, onCompare }: 
         'If staged changes differ from the stashed working tree, apply to keep the entry or enable Restore index before popping.')}</p>
       <div className="dialog-actions">
         <button onClick={() => onCompare(selected.base, selected.revision)}>{t('查看差异', 'View diff')}</button>
+        <button onClick={() => onHistory(selected)}>{t('查看贮藏历史', 'View stash history')}</button>
         <button onClick={() => onPrepare({ type: 'applyStash', stash: selected, restoreIndex })}>{t('应用…', 'Apply…')}</button>
         <button onClick={() => onPrepare({ type: 'popStash', stash: selected, restoreIndex })}>{t('弹出…', 'Pop…')}</button>
         <button onClick={() => onPrepare({ type: 'dropStash', stash: selected })}>{t('删除…', 'Drop…')}</button>

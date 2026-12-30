@@ -140,6 +140,20 @@ try {
     console.log(`${language} ${theme} ${actionType}: confirmation, ${cancel ? 'cancel' : 'execute'}, contrast ${contrast.toFixed(2)}:1`)
 
     const t = (zh, en) => language === 'zh-CN' ? zh : en
+    await evalPage('window.stashHistoryFixture = true')
+    await click(t('全部提交', 'History'))
+    const stashRow = '.history .history-row:first-child'
+    await until(() => evalPage(`document.querySelector('${stashRow}')?.textContent.includes('stash@{0}')`))
+    assert.equal(await evalPage(`document.querySelector('${stashRow}').textContent.includes(${JSON.stringify(t('硬重置…', 'Hard reset…'))})`), false)
+    await click(t('查看贮藏历史', 'View stash history'), `${stashRow} button`)
+    await until(() => evalPage(`window.smokeCalls.filter(([m]) => m === 'repository_history').at(-1)?.[1].stash?.entry === 0`))
+    assert.deepEqual(await evalPage(`window.smokeCalls.filter(([m]) => m === 'repository_history').at(-1)[1]`),
+      { id: 'fixture-repo', offset: 0, stash: { entry: 0, revision: 'b'.repeat(40),
+        snapshot: 'c'.repeat(64), subject: 'fixture stash' } })
+    await evalPage('window.stashHistoryFixture = false')
+    await click(t('全部提交', 'All history'), '.history-scope button')
+    await click(t('版本变更', 'Changes'))
+
     await click(t('设置', 'Settings'))
     await click(t('导入旧报告副本…', 'Import legacy report copy…'))
     await until(() => evalPage(`document.querySelector('.picker-location')?.innerText.includes('C:/copy')`))
@@ -232,6 +246,8 @@ function mock(theme, language) {
       untracked: false, conflicted: false })
     const status = { branch: 'main', version: 'a'.repeat(40),
       changes: [change('working.txt'), change('src/示例.txt'), change('src/extra.txt'), change('index.txt', true)] }
+    const stash = { entry: 0, revision: 'b'.repeat(40), base: status.version,
+      snapshot: 'c'.repeat(64), subject: 'fixture stash' }
     if (method === 'preferences') return { theme, language }
     if (method === 'workspace_state') return { current: { id: 'ws', path: 'C:/fixture', availability: 'available', depth: 1 },
       repositories: [repository, svn], recent: [], scanLimited: false }
@@ -283,8 +299,14 @@ function mock(theme, language) {
         author: 'fixture', date: '2026-01-01', message: `Combined ${args.offset + index}`,
       }))
     }
-    if (method === 'repository_history') return [{ id: args.id === svn.id ? '42' : status.version,
-      author: 'fixture', date: '2026-01-01', message: 'Fixture history' }]
+    if (method === 'repository_history') {
+      const history = [{ id: args.id === svn.id ? '42' : status.version,
+        author: 'fixture', date: '2026-01-01', message: 'Fixture history' }]
+      if (window.stashHistoryFixture && args.id === repository.id && !args.path) {
+        history.unshift({ id: stash.revision, author: 'fixture', date: '2026-01-01', message: stash.subject, stash })
+      }
+      return history
+    }
     if (method === 'revision_details') return { parents: [], files: [{ path: 'old/previous.txt', action: 'M' }] }
     if (method === 'repository_diff') return { text: 'fixture diff', encoding: 'UTF-8' }
     if (method === 'browse_directory') return { id: 'copy', location: 'C:/copy', entries: [], hasParent: false, truncated: false }
@@ -299,8 +321,7 @@ function mock(theme, language) {
         item: i ? `task-${i}` : 'current.md', bytes: i ? 0 : 550000, sha256: 'd'.repeat(64) })).slice(args.offset)
     }
     if (method === 'legacy_report') return { text: '<em>plain text</em>', truncated: true }
-    if (method === 'git_stashes') return [{ entry: 0, revision: 'b'.repeat(40), base: status.version,
-      snapshot: 'c'.repeat(64), subject: 'fixture stash' }]
+    if (method === 'git_stashes') return [stash]
     if (method === 'prepare_write' && args.action.type === 'svnUpdateWorkingCopy') {
       return new Promise((resolve, reject) => {
         window.finishReview = fail => {

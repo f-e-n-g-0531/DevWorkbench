@@ -29,6 +29,39 @@ pub struct GitStash {
     index: String,
     #[serde(skip)]
     untracked: Option<String>,
+    #[serde(skip)]
+    author: String,
+    #[serde(skip)]
+    email: String,
+    #[serde(skip)]
+    date: String,
+    #[serde(skip)]
+    message: String,
+}
+
+impl GitStash {
+    pub(super) fn matches_history(&self, search: &GitHistorySearch) -> bool {
+        match search {
+            GitHistorySearch::Author(text) => format!("{} <{}>", self.author, self.email)
+                .to_lowercase()
+                .contains(&text.trim().to_lowercase()),
+            GitHistorySearch::Message(text) => self
+                .message
+                .to_lowercase()
+                .contains(&text.trim().to_lowercase()),
+        }
+    }
+
+    pub(super) fn history_item(mut self) -> HistoryItem {
+        HistoryItem {
+            id: self.target.revision.clone(),
+            author: std::mem::take(&mut self.author),
+            date: std::mem::take(&mut self.date),
+            message: std::mem::take(&mut self.message),
+            revision_lookup: false,
+            stash: Some(self),
+        }
+    }
 }
 
 impl WriteAction {
@@ -54,26 +87,34 @@ impl Workbench {
         self.read_git_stashes(&repo, &log)
     }
 
-    fn read_git_stashes(&self, repo: &ScopedRepository, log: &[u8]) -> Result<Vec<GitStash>> {
-        let raw = self.git(
-            repo,
-            &[
-                "stash",
-                "list",
-                "-z",
-                "-n",
-                "100",
-                "--format=%H%x00%P%x00%gs",
-            ],
-            MAX_TEXT,
-        )?;
+    pub(super) fn read_git_stashes(
+        &self,
+        repo: &ScopedRepository,
+        log: &[u8],
+    ) -> Result<Vec<GitStash>> {
+        if log.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut command = self.history_command(repo)?;
+        command.args([
+            "stash",
+            "list",
+            "-z",
+            "-n",
+            "100",
+            "--no-show-signature",
+            "--no-decorate",
+            "--no-notes",
+            "--format=%H%x00%P%x00%gs%x00%an%x00%ae%x00%aI%x00%s",
+        ]);
+        let raw = output(command, MAX_TEXT)?;
         if stash_log(repo)? != log {
             return Err("The Git stash list changed. Reload it and try again".into());
         }
         let lines = reflog_lines(log)?;
         let snapshot = stash_snapshot(repo, log);
         let fields: Vec<_> = utf8(&raw)?.split_terminator('\0').collect();
-        let (entries, remaining) = fields.as_chunks::<3>();
+        let (entries, remaining) = fields.as_chunks::<7>();
         if !remaining.is_empty() || entries.len() != lines.len().min(STASH_LIMIT) {
             return Err("Invalid Git stash list".into());
         }
@@ -81,7 +122,8 @@ impl Workbench {
             .iter()
             .zip(lines.iter().rev())
             .enumerate()
-            .map(|(entry, ([revision, parents, subject], line))| {
+            .map(|(entry, (fields, line))| {
+                let [revision, parents, subject, author, email, date, message] = fields;
                 let parents: Vec<_> = parents.split_ascii_whitespace().collect();
                 let (base, index, untracked) = match parents.as_slice() {
                     [base, index] => (*base, *index, None),
@@ -107,12 +149,16 @@ impl Workbench {
                     base: base.into(),
                     index: index.into(),
                     untracked: untracked.map(str::to_owned),
+                    author: (*author).into(),
+                    email: (*email).into(),
+                    date: (*date).into(),
+                    message: (*message).into(),
                 })
             })
             .collect()
     }
 
-    fn checked_stash(
+    pub(super) fn checked_stash(
         &self,
         repo: &ScopedRepository,
         target: &StashTarget,

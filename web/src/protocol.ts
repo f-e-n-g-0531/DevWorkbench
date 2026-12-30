@@ -51,7 +51,9 @@ export interface ChangeSet {
   changes: Change[]; version: string; branch: string
   gitOperation?: GitOperationState; gitOperationError?: string
 }
-export interface HistoryItem { id: string; author: string; date: string; message: string; revision_lookup: boolean }
+export interface HistoryItem {
+  id: string; author: string; date: string; message: string; revision_lookup: boolean; stash?: GitStash
+}
 export interface GitHistorySearch { field: 'message' | 'author'; text: string }
 export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
 export type RefKind = 'branch' | 'tag'
@@ -322,8 +324,8 @@ export const api = {
   svnList: (id: string, location?: SvnRemotePath) => invoke<SvnListing>('svn_list', { id, location }),
   svnFilePreview: (id: string, location: SvnRemotePath, encoding: TextEncoding) =>
     invoke<FilePreview>('svn_file_preview', { id, location, encoding }),
-  history: (id: string, offset: number, path?: string, branches?: BranchReference[], search?: GitHistorySearch) =>
-    invoke<HistoryItem[]>('repository_history', { id, offset, path, search,
+  history: (id: string, offset: number, path?: string, branches?: BranchReference[], search?: GitHistorySearch, stash?: StashTarget) =>
+    invoke<HistoryItem[]>('repository_history', { id, offset, path, search, stash,
       ...(branches?.length === 1 ? { branch: branches[0] } : { branches }) }),
   revisionDetails: (id: string, revision: string, parent?: string) =>
     invoke<RevisionDetails>('revision_details', { id, revision, parent }),

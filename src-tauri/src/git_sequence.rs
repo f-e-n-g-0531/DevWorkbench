@@ -564,6 +564,7 @@ impl Workbench {
             date: (*date).into(),
             message: (*message).into(),
             revision_lookup: false,
+            stash: None,
         })
     }
 

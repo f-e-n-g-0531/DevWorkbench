@@ -387,6 +387,7 @@ async fn svn_file_preview(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn repository_history(
     state: State<'_, Arc<Workbench>>,
     id: String,
@@ -395,6 +396,7 @@ async fn repository_history(
     branch: Option<Upstream>,
     branches: Option<Vec<Upstream>>,
     search: Option<repository::GitHistorySearch>,
+    stash: Option<repository::StashTarget>,
 ) -> Result<Vec<HistoryItem>> {
     run_local(state, move |workbench| {
         let selected = match (branch, branches) {
@@ -402,12 +404,13 @@ async fn repository_history(
             (Some(single), None) => Some(vec![single]),
             (None, multiple) => multiple,
         };
-        workbench.reference_history(
+        workbench.scoped_history(
             &id,
             offset,
             path.as_deref(),
             selected.as_deref(),
             search.as_ref(),
+            stash.as_ref(),
         )
     })
     .await

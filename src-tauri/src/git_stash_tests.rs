@@ -84,6 +84,90 @@ fn git(repo: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn history_merges_stashes_in_reflog_order_before_paging_and_preserves_scopes() {
+    let f = Fixture::new();
+    let head = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    f.stash("older ticket", "tracked1.txt");
+    let older = f.target(0);
+    f.stash("newer ticket", "tracked1.txt");
+    let newer = f.target(0);
+    f.git(&["tag", "has-stash", &older.revision]);
+    f.git(&["stash", "store", "-m", "duplicate", &newer.revision]);
+    let newest = f.target(0);
+
+    let repo = f.workbench.repository(&f.id).unwrap();
+    let entry = concat!(
+        "commit refs/heads/long\n",
+        "committer Fixture <fixture@invalid.local> 1700000000 +0000\n",
+        "data 1\nx\n"
+    );
+    let mut input = format!("{entry}from {head}\n\n");
+    input.push_str(&format!("{entry}\n").repeat(98));
+    input.push_str("done\n");
+    let mut command = f.workbench.git_command(&repo).unwrap();
+    command.args(["fast-import", "--quiet"]);
+    output_with_input(command, MAX_TEXT, Some(Zeroizing::new(input))).unwrap();
+
+    let history = |offset, search| f.workbench.reference_history(&f.id, offset, None, None, search);
+    let mut rows = history(0, None).unwrap();
+    assert_eq!(rows.len(), 100);
+    let second = history(100, None).unwrap();
+    assert!(history(200, None).unwrap().is_empty());
+    assert_eq!(second.len(), 3); // Includes the tagged stash's index commit.
+    rows.extend(second);
+    assert_eq!(rows[0].id, newer.revision);
+    assert_eq!(rows[0].stash.as_ref().unwrap().target.entry, 0);
+    assert_eq!(rows[1].id, older.revision);
+    assert!(rows[2..].iter().all(|row| row.stash.is_none()));
+    let ids: BTreeSet<_> = rows.iter().map(|row| &row.id).collect();
+    assert_eq!(ids.len(), rows.len());
+
+    let message = GitHistorySearch::Message("NEWER TICKET".into());
+    let found = history(0, Some(&message)).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, newer.revision);
+    let author = GitHistorySearch::Author("FIXTURE@".into());
+    assert_eq!(history(0, Some(&author)).unwrap()[0].id, newer.revision);
+    let lookup = GitHistorySearch::Message("has-stash".into());
+    let exact = history(0, Some(&lookup)).unwrap();
+    assert_eq!(exact.len(), 1);
+    assert!(exact[0].revision_lookup);
+    assert!(exact[0].stash.is_none());
+
+    let main = Upstream {
+        name: "refs/heads/main".into(),
+        revision: head.clone(),
+    };
+    let long = Upstream {
+        name: "refs/heads/long".into(),
+        revision: f.git(&["rev-parse", "long"]).trim().into(),
+    };
+    for selected in [&[main.clone()][..], &[main, long][..]] {
+        let rows = f
+            .workbench
+            .reference_history(&f.id, 0, None, Some(selected), None)
+            .unwrap();
+        assert!(rows.iter().all(|row| row.stash.is_none()));
+    }
+    let by_path = f
+        .workbench
+        .history(&f.id, 0, Some("tracked1.txt"))
+        .unwrap();
+    assert!(by_path.iter().all(|row| row.stash.is_none()));
+
+    let stash_history = |stash| {
+        f.workbench
+            .scoped_history(&f.id, 0, None, None, None, Some(stash))
+    };
+    let scoped = stash_history(&newest).unwrap();
+    assert_eq!(scoped.len(), 2);
+    assert_eq!(scoped[0].id, newer.revision);
+    assert_eq!(scoped[1].id, head);
+    f.stash("another entry", "tracked1.txt");
+    assert!(stash_history(&newest).is_err());
+}
+
+#[test]
 fn stash_apply_rename_pop_and_drop_preserve_the_other_entries() {
     let f = Fixture::new();
     f.stash("oldest", "removed.txt");
