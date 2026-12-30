@@ -11,7 +11,7 @@ import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnChangelists, SvnProperties, SvnUpdates, SvnWorkingCopyReview, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, GitWorktrees, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnChangelists, SvnProperties, SvnUpdates, SvnWorkingCopyReview, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 import { reconcileHistoryBranches } from './referenceTree'
 
@@ -19,7 +19,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'gitInit' | 'gitClone' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnLists' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'gitInit' | 'gitClone' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'gitWorktrees' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnLists' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -922,6 +922,7 @@ export function App() {
               }}>{t('查看文件属性与锁…', 'Inspect file properties and lock…')}</button>
             </>}
             {repo.kind === 'git' && <>
+              <button onClick={() => { setMenu(''); setModal('gitWorktrees') }}>{t('查看工作树…', 'View worktrees…')}</button>
               <button onClick={() => { setMenu(''); setModal('gitStashes') }}>{t('贮藏…', 'Stashes…')}</button>
               <button onClick={() => { setMenu(''); setModal('gitHeadLog') }}>{t('HEAD 引用日志与恢复…', 'HEAD reflog and recovery…')}</button>
               <button disabled={busy || !working.length} onClick={() => { setMenu(''); void prepare({ type: 'stage', paths: working.map(change => change.path) }) }}>{t('暂存全部待暂存文件…', 'Stage all working changes…')}</button>
@@ -1315,6 +1316,9 @@ export function App() {
     </Dialog>}
     {modal === 'svnRemoteStatus' && repo?.kind === 'svn' && <Dialog title={t('远端更新', 'Incoming changes')} onClose={close} closeLabel={cancelLabel}>
       <SvnUpdates key={repo.id} id={repo.id} t={t} busy={busy} onPrepare={action => void prepare(action)}/>
+    </Dialog>}
+    {modal === 'gitWorktrees' && repo?.kind === 'git' && <Dialog title={t('查看工作树', 'View worktrees')} onClose={close} closeLabel={cancelLabel}>
+      <GitWorktrees key={repo.id} id={repo.id} t={t}/>
     </Dialog>}
     {modal === 'gitHeadLog' && repo?.kind === 'git' && <Dialog title={t('HEAD 引用日志与恢复', 'HEAD reflog and recovery')} onClose={close} closeLabel={cancelLabel}>
       <GitHeadLog key={repo.id} id={repo.id} t={t} onPrepare={action => void prepare(action)}/>

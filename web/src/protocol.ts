@@ -126,6 +126,9 @@ interface GitConflictEditor {
 }
 export interface StashTarget { entry: number; revision: string; subject: string; snapshot: string }
 export interface GitStash extends StashTarget { base: string }
+export interface GitWorktree {
+  path: string; branch: string | null; revision: string | null; lock: string | null; main: boolean
+}
 export interface RestoreHistoricalFileAction {
   type: 'restoreHistoricalFile'; path: string; source: string; sha256: string
 }
@@ -307,6 +310,7 @@ export const api = {
   gitRemoteConfiguration: (id: string) => invoke<GitRemoteConfiguration>('git_remote_configuration', { id }),
   gitRemoteStatus: (id: string) => invoke<GitRemoteStatus>('git_remote_status', { id }),
   gitStashes: (id: string) => invoke<GitStash[]>('git_stashes', { id }),
+  gitWorktrees: (id: string) => invoke<GitWorktree[]>('git_worktrees', { id }),
   gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
   gitConflictPreview: (id: string, path: string, side: ConflictSide) =>
     invoke<{ object: string; file: FileSide } | null>('git_conflict_preview', { id, path, side }),

@@ -17,8 +17,8 @@ use std::{path::PathBuf, sync::Arc};
 
 use repository::{
     ChangeSet, ConflictSide, Diff, DiffSource, GitConflictEditor, GitHeadMovement, GitReference,
-    GitRemoteConfiguration, GitRemoteStatus, GitStash, HistoryItem, IgnoredPaths, RevisionDetails,
-    SvnPathInfo, Upstream, WriteAction, WriteApproval,
+    GitRemoteConfiguration, GitRemoteStatus, GitStash, GitWorktree, HistoryItem, IgnoredPaths,
+    RevisionDetails, SvnPathInfo, Upstream, WriteAction, WriteApproval,
 };
 use tauri::{Manager, State, WindowEvent};
 use workspace::{
@@ -244,6 +244,11 @@ async fn git_remote_configuration(
 #[tauri::command]
 async fn git_stashes(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitStash>> {
     run_local(state, move |workbench| workbench.git_stashes(&id)).await
+}
+
+#[tauri::command]
+async fn git_worktrees(state: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<GitWorktree>> {
+    run_local(state, move |workbench| workbench.git_worktrees(&id)).await
 }
 
 #[tauri::command]
@@ -810,6 +815,7 @@ pub fn run() {
             save_git_reference_folders,
             git_remote_configuration,
             git_stashes,
+            git_worktrees,
             git_head_log,
             git_conflict_preview,
             git_conflict_editor,

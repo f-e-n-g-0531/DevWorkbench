@@ -41,6 +41,10 @@ pub use git_remote_config::{GitRemoteConfiguration, RemoteConfigEdit};
 mod git_stash;
 pub use git_stash::{GitStash, StashTarget};
 
+#[path = "git_worktrees.rs"]
+mod git_worktrees;
+pub use git_worktrees::GitWorktree;
+
 #[path = "git_conflict.rs"]
 mod git_conflict;
 use git_conflict::{ConflictStages, ConflictWritePreview};

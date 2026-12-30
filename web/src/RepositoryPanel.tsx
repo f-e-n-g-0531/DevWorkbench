@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { referenceRows } from './referenceTree'
 import { api, type BranchReference, type ConflictSide, type GitOperationKind, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource,
-  type StashTarget, type SvnChangelist, type SvnWorkingCopyPlan } from './protocol'
+  type GitWorktree, type StashTarget, type SvnChangelist, type SvnWorkingCopyPlan } from './protocol'
 import { PathRow } from './PathRow'
 import { FilePreviewSide } from './FilePreviewView'
 
@@ -344,6 +344,34 @@ export function GitStashes({ id, t, paths, canStashAll, onPrepare, onCompare, on
       </fieldset>
     </form>}
   </div>
+}
+
+export function GitWorktrees({ id, t }: Pick<Common, 'id' | 't'>) {
+  const [items, setItems] = useState<GitWorktree[]>()
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    let current = true
+    void api.gitWorktrees(id).then(
+      data => { if (current) setItems(data) },
+      () => { if (current) setError(true) },
+    )
+    return () => { current = false }
+  }, [id])
+  if (error) return <p className="error-text" role="alert">{t('无法读取 Git 工作树登记。', 'Could not read the Git worktree registry.')}</p>
+  if (!items) return <p role="status">{t('正在读取…', 'Reading…')}</p>
+  return <ul className="repository-panel git-worktrees">
+    {items.map((item, index) => <li key={item.path + '/' + index}>
+      <code className="worktree-path"><bdi>{item.path}</bdi></code>
+      <div>
+        {item.main ? t('主工作树', 'Main worktree') : t('附加工作树', 'Linked worktree')}
+        {' · '}
+        {item.branch ? <bdi>{item.branch}</bdi> : <>{t('分离 HEAD', 'Detached HEAD')} <code>{item.revision}</code></>}
+      </div>
+      {item.lock !== null && <div>
+        {t('已锁定', 'Locked')}{item.lock && <> · <bdi>{item.lock}</bdi></>}
+      </div>}
+    </li>)}
+  </ul>
 }
 
 export function GitHeadLog({ id, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'>) {

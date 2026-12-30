@@ -201,6 +201,10 @@ fieldset label, fieldset button { margin-right: 10px; }
 .repository-panel { padding: 10px; overflow: auto; max-height: 73dvh; }
 .repository-panel .scroll-list { max-height: 31dvh; overflow: auto; padding: 6px; border: 1px solid var(--border); }
 .repository-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.git-worktrees { margin: 0; list-style: none; overflow-wrap: anywhere; }
+.git-worktrees li { padding: 8px; }
+.git-worktrees li + li { border-top: 1px solid var(--border); }
+.worktree-path { display: block; white-space: pre-wrap; }
 .stash-panel fieldset { min-width: 0; margin: 0 0 10px; border: 1px solid var(--border); }
 .stash-panel select { width: 100%; }
 .stash-panel .dialog-actions { flex-wrap: wrap; }

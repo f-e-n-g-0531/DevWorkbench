@@ -30,6 +30,7 @@
     "allow-save-git-reference-folders",
     "allow-git-remote-configuration",
     "allow-git-stashes",
+    "allow-git-worktrees",
     "allow-git-head-log",
     "allow-git-conflict-preview",
     "allow-git-conflict-editor",

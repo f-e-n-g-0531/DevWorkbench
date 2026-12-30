@@ -100,6 +100,78 @@ fn git(path: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn worktrees_report_registered_paths_heads_and_locks() {
+    let f = Fixture::new();
+    assert_eq!(f.workbench.git_worktrees(&f.id).unwrap().len(), 1);
+    git(
+        &f.repo,
+        &["worktree", "add", "-b", "linked/topic", "../linked"],
+    );
+    git(
+        &f.repo,
+        &["worktree", "lock", "--reason", "keep for review", "../linked"],
+    );
+    git(
+        &f.repo,
+        &["worktree", "add", "--detach", "../detached", &f.head],
+    );
+    let registry = f.repo.join(".git/worktrees");
+    fs::remove_dir_all(f.root.path().join("detached")).unwrap();
+    fs::write(
+        registry.join("detached/gitdir"),
+        "../../../../detached/.git\n",
+    )
+    .unwrap();
+    fs::write(registry.join("detached/locked"), "").unwrap();
+    fs::create_dir(registry.join("incomplete")).unwrap();
+
+    let items = serde_json::to_value(f.workbench.git_worktrees(&f.id).unwrap()).unwrap();
+    let items = items.as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["main"], true);
+    assert_eq!(items[0]["branch"], "main");
+    assert!(items[0]["lock"].is_null());
+    assert_eq!(items[1]["main"], false);
+    assert_eq!(items[1]["revision"].as_str(), Some(f.head.as_str()));
+    assert_eq!(items[1]["lock"], "");
+    let root = display_path(&fs::canonicalize(f.root.path()).unwrap());
+    assert_eq!(
+        Path::new(items[1]["path"].as_str().unwrap()),
+        Path::new(&root).join("detached").as_path()
+    );
+    assert_eq!(items[2]["branch"], "linked/topic");
+    assert_eq!(items[2]["lock"], "keep for review");
+}
+
+#[test]
+fn worktrees_reject_linked_and_invalid_registry_metadata() {
+    let f = Fixture::new();
+    let registry = f.repo.join(".git/worktrees");
+    let admin = registry.join("unsafe");
+    fs::create_dir_all(&admin).unwrap();
+    let unapproved = f.root.path().join("unapproved");
+    fs::write(&unapproved, "../work/.git\n").unwrap();
+    fs::hard_link(&unapproved, admin.join("gitdir")).unwrap();
+    assert!(f.workbench.git_worktrees(&f.id).is_err());
+    fs::remove_file(admin.join("gitdir")).unwrap();
+    fs::write(admin.join("gitdir"), "../../../other/control\n").unwrap();
+    assert!(f.workbench.git_worktrees(&f.id).is_err());
+    fs::write(admin.join("gitdir"), "../../../other/.git\n").unwrap();
+    fs::write(admin.join("HEAD"), "invalid HEAD\n").unwrap();
+    assert!(f.workbench.git_worktrees(&f.id).is_err());
+    #[cfg(unix)]
+    {
+        let external = f.root.path().join("external-registry-entry");
+        fs::create_dir(&external).unwrap();
+        fs::write(external.join("gitdir"), "../../../other/.git\n").unwrap();
+        fs::write(external.join("HEAD"), &f.head).unwrap();
+        fs::rename(&admin, f.root.path().join("old-entry")).unwrap();
+        std::os::unix::fs::symlink(&external, &admin).unwrap();
+        assert!(f.workbench.git_worktrees(&f.id).is_err());
+    }
+}
+
+#[test]
 fn remote_config_edits_only_selected_section_and_rejects_stale_approval() {
     let f = Fixture::new();
     f.apply(f.remote_add("keep"));

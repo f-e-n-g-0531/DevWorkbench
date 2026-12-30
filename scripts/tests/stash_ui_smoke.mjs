@@ -140,6 +140,19 @@ try {
     console.log(`${language} ${theme} ${actionType}: confirmation, ${cancel ? 'cancel' : 'execute'}, contrast ${contrast.toFixed(2)}:1`)
 
     const t = (zh, en) => language === 'zh-CN' ? zh : en
+    await click('Git')
+    await click(t('查看工作树…', 'View worktrees…'))
+    await until(async () => await dialogName() === t('查看工作树', 'View worktrees') &&
+      await evalPage("document.querySelectorAll('.git-worktrees li').length === 2"))
+    const worktrees = await evalPage("Array.from(document.querySelectorAll('.git-worktrees li'), row => row.innerText)")
+    assert(worktrees[0].includes('C:/fixture/repo') && worktrees[0].includes(t('主工作树', 'Main worktree')) && worktrees[0].includes('main'))
+    assert(worktrees[1].includes('C:/other/worktree') && worktrees[1].includes(t('分离 HEAD', 'Detached HEAD')) &&
+      worktrees[1].includes('b'.repeat(40)) && worktrees[1].includes(t('已锁定', 'Locked')) && worktrees[1].includes('keep for review'))
+    assert.deepEqual(await evalPage("window.smokeCalls.filter(([method]) => method === 'git_worktrees')"),
+      [['git_worktrees', { id: 'fixture-repo' }]])
+    await evalPage("document.querySelector('dialog[open] > header button').click()")
+    await until(async () => !(await dialogName()))
+
     await evalPage('window.stashHistoryFixture = true')
     await click(t('全部提交', 'History'))
     const stashRow = '.history .history-row'
@@ -325,6 +338,10 @@ function mock(theme, language) {
     }
     if (method === 'legacy_report') return { text: '<em>plain text</em>', truncated: true }
     if (method === 'git_stashes') return [stash]
+    if (method === 'git_worktrees') return [
+      { path: repository.path, branch: 'main', revision: null, lock: null, main: true },
+      { path: 'C:/other/worktree', branch: null, revision: stash.revision, lock: 'keep for review', main: false },
+    ]
     if (method === 'prepare_write' && args.action.type === 'svnUpdateWorkingCopy') {
       return new Promise((resolve, reject) => {
         window.finishReview = fail => {

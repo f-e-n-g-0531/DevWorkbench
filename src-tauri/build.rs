@@ -28,6 +28,7 @@ fn main() {
         "save_git_reference_folders",
         "git_remote_configuration",
         "git_stashes",
+        "git_worktrees",
         "git_head_log",
         "git_conflict_preview",
         "git_conflict_editor",
