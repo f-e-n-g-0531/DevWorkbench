@@ -29,6 +29,11 @@ pub use git_remote_config::{GitRemoteConfiguration, RemoteConfigEdit};
 mod git_stash;
 pub use git_stash::{GitStash, StashTarget};
 
+#[path = "git_conflict.rs"]
+mod git_conflict;
+use git_conflict::{ConflictStages, ConflictWritePreview};
+pub use git_conflict::{GitConflictEditor, GitConflictResolution};
+
 #[cfg(test)]
 #[path = "git_reference_tests.rs"]
 mod git_reference_tests;
@@ -232,6 +237,11 @@ pub enum WriteAction {
         side: ConflictSide,
         object: String,
     },
+    ResolveGitConflict {
+        path: String,
+        snapshot: String,
+        resolution: GitConflictResolution,
+    },
     StopTracking {
         paths: Vec<String>,
     },
@@ -363,7 +373,7 @@ pub enum LineOperation {
     Restore,
 }
 
-#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ConflictSide {
     Base,
@@ -372,14 +382,6 @@ pub enum ConflictSide {
 }
 
 impl ConflictSide {
-    fn stage(self) -> &'static str {
-        match self {
-            Self::Base => "1",
-            Self::Ours => "2",
-            Self::Theirs => "3",
-        }
-    }
-
     fn worktree_option(self) -> Result<&'static str> {
         match self {
             Self::Base => Err("Choose the current or incoming side".into()),
@@ -411,6 +413,7 @@ impl WriteAction {
             Self::RestoreWorktree { .. } => "restoreWorktree",
             Self::RestoreHistoricalFile { .. } => "restoreHistoricalFile",
             Self::ChooseConflictSide { .. } => "chooseConflictSide",
+            Self::ResolveGitConflict { .. } => "resolveGitConflict",
             Self::StopTracking { .. } => "stopTracking",
             Self::StashSelected { .. } => "stashSelected",
             Self::StashAll { .. } => "stashAll",
@@ -466,6 +469,7 @@ impl WriteAction {
             | Self::Amend { paths, .. } => paths,
             Self::RestoreHistoricalFile { path, .. }
             | Self::ChooseConflictSide { path, .. }
+            | Self::ResolveGitConflict { path, .. }
             | Self::SvnReverseFile { path, .. } => std::slice::from_ref(path),
             Self::CreateReference { .. }
             | Self::StashAll { .. }
@@ -508,6 +512,8 @@ pub struct WriteApproval {
     pub branch: String,
     pub patch: Option<String>,
     pub affected_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflict: Option<ConflictWritePreview>,
 }
 
 pub(crate) struct ApprovedWrite {
@@ -1759,6 +1765,11 @@ impl Workbench {
         path: &str,
         side: ConflictSide,
     ) -> Result<Option<String>> {
+        let stages = self.git_conflict_stages(repo, path)?;
+        Ok(stages.get(side).map(|stage| stage.object.clone()))
+    }
+
+    fn git_conflict_stages(&self, repo: &ScopedRepository, path: &str) -> Result<ConflictStages> {
         if repo.item.kind != Kind::Git {
             return Err("Choose a Git repository".into());
         }
@@ -1767,25 +1778,23 @@ impl Workbench {
         if entries.is_empty() {
             return Err("The selected file no longer has a Git conflict".into());
         }
-        let mut selected = None;
+        let mut stages = ConflictStages::default();
         for entry in utf8(&entries)?.split_terminator('\0') {
             let (header, actual) = entry.split_once('\t').ok_or("Invalid Git conflict entry")?;
             let fields: Vec<_> = header.split_ascii_whitespace().collect();
-            let ["100644" | "100755", object, stage] = fields.as_slice() else {
+            let [mode @ ("100644" | "100755"), object, stage] = fields.as_slice() else {
                 return Err(
                     "Conflicts involving links, submodules, or special entries are unavailable"
                         .into(),
                 );
             };
-            if actual != path || !matches!(*stage, "1" | "2" | "3") {
-                return Err("Git returned a different conflict path or stage".into());
+            if actual != path {
+                return Err("Git returned a different conflict path".into());
             }
             validate_git_revision(object)?;
-            if *stage == side.stage() && selected.replace((*object).into()).is_some() {
-                return Err("Git returned duplicate conflict entries".into());
-            }
+            stages.insert(stage, object, mode)?;
         }
-        Ok(selected)
+        Ok(stages)
     }
 
     pub(crate) fn diff_bytes(&self, id: &str, source: &DiffSource) -> Result<Vec<u8>> {
@@ -1938,17 +1947,19 @@ impl Workbench {
             .map_err(|_| "Workbench state is unavailable")?;
         let repo = self.repository(id)?;
         let status = self.read_status(&repo)?;
-        let (fingerprint, affected_paths) =
-            if let WriteAction::GitSync { operation, state } = &action {
-                self.git_sync_plan(&repo, *operation, state)?
-            } else if action.manages_stash() {
-                self.stash_plan(&repo, &status, &action)?
-            } else {
-                (
-                    self.fingerprint(&repo, &status, &action)?,
-                    self.branch_switch_paths(&repo, &status, &action)?,
-                )
-            };
+        let conflict = self.conflict_write_plan(&repo, &status, &action)?;
+        let (fingerprint, affected_paths) = if let Some(plan) = &conflict {
+            (plan.fingerprint, action.paths().to_vec())
+        } else if let WriteAction::GitSync { operation, state } = &action {
+            self.git_sync_plan(&repo, *operation, state)?
+        } else if action.manages_stash() {
+            self.stash_plan(&repo, &status, &action)?
+        } else {
+            (
+                self.fingerprint(&repo, &status, &action)?,
+                self.branch_switch_paths(&repo, &status, &action)?,
+            )
+        };
         let svn_account_revision = if repo.item.kind == Kind::Svn {
             self.svn_account_revision(&repo)?
         } else {
@@ -1965,6 +1976,7 @@ impl Workbench {
             branch: status.branch,
             patch: patch.as_deref().map(|bytes| decode(bytes).text),
             affected_paths,
+            conflict: conflict.map(|plan| plan.preview),
         };
         let mut pending = self
             .approvals
@@ -2014,18 +2026,28 @@ impl Workbench {
             return Err("The SVN account changed. Review the operation again".into());
         }
         let status = self.read_status(&repo)?;
-        let (fingerprint, stash_paths) = if approved.action.manages_stash() {
-            self.stash_plan(&repo, &status, &approved.action)?
-        } else {
-            (
-                self.fingerprint(&repo, &status, &approved.action)?,
-                Vec::new(),
-            )
-        };
+        let (fingerprint, stash_paths) =
+            if let Some(plan) = self.conflict_write_plan(&repo, &status, &approved.action)? {
+                (plan.fingerprint, Vec::new())
+            } else if approved.action.manages_stash() {
+                self.stash_plan(&repo, &status, &approved.action)?
+            } else {
+                (
+                    self.fingerprint(&repo, &status, &approved.action)?,
+                    Vec::new(),
+                )
+            };
         if fingerprint != approved.fingerprint {
             return Err("The repository changed. Review the selection again".into());
         }
-        let result = if approved.action.manages_stash() {
+        let result = if let WriteAction::ResolveGitConflict {
+            path,
+            snapshot,
+            resolution,
+        } = &approved.action
+        {
+            self.execute_conflict_write(&repo, path, snapshot, resolution)
+        } else if approved.action.manages_stash() {
             self.execute_stash(&repo, &approved.action, &stash_paths)
         } else if let Some(patch) = approved.patch {
             if self.selection_patch(&repo, &approved.action)?.as_ref() != Some(&patch) {

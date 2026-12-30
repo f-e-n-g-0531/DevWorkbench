@@ -84,11 +84,19 @@ export type FileContent = { kind: 'text'; text: string; encoding: string }
 export interface FileSide { bytes: number; sha256: string; content: FileContent }
 export interface FilePreview { sides: [FileSide | null, FileSide | null] }
 export type ConflictSide = 'base' | 'ours' | 'theirs'
+type ConflictTextFormat = { encoding: string; lineEnding: string }
+type ConflictResolution = { type: 'edit'; text: string } | { type: 'delete'; side: Exclude<ConflictSide, 'base'> }
+interface GitConflictEditor {
+  snapshot: string; workingSha256: string | null
+  editable: { text: string; format: ConflictTextFormat } | null
+  deletedSide: Exclude<ConflictSide, 'base'> | null
+}
 export interface StashTarget { entry: number; revision: string; subject: string; snapshot: string }
 export interface GitStash extends StashTarget { base: string }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
   | { type: 'restoreHistoricalFile'; path: string; source: string; sha256: string }
   | { type: 'chooseConflictSide'; path: string; side: Exclude<ConflictSide, 'base'>; object: string }
+  | { type: 'resolveGitConflict'; path: string; snapshot: string; resolution: ConflictResolution }
   | { type: 'stashSelected'; paths: string[]; message: string }
   | { type: 'stashAll'; message: string; includeUntracked: boolean }
   | { type: 'applyStash' | 'popStash'; stash: StashTarget; restoreIndex: boolean }
@@ -116,6 +124,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
   id: string; repositoryId: string; repository: string; action: WriteAction; version: string; branch: string; patch: string | null; affectedPaths: string[]
+  conflict?: { workingSha256: string; format: ConflictTextFormat | null }
 }
 export interface Operation { time: number; kind: Kind; action: string; succeeded: boolean }
 export interface Capture {
@@ -193,6 +202,7 @@ export const api = {
   gitHeadLog: (id: string) => invoke<{ revision: string; selector: string; action: string }[]>('git_head_log', { id }),
   gitConflictPreview: (id: string, path: string, side: ConflictSide) =>
     invoke<{ object: string; file: FileSide } | null>('git_conflict_preview', { id, path, side }),
+  gitConflictEditor: (id: string, path: string) => invoke<GitConflictEditor>('git_conflict_editor', { id, path }),
   gitTree: (id: string, revision: string, directory: string) => invoke<GitTreeListing>('git_tree', { id, revision, directory }),
   gitTreePreview: (id: string, revision: string, path: string) => invoke<FileSide>('git_tree_preview', { id, revision, path }),
   gitFileBlame: (id: string, revision: string, path: string) =>

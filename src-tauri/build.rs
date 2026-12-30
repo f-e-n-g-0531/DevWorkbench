@@ -21,6 +21,7 @@ fn main() {
         "git_stashes",
         "git_head_log",
         "git_conflict_preview",
+        "git_conflict_editor",
         "git_tree",
         "git_tree_preview",
         "git_file_blame",

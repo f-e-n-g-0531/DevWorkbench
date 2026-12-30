@@ -277,11 +277,15 @@ export function GitHeadLog({ id, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPr
   </div>
 }
 
-export function GitConflict({ id, path, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPrepare'> & { path: string }) {
+export function GitConflict({ id, path, t, onPrepare, busy }: Pick<Common, 'id' | 't' | 'onPrepare'> & { path: string; busy: boolean }) {
   const [side, setSide] = useState<ConflictSide>('ours')
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.gitConflictPreview>>>()
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [editor, setEditor] = useState<Awaited<ReturnType<typeof api.gitConflictEditor>>>()
+  const [editorError, setEditorError] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState('')
   const labels = { base: t('共同基线', 'Common base'), ours: t('当前侧', 'Current side'), theirs: t('传入侧', 'Incoming side') }
   useEffect(() => {
     let current = true
@@ -291,23 +295,52 @@ export function GitConflict({ id, path, t, onPrepare }: Pick<Common, 'id' | 't' 
     )
     return () => { current = false }
   }, [id, path, side])
+  useEffect(() => {
+    let current = true
+    void api.gitConflictEditor(id, path).then(data => {
+      if (current) { setEditor(data); setText(data.editable?.text ?? '') }
+    }, reason => { if (current) setEditorError(String(reason)) })
+    return () => { current = false }
+  }, [id, path])
+  const editable = editor?.editable
   return <div className="repository-panel">
     <p><code>{path}</code></p>
     <div className="actions">
       {(Object.keys(labels) as ConflictSide[]).map(option =>
-        <button key={option} disabled={loading} aria-pressed={option === side} onClick={() => {
+        <button key={option} disabled={busy || loading} aria-pressed={!editing && option === side} onClick={() => {
+          setEditing(false)
           if (option === side) return
           setError(''); setPreview(undefined); setLoading(true); setSide(option)
         }}>{labels[option]}</button>)}
+      {editable && <button disabled={busy} aria-pressed={editing} onClick={() => setEditing(true)}>{t('编辑工作文件', 'Edit working file')}</button>}
     </div>
-    {loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
-    {error && <p className="error-text" role="alert">{error}</p>}
-    {preview !== undefined && <FilePreviewSide side={preview?.file ?? null} title={labels[side]} t={t}/>}
-    {preview && side !== 'base' && <div className="dialog-actions">
-      <button onClick={() => onPrepare({ type: 'chooseConflictSide', path, side, object: preview.object })}>
+    {editorError && <p className="error-text" role="alert">{editorError}</p>}
+    {editor && !editable && <p>{editor.workingSha256 === null
+      ? t('工作文件已不存在。可以单独暂存该路径，记录删除。', 'The working file is absent. Stage this path separately to record the deletion.')
+      : t('此工作文件的编码或换行格式不支持安全编辑。', 'The working file encoding or line endings prevent safe editing.')}</p>}
+    {!editing && loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
+    {!editing && error && <p className="error-text" role="alert">{error}</p>}
+    {!editing && preview !== undefined && <FilePreviewSide side={preview?.file ?? null} title={labels[side]} t={t}/>}
+    {!editing && preview && side !== 'base' && <div className="dialog-actions">
+      <button disabled={busy} onClick={() => onPrepare({ type: 'chooseConflictSide', path, side, object: preview.object })}>
         {t('核对所选版本…', 'Review selected side…')}
       </button>
     </div>}
+    {!editing && editor && editor.workingSha256 && editor.deletedSide === side && <div className="dialog-actions">
+      <button disabled={busy} onClick={() => onPrepare({ type: 'resolveGitConflict', path, snapshot: editor.snapshot,
+        resolution: { type: 'delete', side } })}>{t('核对删除工作文件…', 'Review working-file deletion…')}</button>
+    </div>}
+    {editing && editable && editor && <>
+      <label className="field">{t('工作文件内容', 'Working file content')}
+        <textarea className="conflict-editor" rows={12} spellCheck={false} maxLength={2 * 1024 * 1024}
+          value={text} onChange={event => setText(event.target.value)}/>
+      </label>
+      <p>{editable.format.encoding} · {editable.format.lineEnding}</p>
+      <p>{t('保存只写入工作区。核对结果后，请单独暂存该文件以解决冲突。', 'Saving writes to the working tree. Review the result and stage the file separately to resolve the conflict.')}</p>
+      <div className="dialog-actions"><button disabled={busy || text === editable.text}
+        onClick={() => onPrepare({ type: 'resolveGitConflict', path, snapshot: editor.snapshot, resolution: { type: 'edit', text } })}>
+        {t('核对编辑结果…', 'Review edited result…')}</button></div>
+    </>}
   </div>
 }
 

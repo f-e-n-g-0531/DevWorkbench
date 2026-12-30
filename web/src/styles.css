@@ -204,3 +204,4 @@ fieldset label, fieldset button { margin-right: 10px; }
 .image-comparison { display: grid; place-items: start center; overflow: auto; isolation: isolate; }
 .image-comparison img { grid-area: 1 / 1; max-width: 100%; height: auto; }
 .approved-patch { max-height: 40vh; overflow: auto; white-space: pre; }
+.conflict-editor { width: 100%; resize: vertical; font-family: var(--mono, monospace); }
