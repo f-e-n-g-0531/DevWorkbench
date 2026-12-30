@@ -216,6 +216,7 @@ try {
 function mock(theme, language) {
   window.smokeCalls = []
   let referenceFolders = []
+  const hiddenBranches = new Set()
   window.copiedPaths = []
   Object.defineProperty(navigator, 'clipboard', { value: {
     async writeText(text) {
@@ -244,6 +245,13 @@ function mock(theme, language) {
       referenceFolders = [...args.folders]
       return
     }
+    if (method === 'set_git_branch_hidden' && args.id === repository.id) {
+      if (window.holdVisibility) await new Promise(resolve => { window.releaseVisibility = resolve })
+      if (window.failVisibility) throw new Error('The selected branch changed or is symbolic')
+      if (args.hidden) hiddenBranches.add(args.branch.name)
+      else hiddenBranches.delete(args.branch.name)
+      return
+    }
     if (method === 'git_references' && args.id === repository.id) return [
       ['refs/heads/main', 'a', 'refs/remotes/origin/main', { status: 'known', ahead: 2, behind: 0 }],
       ['refs/heads/feature/login', 'b', 'refs/remotes/origin/feature/login', { status: 'known', ahead: 2, behind: 3 }],
@@ -257,7 +265,7 @@ function mock(theme, language) {
       ['refs/heads/tracking/unknown', 'a', 'refs/remotes/origin/unknown', { status: 'unknown' }],
     ].map(([name, hash, upstream = '', upstream_distance = null]) => ({
       name, revision: hash.repeat(40), pinned: name === 'refs/heads/main', upstream, upstream_distance,
-      symbolic: name.endsWith('/HEAD'), annotated: false,
+      symbolic: name.endsWith('/HEAD'), annotated: false, hidden: hiddenBranches.has(name),
     }))
     if (method === 'svn_changelists' && args.id === svn.id) return [
       { name: '<review> & verify', paths: ['src/clean & 说明.txt', 'svn.txt'] },
@@ -478,6 +486,73 @@ async function checkReferences({ t, click, evalPage, send }) {
   assert.deepEqual(await evalPage(scope), [])
   assert.equal(await evalPage(`${writes}.length`), 2)
   await evalPage('window.movedBranch = false')
+
+  const hide = t('从历史隐藏', 'Hide from history')
+  const show = t('取消隐藏', 'Unhide')
+  const visibility = '.git-references .branch-visibility'
+  const label = `document.querySelector('${visibility}')?.textContent`
+  const lastWrite = `window.smokeCalls.filter(([m]) => m === 'set_git_branch_hidden').at(-1)[1]`
+  const focusLocal = async () => {
+    await filter(local)
+    await until(() => evalPage(`${names}.length === 1 && ${names}[0] === '${local}'`))
+  }
+  await open()
+  await filter('login')
+  await until(() => evalPage(`${checkboxes}.length === 2`))
+  for (const index of [0, 1]) {
+    await evalPage(`${checkboxes}[${index}].click()`)
+    await until(() => evalPage(`${checkboxes}[${index}].checked`))
+  }
+  await click(submit, '.history-selection button')
+  await until(() => evalPage(`${count} === 100`))
+  await click(t('作者', 'Author'), '.history-search button')
+  await enterSearch('fixture@')
+  await submitSearch()
+  await until(() => evalPage(`${lastHistory}.search?.text === 'fixture@' && ${count} === 100`))
+  await click(t('加载更多', 'Load more'), '.history > button')
+  await until(() => evalPage(`${count} === 200`))
+  await click(edit, '.history button')
+  await until(() => evalPage(`!!document.querySelector('${visibility}')`))
+  await focusLocal()
+  await evalPage('window.holdVisibility = true')
+  await click(hide, visibility)
+  await until(() => evalPage(`!!window.releaseVisibility && document.querySelector('dialog[open] > header button').disabled`))
+  assert.equal(await evalPage(`${checkboxes}[0].disabled && ${checkboxes}[0].checked`), true)
+  await evalPage('window.holdVisibility = false; window.releaseVisibility()')
+  await until(() => evalPage(`${label} === ${JSON.stringify(show)} && ${count} === 1`))
+  assert.deepEqual(await evalPage(lastWrite), { id: 'fixture-repo', branch: branches[0], hidden: true })
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branch: branches[1], search })
+  assert.deepEqual(await evalPage(checked), [false])
+  await close()
+  await open()
+  await focusLocal()
+  assert.equal(await evalPage(label), show)
+  await evalPage('window.failVisibility = true')
+  await evalPage(`${checkboxes}[0].click()`)
+  await until(() => evalPage(`document.querySelector('dialog[open] .error-text')?.textContent === ${JSON.stringify(message)}`))
+  await click(t('确定', 'OK'), 'dialog[open] .dialog-actions button')
+  await until(() => evalPage(`document.querySelectorAll('dialog[open]').length === 1`))
+  assert.deepEqual(await evalPage(checked), [false])
+  assert.equal(await evalPage(label), show)
+  await evalPage('window.failVisibility = false')
+  await evalPage(`${checkboxes}[0].click()`)
+  await until(() => evalPage(`${checkboxes}[0].checked && ${label} === ${JSON.stringify(hide)}`))
+  assert.deepEqual(await evalPage(lastWrite), { id: 'fixture-repo', branch: branches[0], hidden: false })
+  await click(hide, visibility)
+  await until(() => evalPage(`${label} === ${JSON.stringify(show)}`))
+  await click(t('分支历史', 'Branch history'), '.git-references .reference-row button')
+  await until(() => evalPage(`${lastHistory}.branch?.name === '${local}'`))
+  await open()
+  await focusLocal()
+  assert.equal(await evalPage(label), show)
+  assert.deepEqual(await evalPage(checked), [false])
+  await click(show, visibility)
+  await until(() => evalPage(`${label} === ${JSON.stringify(hide)}`))
+  assert.deepEqual(await evalPage(checked), [false])
+  await close()
+  await click(t('全部提交', 'All history'), '.history button')
+  await until(() => evalPage(`${scope}.length === 0`))
+  assert.equal(await evalPage(`${writes}.length`), 2)
   await click(t('版本变更', 'Changes'), '.toolbar button')
 }
 

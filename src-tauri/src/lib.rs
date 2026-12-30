@@ -204,6 +204,19 @@ async fn git_references(state: State<'_, Arc<Workbench>>, id: String) -> Result<
 }
 
 #[tauri::command]
+async fn set_git_branch_hidden(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    branch: Upstream,
+    hidden: bool,
+) -> Result<()> {
+    run_local(state, move |workbench| {
+        workbench.set_git_branch_hidden(&id, &branch, hidden)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn git_reference_folders(app: State<'_, Arc<Workbench>>, id: String) -> Result<Vec<String>> {
     run_local(app, move |wb| wb.git_reference_folders(&id)).await
 }
@@ -789,6 +802,7 @@ pub fn run() {
             launch_repository_tool,
             git_remote_status,
             git_references,
+            set_git_branch_hidden,
             git_reference_folders,
             save_git_reference_folders,
             git_remote_configuration,

@@ -576,8 +576,10 @@ const defaultFolders: ReadonlySet<string> = new Set()
 
 const historyBranchLimit = 64
 
-export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHistory, branch, version }: Common & {
-  branch: string; version: string; historyBranches?: BranchReference[]; onHistory: (branches: BranchReference[]) => void
+export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHistory, branch, version, busy, onVisibility }: Common & {
+  branch: string; version: string; historyBranches?: BranchReference[]; busy: boolean
+  onHistory: (branches: BranchReference[], direct?: boolean) => void
+  onVisibility: (branch: BranchReference, hidden: boolean) => Promise<boolean>
 }) {
   const [selected, setSelected] = useState<BranchReference[]>(() => historyBranches ?? [])
   const [folders, setFolders] = useState(defaultFolders)
@@ -597,6 +599,9 @@ export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHi
         if (!current) return
         if (saved === null) setFolderError('read')
         else setFolders(new Set(saved))
+        // A hidden branch may have been opened directly, without joining the filter.
+        const hidden = new Set(data.filter(item => item.hidden).map(item => item.name))
+        setSelected(previous => previous.filter(item => !hidden.has(item.name)))
         setItems(data)
       },
       error => { if (current) { setItems([]); onError(error) } },
@@ -636,6 +641,12 @@ export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHi
       return previous.length < historyBranchLimit ? [...previous, reference] : previous
     })
   }
+  async function changeVisibility(reference: BranchReference, hidden: boolean, select = false) {
+    if (!await onVisibility(reference, hidden)) return
+    setItems(previous => previous?.map(item => item.name === reference.name ? { ...item, hidden } : item) ?? null)
+    if (hidden) setSelected(previous => previous.filter(item => item.name !== reference.name))
+    else if (select) toggleBranch(reference)
+  }
   const [filteredFolders, setFilteredFolders] = useState(defaultFolders)
   const search = filter.trim().toLowerCase()
   const filtering = !!search || pinnedOnly
@@ -664,7 +675,7 @@ export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHi
     setLimit(150)
   }
   const remotes = items?.filter(item => item.name.startsWith('refs/remotes/') && !item.symbolic) ?? []
-  return <div className="repository-panel git-references">
+  return <div className="repository-panel git-references" inert={busy} aria-busy={busy}>
     <label className="field">{t('筛选引用', 'Filter references')}
       <input type="search" value={filter} onChange={event => { setFilter(event.target.value); resetResults() }}/>
     </label>
@@ -732,18 +743,28 @@ export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHi
           }
         }
         const checked = selected.some(entry => entry.name === item.name)
-        const historyLabel = t(`选择 ${item.name} 查看历史`, `Select ${item.name} for history`)
+        const historyLabel = item.hidden
+          ? t(`取消隐藏并选择 ${item.name} 查看历史`, `Unhide and select ${item.name} for history`)
+          : t(`选择 ${item.name} 查看历史`, `Select ${item.name} for history`)
+        const visibilityLabel = item.hidden
+          ? t(`在提交列表中显示 ${item.name}`, `Show ${item.name} in history`)
+          : t(`在提交列表中隐藏 ${item.name}`, `Hide ${item.name} from history`)
         return <div key={item.name} className="reference-row" style={style} role={upstreamHint ? 'group' : undefined}
           aria-label={upstreamHint ? item.name : undefined} aria-description={upstreamHint}>
           {tips.has(item.name) && <input type="checkbox" aria-label={historyLabel} title={historyLabel}
-            checked={checked} disabled={!checked && selected.length >= historyBranchLimit} onChange={() => toggleBranch(reference)}/>}
+            checked={checked} disabled={busy || (!checked && selected.length >= historyBranchLimit)}
+            onChange={() => item.hidden ? void changeVisibility(reference, false, true) : toggleBranch(reference)}/>}
           <code title={upstreamHint ? `${item.revision}\n${upstreamHint}` : item.revision}>{item.name}</code>
           {active && <span>{t('当前', 'Current')}</span>}
           {item.annotated && <span>{t('附注标签', 'Annotated tag')}</span>}
           {item.upstream && <span title={item.upstream}>→ {item.upstream}</span>}
           {upstreamBadge && <span className="muted" aria-hidden="true" title={upstreamHint}>{upstreamBadge}</span>}
           {!tag && !item.symbolic && <>
-            <button onClick={() => onHistory([reference])}>{t('分支历史', 'Branch history')}</button>
+            {item.hidden && <span className="muted">{t('历史中已隐藏', 'Hidden from history')}</span>}
+            <button onClick={() => onHistory([reference], true)}>{t('分支历史', 'Branch history')}</button>
+            <button className="branch-visibility" aria-label={visibilityLabel} title={visibilityLabel} disabled={busy}
+              onClick={() => void changeVisibility(reference, !item.hidden)}>
+              {item.hidden ? t('取消隐藏', 'Unhide') : t('从历史隐藏', 'Hide from history')}</button>
             <button onClick={() => onPrepare({ type: 'pinBranch', reference, pinned: !item.pinned })}>
               {item.pinned ? t('取消固定…', 'Unpin…') : t('固定…', 'Pin…')}</button>
           </>}

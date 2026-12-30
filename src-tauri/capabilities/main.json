@@ -25,6 +25,7 @@
     "allow-launch-repository-tool",
     "allow-git-remote-status",
     "allow-git-references",
+    "allow-set-git-branch-hidden",
     "allow-git-reference-folders",
     "allow-save-git-reference-folders",
     "allow-git-remote-configuration",

@@ -224,8 +224,9 @@ export function App() {
   const [filePreview, setFilePreview] = useState(false)
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [historyScope, setHistoryScope] = useState<{
-    id: string; path?: string; branches?: BranchReference[]; search?: GitHistorySearch
+    id: string; path?: string; branches?: BranchReference[]; search?: GitHistorySearch; direct?: boolean
   }>()
+  const directHistory = historyScope?.id === repoId && historyScope.direct
   const historySearch = historyScope?.id === repoId ? historyScope.search : undefined
   const [searchMode, setSearchMode] = useState<GitHistorySearch['field'] | 'loaded'>('message')
   const historyPath = historyScope?.id === repoId ? historyScope.path : undefined
@@ -260,6 +261,10 @@ export function App() {
       'The Git operation has unresolved conflicts. Resolve and stage the files, or review an abort': 'Git 操作因冲突暂停。请解决并暂存冲突文件，或审阅中止操作。',
       'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping': '此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。',
       'The selected branch changed or is symbolic': '所选分支已变化或是符号引用，请重新选择分支。',
+      'Too many hidden branches': '最多可隐藏 4096 个分支。',
+      'Invalid settings': '无法读取已保存的设置。',
+      'Cannot supply version control input': '无法向版本控制工具传递输入。',
+      'Unhide the branch before combining histories': '请先取消隐藏，再将分支加入组合历史。',
       'Select between 1 and 64 history branches': '请选择 1 至 64 个分支查看历史。',
       'Choose a valid Git reference name': '请选择有效的 Git 引用名称。',
       'Choose a local or remote-tracking branch': '请选择本地分支或远端跟踪分支。',
@@ -388,13 +393,14 @@ export function App() {
   useEffect(() => {
     if (!repoId || pane !== 'history' || offset === null) return
     let live = true
-    void api.history(repoId, offset, historyPath, historyBranches, historySearch).then(
+    const scope = historyScope?.id === repoId ? historyScope : undefined
+    void api.history(repoId, offset, scope?.path, scope?.branches, scope?.search).then(
       items => {
         if (live) setHistory(previous => offset === 0 ? items : [...previous.slice(0, offset), ...items])
       },
       reason => {
         if (!live) return
-        if (historyBranches) {
+        if (scope?.branches) {
           setHistory([])
           setOffset(null) // Require an explicit selection before restarting at page one.
         }
@@ -402,7 +408,7 @@ export function App() {
       },
     )
     return () => { live = false }
-  }, [repoId, pane, offset, historyPath, historyBranches, historySearch, status.version])
+  }, [repoId, pane, offset, historyScope, status.version])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMenu('')
@@ -609,15 +615,38 @@ export function App() {
     if (offset === null || (!query && !historySearch)) return
     setHistory([])
     setOffset(0)
-    setHistoryScope({ id: repoId, path: historyPath, branches: historyBranches, search: query })
+    setHistoryScope({ id: repoId, path: historyPath, branches: historyBranches, search: query, direct: directHistory })
   }
 
-  function showHistory(path?: string, branches?: BranchReference[]) {
+  async function setBranchHidden(branch: BranchReference, hidden: boolean) {
+    if (busy || switching.current) return false
+    const epoch = repositoryEpoch.current
+    setBusy(true)
+    try {
+      await api.setGitBranchHidden(repoId, branch, hidden)
+      if (epoch !== repositoryEpoch.current) return false
+      // A direct branch view is allowed even when its root is hidden from ordinary history.
+      if (offset !== null && !directHistory && (!historyBranches ||
+          (hidden && historyBranches.some(item => item.name === branch.name)))) {
+        const remaining = historyBranches?.filter(item => item.name !== branch.name)
+        setHistory([])
+        setOffset(0)
+        setHistoryScope({ id: repoId, path: historyPath, search: historySearch,
+          branches: remaining?.length ? remaining : undefined })
+      }
+      return true
+    } catch (reason) {
+      if (epoch === repositoryEpoch.current) report(reason)
+      return false
+    } finally { setBusy(false) }
+  }
+
+  function showHistory(path?: string, branches?: BranchReference[], direct = false) {
     setSearch('')
     if (path !== historyPath || branches !== historyBranches || historySearch) {
       setHistory([])
       setOffset(0)
-      setHistoryScope({ id: repoId, path, branches })
+      setHistoryScope({ id: repoId, path, branches, direct })
     }
     setMenu('')
     setPane('history')
@@ -1140,9 +1169,11 @@ export function App() {
           <button className="primary" type="submit">{t('核对提交范围', 'Review commit scope')}</button></div>
       </form>
     </Dialog>}
-    {modal === 'gitRefs' && repo?.kind === 'git' && <Dialog title={t('Git 引用', 'Git references')} onClose={close} closeLabel={cancelLabel}>
+    {modal === 'gitRefs' && repo?.kind === 'git' && <Dialog title={t('Git 引用', 'Git references')} onClose={close}
+      closeLabel={cancelLabel} closeDisabled={busy}>
       <GitReferences key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
-        historyBranches={historyBranches} onHistory={branches => { close(); showHistory(undefined, branches) }}
+        busy={busy} onVisibility={setBranchHidden} historyBranches={historyBranches}
+        onHistory={(branches, direct) => { close(); showHistory(undefined, branches, direct) }}
         branch={status.branch} version={status.version}/>
     </Dialog>}
     {modal === 'gitRemoteSettings' && repo?.kind === 'git' && <Dialog title={t('本地远端配置', 'Local remote configuration')} onClose={close} closeLabel={cancelLabel}>

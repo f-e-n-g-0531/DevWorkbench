@@ -23,6 +23,7 @@ fn main() {
         "launch_repository_tool",
         "git_remote_status",
         "git_references",
+        "set_git_branch_hidden",
         "git_reference_folders",
         "save_git_reference_folders",
         "git_remote_configuration",

@@ -612,6 +612,122 @@ fn combined_history_pages_after_git_has_deduplicated_ancestors() {
     assert_eq!(found[0].id, f.head);
     assert!(page(100, Some(&base)).is_empty());
     assert_eq!(page(100, Some(&author))[0].id, f.head);
+
+    let hide = |index: usize| {
+        f.workbench
+            .set_git_branch_hidden(&f.id, &branches[index], true)
+            .unwrap();
+    };
+    let visible = |offset, query| {
+        f.workbench
+            .reference_history(&f.id, offset, None, None, Some(query))
+            .unwrap()
+    };
+    hide(0);
+    assert_eq!(visible(100, &author)[0].id, f.head);
+    assert_eq!(visible(0, &base)[0].id, f.head);
+    hide(1);
+    assert!(visible(0, &base).is_empty());
+    assert!(visible(100, &author).is_empty());
+}
+
+#[test]
+fn hidden_branch_roots_respect_aliases_tags_detached_head_and_paths() {
+    let f = Fixture::new();
+    let remote = f.remote_branch();
+    let local = Upstream {
+        name: "refs/heads/source".into(),
+        revision: remote.revision.clone(),
+    };
+    let alias = "refs/remotes/fixture/HEAD";
+    git(&f.repo, &["symbolic-ref", alias, &remote.name]);
+    let hide = |branch: &Upstream| f.workbench.set_git_branch_hidden(&f.id, branch, true);
+    let path = Some("literal[1].txt");
+    let history = || f.workbench.history(&f.id, 0, path).unwrap();
+    hide(&local).unwrap();
+    assert_eq!(history()[0].id, remote.revision);
+    hide(&remote).unwrap();
+    assert_eq!(history().len(), 1);
+    assert_eq!(history()[0].id, f.head);
+    let topic = GitHistorySearch::Message("topic".into());
+    let search = |scope: Option<&[Upstream]>| {
+        f.workbench
+            .reference_history(&f.id, 0, path, scope, Some(&topic))
+    };
+    assert!(search(None).unwrap().is_empty());
+    let both = [local.clone(), remote.clone()];
+    assert!(search(Some(&both)).is_err());
+    let direct = search(Some(&both[..1])).unwrap();
+    assert_eq!(direct[0].id, local.revision);
+
+    git(&f.repo, &["tag", "keep", "source"]);
+    assert_eq!(history()[0].id, local.revision);
+    git(&f.repo, &["tag", "-d", "keep"]);
+    git(&f.repo, &["tag", "-a", "v1", "-m", "keep", "source"]);
+    assert_eq!(history()[0].id, local.revision);
+    git(&f.repo, &["tag", "-d", "v1"]);
+    git(&f.repo, &["switch", "--detach", "source"]);
+    assert_eq!(history()[0].id, local.revision);
+    git(&f.repo, &["switch", "main"]);
+    assert_eq!(history().len(), 1);
+
+    git(&f.repo, &["tag", "topic", "source"]);
+    for name in [alias, "refs/tags/topic", "refs/heads/missing"] {
+        let mut invalid = remote.clone();
+        invalid.name = name.into();
+        assert!(hide(&invalid).is_err());
+    }
+    git(&f.repo, &["update-ref", &remote.name, &f.head]);
+    let stale = f.workbench.set_git_branch_hidden(&f.id, &remote, false);
+    assert!(stale.is_err());
+}
+
+#[test]
+fn branch_visibility_persists_independently_of_pins_and_fails_closed() {
+    let mut f = Fixture::new();
+    let main = Upstream {
+        name: "refs/heads/main".into(),
+        revision: f.head.clone(),
+    };
+    f.apply(WriteAction::PinBranch {
+        reference: main.clone(),
+        pinned: true,
+    });
+    let wb = &f.workbench;
+    wb.set_git_branch_hidden(&f.id, &main, true).unwrap();
+    drop(f.workbench);
+    f.workbench = Workbench::open(&f.root.path().join("data")).unwrap();
+    let refs = f.workbench.git_references(&f.id).unwrap();
+    assert!(refs[0].hidden && refs[0].pinned);
+    assert!(f.workbench.history(&f.id, 0, None).unwrap().is_empty());
+    let other = f.root.path().join("empty");
+    fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-b", "main"]);
+    let workspace = f.workbench.open_workspace(&other).unwrap();
+    let id = &workspace.repositories[0].id;
+    assert!(f.workbench.history(id, 0, None).unwrap().is_empty());
+    let stale = f.workbench.set_git_branch_hidden(&f.id, &main, false);
+    assert!(stale.is_err());
+    git(&other, &["fetch", &display_path(&f.repo), "main"]);
+    git(&other, &["update-ref", &main.name, "FETCH_HEAD"]);
+    assert!(!f.workbench.git_references(id).unwrap()[0].hidden);
+    assert_eq!(f.workbench.history(id, 0, None).unwrap()[0].id, f.head);
+
+    f.workbench.open_workspace(&f.repo).unwrap();
+    let wb = &f.workbench;
+    assert!(wb.git_references(&f.id).unwrap()[0].hidden);
+    wb.set_git_branch_hidden(&f.id, &main, false).unwrap();
+    let refs = wb.git_references(&f.id).unwrap();
+    assert!(refs[0].pinned && !refs[0].hidden);
+    let key = format!("git-hidden-branches/{}", f.id);
+    let names = ["refs/heads/Main"];
+    f.workbench.set_setting(&key, &names).unwrap();
+    assert_eq!(f.workbench.history(&f.id, 0, None).unwrap().len(), 1);
+    f.workbench.set_setting(&key, &false).unwrap();
+    assert!(f.workbench.history(&f.id, 0, None).is_err());
+    let failed = f.workbench.set_git_branch_hidden(&f.id, &main, true);
+    assert!(failed.is_err());
+    assert_eq!(f.workbench.setting::<bool>(&key).unwrap(), Some(false));
 }
 
 #[test]

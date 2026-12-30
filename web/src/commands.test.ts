@@ -23,6 +23,17 @@ it('keeps the typed IPC, Rust handlers and local main window grants in sync', ()
   expect(grants.permissions.sort()).toEqual(commands.map(name => 'allow-' + name.replaceAll('_', '-')).sort())
 })
 
+it('binds a visibility change to one repository and the displayed branch tip', async () => {
+  const branch = { name: 'refs/remotes/Origin/Topic', revision: 'c'.repeat(40) }
+  invoke.mockClear()
+  await api.setGitBranchHidden('repo', branch, true)
+  await api.setGitBranchHidden('repo', branch, false)
+  expect(invoke.mock.calls).toEqual([
+    ['set_git_branch_hidden', { id: 'repo', branch, hidden: true }],
+    ['set_git_branch_hidden', { id: 'repo', branch, hidden: false }],
+  ])
+})
+
 it('keeps plain, single and combined history requests distinct on every page', async () => {
   const local = { name: 'refs/heads/topic', revision: 'a'.repeat(40) }
   const remote = { name: 'refs/remotes/origin/topic', revision: 'b'.repeat(40) }

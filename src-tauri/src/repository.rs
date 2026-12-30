@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     fs,
     io::{Read, Write},
@@ -205,6 +206,7 @@ pub struct GitReference {
     commit: bool,
     pub symbolic: bool,
     pub pinned: bool,
+    pub hidden: bool,
     pub annotated: bool,
 }
 
@@ -822,10 +824,41 @@ impl Workbench {
             true,
         )?;
         let pins = self.branch_pins(&repo)?;
+        let hidden = self.hidden_branches(&repo)?;
         for reference in &mut refs {
             reference.pinned = pins.contains(&reference.name);
+            reference.hidden = !reference.symbolic && hidden.contains(&reference.name);
         }
         Ok(refs)
+    }
+
+    fn hidden_branches(&self, repo: &ScopedRepository) -> Result<BTreeSet<String>> {
+        let key = format!("git-hidden-branches/{}", repo.item.id);
+        let names: BTreeSet<String> = self.setting(&key)?.unwrap_or_default();
+        for name in &names {
+            validate_history_branch(name)?;
+        }
+        Ok(names)
+    }
+
+    pub fn set_git_branch_hidden(&self, id: &str, branch: &Upstream, hidden: bool) -> Result<()> {
+        let _guard = self
+            .mutations
+            .lock()
+            .map_err(|_| "Workbench state is unavailable")?;
+        let repo = self.repository(id)?;
+        self.checked_branch_reference(&repo, branch, false)?;
+        let mut names = self.hidden_branches(&repo)?;
+        if hidden {
+            names.insert(branch.name.clone());
+            if names.len() > 4096 {
+                return Err("Too many hidden branches".into());
+            }
+        } else {
+            names.remove(&branch.name);
+        }
+        let key = format!("git-hidden-branches/{}", repo.item.id);
+        self.set_setting(&key, &names)
     }
 
     fn reference_folder_key(&self, id: &str) -> Result<String> {
@@ -1001,6 +1034,7 @@ impl Workbench {
                     commit: *kind == "commit",
                     symbolic: !symref.is_empty(),
                     pinned: false,
+                    hidden: false,
                     annotated: *kind == "tag",
                 })
             })
@@ -1510,18 +1544,12 @@ impl Workbench {
         // Only full object IDs, never caller-supplied names or patterns, reach git log.
         let mut pending = std::collections::BTreeMap::new();
         let mut tips = Vec::new();
+        let hidden = self.hidden_branches(repo)?;
         for branch in branches {
-            let short = branch
-                .name
-                .strip_prefix("refs/heads/")
-                .or_else(|| {
-                    branch
-                        .name
-                        .strip_prefix("refs/remotes/")
-                        .filter(|name| name.contains('/'))
-                })
-                .ok_or("Choose a local or remote-tracking branch")?;
-            portable_ref_name(short)?;
+            validate_history_branch(&branch.name)?;
+            if hidden.contains(&branch.name) {
+                return Err("Unhide the branch before combining histories".into());
+            }
             validate_git_revision(&branch.revision)?;
             normal_git_metadata(&repo.directory, &branch.name)?;
             let tip = branch.revision.as_str();
@@ -1542,6 +1570,52 @@ impl Workbench {
             return Err("The selected branch changed or is symbolic".into());
         }
         Ok(tips)
+    }
+
+    // Drop hidden roots, not their ancestors: another branch or tag may still reach them.
+    fn visible_history_tips(&self, repo: &ScopedRepository) -> Result<String> {
+        const FORMAT: &str = concat!(
+            "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)",
+            "%00%(*objecttype)%00%(*objectname)"
+        );
+        let hidden = self.hidden_branches(repo)?;
+        let mut command = self.git_command(repo)?;
+        command
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .args([
+                "for-each-ref",
+                FORMAT,
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ]);
+        let bytes = output(command, MAX_STATUS)?;
+        let mut tips = BTreeSet::new();
+        for line in utf8(&bytes)?.lines() {
+            let fields: Vec<_> = line.split('\0').collect();
+            let [name, symref, kind, id, peeled_kind, peeled] = fields.as_slice() else {
+                return Err("Unexpected Git reference format".into());
+            };
+            if !symref.is_empty() || hidden.contains(*name) {
+                continue;
+            }
+            let tip = match (*kind, *peeled_kind) {
+                ("commit", _) => *id,
+                ("tag", "commit") if name.starts_with("refs/tags/") => *peeled,
+                _ => continue,
+            };
+            validate_git_revision(tip)?;
+            tips.insert(tip);
+        }
+        // An attached HEAD (including an unborn branch) must not bypass visibility.
+        let head = read_file(&repo.directory.join(".git/HEAD"), 4096)?;
+        let head = utf8(&head)?.trim();
+        if !head.starts_with("ref:") {
+            validate_git_revision(head)?;
+            tips.insert(head);
+        }
+        Ok(tips.into_iter().collect::<Vec<_>>().join("\n"))
     }
 
     pub fn reference_history(
@@ -1577,17 +1651,25 @@ impl Workbench {
                     args.push("--no-notes");
                     args.extend(["--fixed-strings", "--regexp-ignore-case", pattern]);
                 }
-                if let Some(branches) = branches {
-                    args.extend(self.history_tips(&repo, branches)?);
-                } else {
-                    args.push("--all");
+                // Keep the command line bounded even for repositories with thousands of tips.
+                let mut tips = match branches {
+                    Some(selected) => self.history_tips(&repo, selected)?.join("\n"),
+                    None => self.visible_history_tips(&repo)?,
+                };
+                if tips.is_empty() {
+                    return Ok(Vec::new());
                 }
+                tips.push('\n');
+                args.extend(["--stdin", "--"]);
                 if let Some(path) = path {
-                    args.extend(["--", path]);
-                } else {
-                    args.push("--");
+                    args.push(path);
                 }
-                let raw = self.git(&repo, &args, MAX_STATUS)?;
+                let mut command = self.git_command(&repo)?;
+                command
+                    .env("GIT_NO_LAZY_FETCH", "1")
+                    .env("GIT_ALLOW_PROTOCOL", "")
+                    .args(args);
+                let raw = output_with_input(command, MAX_STATUS, Some(Zeroizing::new(tips)))?;
                 let mut fields: Vec<_> = utf8(&raw)?.split('\0').collect();
                 if fields.last() == Some(&"") {
                     fields.pop();
@@ -3647,6 +3729,17 @@ fn validate_reference_folders(folders: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn validate_history_branch(name: &str) -> Result<()> {
+    if let Some(local) = name.strip_prefix("refs/heads/") {
+        return portable_ref_name(local);
+    }
+    let remote = name
+        .strip_prefix("refs/remotes/")
+        .filter(|short| short.contains('/'))
+        .ok_or("Choose a local or remote-tracking branch")?;
+    portable_ref_name(remote)
+}
+
 fn portable_ref_name(name: &str) -> Result<()> {
     if name.len() > 255
         || name.eq_ignore_ascii_case("HEAD")
@@ -3891,8 +3984,8 @@ fn output_with_input(
     if let Some(writer) = writer {
         writer
             .join()
-            .map_err(|_| "Cannot supply SVN authentication")?
-            .map_err(|_| "Cannot supply SVN authentication")?;
+            .map_err(|_| "Cannot supply version control input")?
+            .map_err(|_| "Cannot supply version control input")?;
     }
     Ok(bytes)
 }

@@ -61,6 +61,7 @@ export interface GitReference extends BranchReference {
   upstream_distance: { status: 'known'; ahead: number; behind: number } | { status: 'gone' | 'unknown' } | null
   symbolic: boolean
   pinned: boolean
+  hidden: boolean
   annotated: boolean
 }
 export interface GitRemoteConfiguration {
@@ -288,6 +289,8 @@ export const api = {
   ignoredPaths: (id: string) => invoke<{ paths: string[]; truncated: boolean }>('repository_ignored_paths', { id }),
   launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
+  setGitBranchHidden: (id: string, branch: BranchReference, hidden: boolean) =>
+    invoke<void>('set_git_branch_hidden', { id, branch, hidden }),
   gitReferenceFolders: (id: string) => folderWrites.then(() => invoke<string[]>('git_reference_folders', { id })),
   saveGitReferenceFolders: (id: string, folders: string[]) => {
     const saved = folderWrites.then(() => invoke<void>('save_git_reference_folders', { id, folders }))

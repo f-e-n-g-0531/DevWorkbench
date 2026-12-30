@@ -3,7 +3,7 @@ import type { GitReference } from './protocol'
 import { referenceRows } from './referenceTree'
 
 function ref(name: string, pinned = false): GitReference {
-  return { name, pinned, revision: 'a'.repeat(40), symbolic: false, annotated: false, upstream: '', upstream_distance: null }
+  return { name, pinned, hidden: false, revision: 'a'.repeat(40), symbolic: false, annotated: false, upstream: '', upstream_distance: null }
 }
 
 const pinned = ref('refs/remotes/origin/release/main', true)
