@@ -234,6 +234,7 @@ export function App() {
   const [searchMode, setSearchMode] = useState<GitHistorySearch['field'] | 'loaded'>('message')
   const historyPath = historyScope?.id === repoId ? historyScope.path : undefined
   const historyBranches = historyScope?.id === repoId ? historyScope.branches : undefined
+  const tagHistory = historyBranches?.[0]?.name.startsWith('refs/tags/')
   const historyStash = historyScope?.id === repoId ? historyScope.stash : undefined
   const [rebaseBase, setRebaseBase] = useState('')
   const [revision, setRevision] = useState<HistoryItem | null>(null)
@@ -265,6 +266,8 @@ export function App() {
       'The Git operation has unresolved conflicts. Resolve and stage the files, or review an abort': 'Git 操作因冲突暂停。请解决并暂存冲突文件，或审阅中止操作。',
       'This stash has distinct staged changes. Apply it to keep the entry, or explicitly enable Restore index before popping': '此贮藏含有与工作树不同的暂存改动。请使用「应用」保留条目，或明确勾选「恢复原暂存区状态」后再弹出。',
       'The selected branch changed or is symbolic': '所选分支已变化或是符号引用，请重新选择分支。',
+      'The selected Git tag changed or is symbolic': '所选标签已变化或是符号引用，请重新选择标签。',
+      'The selected Git tag does not point to a commit': '所选 Git 标签未指向提交。',
       'The selected Git stash changed': '所选贮藏已变化，请重新选择。',
       'The Git stash list changed. Reload it and try again': '贮藏列表已变化，请重新打开列表后选择。',
       'Too many hidden branches': '最多可隐藏 4096 个分支。',
@@ -1056,8 +1059,10 @@ export function App() {
                 <button disabled={offset === null} onClick={() => { setSearch(''); applyHistorySearch() }}>
                   {t('清除搜索', 'Clear search')}</button>
               </div>}
-              {offset === null && historyBranches && <p role="status">{t('所选分支已变化、已隐藏或无法核实。请重新选择分支或查看全部提交。',
-                'Selected branches changed, are hidden or could not be verified. Select branches again or view all history.')}</p>}
+              {offset === null && historyBranches && <p role="status">{tagHistory
+                ? t('无法打开所选标签的提交历史。请选择标签或查看全部提交。', 'Could not open history for the selected tag. Select a tag or view all history.')
+                : t('所选分支已变化、已隐藏或无法核实。请重新选择分支或查看全部提交。',
+                  'Selected branches changed, are hidden or could not be verified. Select branches again or view all history.')}</p>}
               {(historyPath || historyBranches || historyStash) && <div className="actions compact history-scope">
                 {historyPath && <code>{historyPath}</code>}
                 {historyStash && <>
@@ -1065,7 +1070,8 @@ export function App() {
                   <button onClick={() => setModal('gitStashes')}>{t('选择贮藏…', 'Select stash…')}</button>
                 </>}
                 {historyBranches?.map(item => <code key={item.name} title={item.revision}>{item.name}</code>)}
-                {historyBranches && <button onClick={() => setModal('gitRefs')}>{t('选择分支…', 'Select branches…')}</button>}
+                {historyBranches && <button onClick={() => setModal('gitRefs')}>
+                  {tagHistory ? t('选择标签…', 'Select tag…') : t('选择分支…', 'Select branches…')}</button>}
                 <button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
               </div>}
               {visibleHistory.map(item => <div className="history-row" key={item.id}>
@@ -1291,7 +1297,7 @@ export function App() {
     {modal === 'gitRefs' && repo?.kind === 'git' && <Dialog title={t('Git 引用', 'Git references')} onClose={close}
       closeLabel={cancelLabel} closeDisabled={busy}>
       <GitReferences key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
-        busy={busy} onVisibility={setBranchHidden} historyBranches={historyBranches}
+        busy={busy} onVisibility={setBranchHidden} historyBranches={tagHistory ? undefined : historyBranches}
         onHistory={(branches, direct) => { close(); showHistory(undefined, branches, direct) }}
         branch={status.branch} version={status.version}/>
     </Dialog>}

@@ -604,6 +604,55 @@ fn history_lookup_prefers_objects_and_exact_tags_over_names_and_messages() {
 }
 
 #[test]
+fn tag_history_walks_the_selected_commit_and_rechecks_the_tag_object() {
+    let f = Fixture::new();
+    git(&f.repo, &["commit", "--allow-empty", "-m", "release tip"]);
+    let tip = git(&f.repo, &["rev-parse", "HEAD"]);
+    let tag_name = "release/annotated";
+    git(&f.repo, &["tag", "release/lightweight"]);
+    git(&f.repo, &["tag", "-a", tag_name, "-m", "Release"]);
+    git(&f.repo, &["commit", "--allow-empty", "-m", "later"]);
+    fs::write(f.repo.join("literal[1].txt"), "stash change\n").unwrap();
+    git(&f.repo, &["stash", "push", "-m", "other history"]);
+
+    let reference = |name: &str| Upstream {
+        name: name.into(),
+        revision: git(&f.repo, &["rev-parse", name]),
+    };
+    let rows = |selected: &[Upstream], offset, search| {
+        f.workbench
+            .reference_history(&f.id, offset, None, Some(selected), search)
+    };
+    let lightweight = [reference("refs/tags/release/lightweight")];
+    let annotated = [reference("refs/tags/release/annotated")];
+    assert_ne!(annotated[0].revision, tip);
+    for selected in [&lightweight, &annotated] {
+        let history = rows(selected, 0, None).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].id, tip);
+        assert_eq!(history[1].id, f.head);
+        assert!(history.iter().all(|row| row.stash.is_none()));
+    }
+    let filter = GitHistorySearch::Message("RELEASE TIP".into());
+    assert_eq!(rows(&annotated, 0, Some(&filter)).unwrap().len(), 1);
+
+    let blob = git(&f.repo, &["rev-parse", "HEAD:literal[1].txt"]);
+    git(&f.repo, &["tag", "blob", &blob]);
+    let alias = "refs/tags/alias";
+    git(&f.repo, &["symbolic-ref", alias, "refs/heads/main"]);
+    assert!(rows(&[reference("refs/tags/blob")], 0, None).is_err());
+    assert!(rows(&[reference(alias)], 0, None).is_err());
+    let mixed = [reference("refs/heads/main"), annotated[0].clone()];
+    assert!(rows(&mixed, 0, None).is_err());
+
+    // Keep the peeled commit equal and replace only the annotated tag object.
+    git(&f.repo, &["tag", "-fa", tag_name, "-m", "Updated", &tip]);
+    assert!(rows(&annotated, 100, None).is_err());
+    let lookup = GitHistorySearch::Message(tip);
+    assert!(rows(&annotated, 0, Some(&lookup)).is_err());
+}
+
+#[test]
 fn history_misses_search_messages_without_evaluating_revision_syntax() {
     let f = Fixture::new();
     let blob = git(&f.repo, &["rev-parse", "HEAD:literal[1].txt"]);

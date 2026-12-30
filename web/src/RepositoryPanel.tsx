@@ -761,6 +761,8 @@ export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHi
           {item.annotated && <span>{t('附注标签', 'Annotated tag')}</span>}
           {item.upstream && <span title={item.upstream}>→ {item.upstream}</span>}
           {upstreamBadge && <span className="muted" aria-hidden="true" title={upstreamHint}>{upstreamBadge}</span>}
+          {tag && !item.symbolic && <button onClick={() => onHistory([reference], true)}>
+            {t('标签历史', 'Tag history')}</button>}
           {!tag && !item.symbolic && <>
             {item.hidden && <span className="muted">{t('历史中已隐藏', 'Hidden from history')}</span>}
             <button onClick={() => onHistory([reference], true)}>{t('分支历史', 'Branch history')}</button>

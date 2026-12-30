@@ -300,6 +300,9 @@ function mock(theme, language) {
       }))
     }
     if (method === 'repository_history') {
+      if (args.branch?.name === 'refs/tags/release/v1') {
+        return [{ id: 'd'.repeat(40), author: 'fixture', date: '2026-01-01', message: 'Release commit' }]
+      }
       const history = [{ id: args.id === svn.id ? '42' : status.version,
         author: 'fixture', date: '2026-01-01', message: 'Fixture history' }]
       if (window.stashHistoryFixture && args.id === repository.id && !args.path) {
@@ -643,6 +646,20 @@ async function checkReferences({ t, click, evalPage, send }) {
   await click(t('全部提交', 'All history'), '.history button')
   await until(() => evalPage(`${scope}.length === 0`))
   assert.equal(await evalPage(`${writes}.length`), 2)
+
+  const tag = 'refs/tags/release/v1'
+  await open()
+  await filter(tag)
+  await until(() => evalPage(`${names}.includes('${tag}')`))
+  await click(t('标签历史', 'Tag history'), '.git-references .reference-row button')
+  await until(() => evalPage(`${scope}[0] === '${tag}' && document.querySelector('.history-row code')?.textContent === '${'d'.repeat(12)}'`))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0,
+    branch: { name: tag, revision: 'd'.repeat(40) } })
+  await click(t('选择标签…', 'Select tag…'), '.history button')
+  await until(() => evalPage(`${disabled} && !document.querySelector('.git-references [role=alert]')`))
+  await close()
+  await click(t('全部提交', 'All history'), '.history button')
+  await until(() => evalPage(`${scope}.length === 0 && !${lastHistory}.branch`))
   await click(t('版本变更', 'Changes'), '.toolbar button')
 }
 

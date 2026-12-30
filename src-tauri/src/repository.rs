@@ -1695,6 +1695,10 @@ impl Workbench {
         let Some(id) = unique_history_object(utf8(&bytes)?, &prefix)? else {
             return Ok(None);
         };
+        self.peel_history_commit(repo, id)
+    }
+
+    fn peel_history_commit(&self, repo: &ScopedRepository, id: &str) -> Result<Option<String>> {
         // Peel only Git's full object ID. A tree or blob is a miss, not a command error.
         let mut command = self.history_command(repo)?;
         command.args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
@@ -1712,6 +1716,28 @@ impl Workbench {
         }
     }
 
+    fn checked_history_tag(&self, repo: &ScopedRepository, tag: &Upstream) -> Result<String> {
+        let name = tag
+            .name
+            .strip_prefix(RefKind::Tag.namespace())
+            .ok_or("Choose a Git tag")?;
+        let reference = self.checked_git_ref_name(repo, RefKind::Tag, name)?;
+        validate_git_revision(&tag.revision)?;
+        let mut command = self.history_command(repo)?;
+        command.args([
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(symref)",
+            &reference,
+        ]);
+        let bytes = output(command, MAX_STATUS)?;
+        let expected = format!("{reference}\0{}\0", tag.revision);
+        if !utf8(&bytes)?.lines().any(|line| line == expected) {
+            return Err("The selected Git tag changed or is symbolic".into());
+        }
+        self.peel_history_commit(repo, &tag.revision)?
+            .ok_or_else(|| "The selected Git tag does not point to a commit".into())
+    }
+
     fn history_roots(
         &self,
         repo: &ScopedRepository,
@@ -1719,10 +1745,13 @@ impl Workbench {
         lookup: Option<&str>,
     ) -> Result<GitHistoryRoots> {
         // A repository-wide lookup takes precedence, but never revives a stale selection.
-        let selected = branches
-            .map(|items| self.history_tips(repo, items))
-            .transpose()?
-            .map(|tips| tips.join("\n"));
+        let selected = match branches {
+            Some([tag]) if tag.name.starts_with(RefKind::Tag.namespace()) => {
+                Some(self.checked_history_tag(repo, tag)?)
+            }
+            Some(items) => Some(self.history_tips(repo, items)?.join("\n")),
+            None => None,
+        };
         if let Some(text) = lookup {
             if let Some(id) = self.history_object(repo, text)? {
                 return Ok(GitHistoryRoots::Revision(id));
