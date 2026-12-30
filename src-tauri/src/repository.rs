@@ -4177,7 +4177,10 @@ fn output_with_input(
         }
     };
     let pending = || {
-        !reader.is_finished() || diagnostics.as_ref().is_some_and(|reader| !reader.is_finished())
+        !reader.is_finished()
+            || diagnostics
+                .as_ref()
+                .is_some_and(|reader| !reader.is_finished())
     };
     while pending() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(8));

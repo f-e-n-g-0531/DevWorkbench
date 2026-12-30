@@ -191,15 +191,20 @@ fn legacy_repository_key(path: &str) -> Result<String> {
     });
     if (!drive_path && !unc_path) || path.contains('/') {
         return Err(
-            "Legacy Git reference preferences require the original Windows working tree path".into(),
+            "Legacy Git reference preferences require the original Windows working tree path"
+                .into(),
         );
     }
     // The WPF key is $"{repository.Kind}\n{repository.Path}". Restrict the path to characters
     // whose casing agrees with .NET ToUpperInvariant regardless of the globalization provider.
-    if !path.chars().all(|c| {
-        c.is_ascii() || matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')
-    }) {
-        return Err("Cannot match legacy Git reference preferences for this working tree path's characters".into());
+    if !path
+        .chars()
+        .all(|c| c.is_ascii() || matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'))
+    {
+        return Err(
+            "Cannot match legacy Git reference preferences for this working tree path's characters"
+                .into(),
+        );
     }
     Ok(format!(
         "{:X}",
@@ -260,7 +265,9 @@ fn folder_preference(
 ) -> Option<String> {
     let (group, path) = key.split_once('\n')?;
     let prefix = match group {
-        "已固定分支" if has_pinned && path.is_empty() && !expanded => return Some("pinned".into()),
+        "已固定分支" if has_pinned && path.is_empty() && !expanded => {
+            return Some("pinned".into());
+        }
         "本地分支" if expanded => "refs/heads/",
         "远端分支" if expanded => "refs/remotes/",
         "标签" if expanded => "refs/tags/",

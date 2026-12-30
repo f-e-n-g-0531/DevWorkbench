@@ -229,7 +229,10 @@ mod windows {
             fixture.setting("git-hidden-branches").unwrap(),
             ["refs/heads/main", "refs/remotes/origin/release"]
         );
-        let mut folders = fixture.workbench.git_reference_folders(&fixture.id).unwrap();
+        let mut folders = fixture
+            .workbench
+            .git_reference_folders(&fixture.id)
+            .unwrap();
         folders.sort();
         assert_eq!(
             folders,
@@ -270,7 +273,8 @@ mod windows {
         let fixture = Fixture::new();
         fixture.write_preferences(HISTORY, EXPANSION);
         for group in ["git-branch-pins", "git-reference-folders"] {
-            fixture.workbench
+            fixture
+                .workbench
                 .set_setting(&format!("{group}/{}", fixture.id), &Vec::<String>::new())
                 .unwrap();
         }
@@ -304,7 +308,10 @@ mod windows {
         fixture.write_preferences(&history.to_string(), "{}");
         let summary = fixture.import(Some(&fixture.id), || Ok(())).unwrap();
         assert_eq!((summary.git_pins, summary.git_hidden), (1024, 1024));
-        assert_eq!((summary.skipped_git_pins, summary.skipped_git_hidden), (2, 0));
+        assert_eq!(
+            (summary.skipped_git_pins, summary.skipped_git_hidden),
+            (2, 0)
+        );
         assert_eq!(fixture.setting("git-branch-pins").unwrap(), names);
         assert_eq!(fixture.setting("git-hidden-branches").unwrap(), names);
     }
@@ -367,31 +374,61 @@ mod windows {
         fixture.workbench.set_setting(&pins, &true).unwrap();
         let result = fixture.import(Some(&fixture.id), || Ok(()));
         assert_eq!(result.err().unwrap(), "Invalid settings");
-        assert_eq!(fixture.workbench.setting::<bool>(&pins).unwrap(), Some(true));
+        assert_eq!(
+            fixture.workbench.setting::<bool>(&pins).unwrap(),
+            Some(true)
+        );
         assert!(fixture.setting("git-hidden-branches").is_none());
         assert!(fixture.setting("git-reference-folders").is_none());
     }
 
     #[test]
     fn rolls_back_when_either_directory_identity_changes_and_rejects_unmatched_inputs() {
+        use super::super::super::ImportMode;
+
         let fixture = Fixture::new();
         let run = || fixture.import(Some(&fixture.id), || Ok(()));
-        fs::write(fixture.source.join("desktop-branch-history-unrelated.json"), HISTORY).unwrap();
-        assert!(run().err().unwrap().contains("No legacy Git reference preferences"));
+        fs::write(
+            fixture.source.join("desktop-branch-history-unrelated.json"),
+            HISTORY,
+        )
+        .unwrap();
+        assert!(
+            run()
+                .err()
+                .unwrap()
+                .contains("No legacy Git reference preferences")
+        );
         fixture.write_preferences(HISTORY, r#"{"标签\n":true,"标签\n":false}"#);
-        assert!(run().err().unwrap().contains("Invalid legacy Git reference expansion"));
+        assert!(
+            run()
+                .err()
+                .unwrap()
+                .contains("Invalid legacy Git reference expansion")
+        );
         fixture.write_preferences(HISTORY, EXPANSION);
         assert!(fixture.import(None, || Ok(())).is_err());
         assert!(fixture.import(Some("expired"), || Ok(())).is_err());
         fixture.assert_no_preferences();
 
+        // Replace the path before opening the moved directory. Windows denies renaming
+        // the source while the capability handle used by the importer is open.
+        let selected = SelectedDirectory::new(&fixture.source).unwrap();
         let previous = fixture.source.with_extension("previous");
-        let replaced = fixture.import(Some(&fixture.id), || {
-            fs::rename(&fixture.source, &previous).unwrap();
-            fs::create_dir(&fixture.source).unwrap();
-            Ok(())
-        });
-        assert!(replaced.err().unwrap().contains("selected directory was replaced"));
+        fs::rename(&fixture.source, &previous).unwrap();
+        fs::create_dir(&fixture.source).unwrap();
+        let moved = selected.at_path(fs::canonicalize(&previous).unwrap());
+        let handle = moved.open_verified().unwrap();
+        let replaced = fixture.workbench.import_selected(
+            &handle,
+            || selected.verified().map(|_| ()),
+            ImportMode::GitReferences,
+            Some(&fixture.id),
+            None,
+            1.0,
+        );
+        let error = replaced.err().unwrap();
+        assert_eq!(error, "The selected directory was replaced");
         fixture.assert_no_preferences();
         fixture.write_preferences(HISTORY, EXPANSION);
         let metadata = fixture.checkout.join(".git");
