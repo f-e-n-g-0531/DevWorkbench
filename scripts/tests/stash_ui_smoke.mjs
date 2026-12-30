@@ -142,7 +142,7 @@ try {
     const t = (zh, en) => language === 'zh-CN' ? zh : en
     await evalPage('window.stashHistoryFixture = true')
     await click(t('全部提交', 'History'))
-    const stashRow = '.history .history-row:first-child'
+    const stashRow = '.history .history-row'
     await until(() => evalPage(`document.querySelector('${stashRow}')?.textContent.includes('stash@{0}')`))
     assert.equal(await evalPage(`document.querySelector('${stashRow}').textContent.includes(${JSON.stringify(t('硬重置…', 'Hard reset…'))})`), false)
     await click(t('查看贮藏历史', 'View stash history'), `${stashRow} button`)

@@ -1819,7 +1819,8 @@ impl Workbench {
         if let Some(path) = path {
             checked_repository_path(&repo, path, true)?;
         }
-        if stash.is_some() && (repo.item.kind != Kind::Git || path.is_some() || branches.is_some()) {
+        if stash.is_some() && (repo.item.kind != Kind::Git || path.is_some() || branches.is_some())
+        {
             return Err("Choose one Git stash or another history scope".into());
         }
         match repo.item.kind {

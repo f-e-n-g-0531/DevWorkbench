@@ -108,7 +108,10 @@ fn history_merges_stashes_in_reflog_order_before_paging_and_preserves_scopes() {
     command.args(["fast-import", "--quiet"]);
     output_with_input(command, MAX_TEXT, Some(Zeroizing::new(input))).unwrap();
 
-    let history = |offset, search| f.workbench.reference_history(&f.id, offset, None, None, search);
+    let history = |offset, search| {
+        f.workbench
+            .reference_history(&f.id, offset, None, None, search)
+    };
     let mut rows = history(0, None).unwrap();
     assert_eq!(rows.len(), 100);
     let second = history(100, None).unwrap();
@@ -149,10 +152,7 @@ fn history_merges_stashes_in_reflog_order_before_paging_and_preserves_scopes() {
             .unwrap();
         assert!(rows.iter().all(|row| row.stash.is_none()));
     }
-    let by_path = f
-        .workbench
-        .history(&f.id, 0, Some("tracked1.txt"))
-        .unwrap();
+    let by_path = f.workbench.history(&f.id, 0, Some("tracked1.txt")).unwrap();
     assert!(by_path.iter().all(|row| row.stash.is_none()));
 
     let stash_history = |stash| {
