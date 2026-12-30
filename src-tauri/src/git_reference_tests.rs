@@ -219,11 +219,11 @@ fn remote_config_rejects_tracking_scope_nonliteral_addresses_and_hidden_credenti
         serde_json::to_string(&f.workbench.git_remote_configuration(&f.id).unwrap()).unwrap();
     assert!(listed.contains("redacted"));
     assert!(!listed.contains("fixture-user"));
+    assert_eq!(git(&f.repo, &["rev-parse", &remote.name]), remote.revision);
     assert_eq!(
-        git(&f.repo, &["rev-parse", &remote.name]),
-        remote.revision
+        git(&f.repo, &["rev-parse", "refs/remotes/orphan/extra"]),
+        f.head
     );
-    assert_eq!(git(&f.repo, &["rev-parse", "refs/remotes/orphan/extra"]), f.head);
 }
 
 #[test]
@@ -231,7 +231,10 @@ fn reference_list_reports_local_tracking_distances_without_affecting_pin_approva
     let f = Fixture::new();
     let tree = git(&f.repo, &["rev-parse", "HEAD^{tree}"]);
     let commit = |parent: &str, message: &str| {
-        git(&f.repo, &["commit-tree", &tree, "-p", parent, "-m", message])
+        git(
+            &f.repo,
+            &["commit-tree", &tree, "-p", parent, "-m", message],
+        )
     };
     let local = commit(&commit(&f.head, "local 1"), "local 2");
     let remote = commit(&commit(&f.head, "remote 1"), "remote 2");
