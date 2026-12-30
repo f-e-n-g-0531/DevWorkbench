@@ -228,6 +228,16 @@ pub enum WriteAction {
         paths: Vec<String>,
         message: String,
     },
+    ApplyStash {
+        entry: usize,
+        object: String,
+        subject: String,
+    },
+    DropStash {
+        entry: usize,
+        object: String,
+        subject: String,
+    },
     Add {
         paths: Vec<String>,
     },
@@ -352,6 +362,8 @@ impl WriteAction {
             Self::ChooseConflictSide { .. } => "chooseConflictSide",
             Self::StopTracking { .. } => "stopTracking",
             Self::StashSelected { .. } => "stashSelected",
+            Self::ApplyStash { .. } => "applyStash",
+            Self::DropStash { .. } => "dropStash",
             Self::Add { .. } => "add",
             Self::Revert { .. } => "revert",
             Self::Resolve { .. } => "resolve",
@@ -395,6 +407,8 @@ impl WriteAction {
             | Self::ChooseConflictSide { path, .. }
             | Self::SvnReverseFile { path, .. } => std::slice::from_ref(path),
             Self::CreateReference { .. }
+            | Self::ApplyStash { .. }
+            | Self::DropStash { .. }
             | Self::DeleteReference { .. }
             | Self::SwitchBranch { .. }
             | Self::RenameBranch { .. }
@@ -551,13 +565,17 @@ impl Workbench {
 
     pub fn git_stashes(&self, id: &str) -> Result<Vec<GitStash>> {
         let repo = self.repository(id)?;
+        self.read_git_stashes(&repo)
+    }
+
+    fn read_git_stashes(&self, repo: &ScopedRepository) -> Result<Vec<GitStash>> {
         if repo.item.kind != Kind::Git {
             return Err("Choose a Git repository".into());
         }
         normal_git_metadata(&repo.directory, "refs/stash")?;
         normal_git_metadata(&repo.directory, "logs/refs/stash")?;
         let raw = self.git(
-            &repo,
+            repo,
             &["stash", "list", "-n", "100", "--format=%H%x09%P%x09%gs"],
             MAX_TEXT,
         )?;
@@ -580,6 +598,46 @@ impl Workbench {
                 })
             })
             .collect()
+    }
+
+    fn checked_stash(&self, repo: &ScopedRepository, action: &WriteAction) -> Result<GitStash> {
+        let (entry, object, subject) = match action {
+            WriteAction::ApplyStash { entry, object, subject }
+            | WriteAction::DropStash { entry, object, subject } => (entry, object, subject),
+            _ => return Err("Choose a Git stash".into()),
+        };
+        validate_git_revision(object)?;
+        self.read_git_stashes(repo)?
+            .into_iter()
+            .nth(*entry)
+            .filter(|stash| stash.revision == *object && stash.subject == *subject)
+            .ok_or_else(|| "The selected Git stash changed".into())
+    }
+
+    fn stash_paths(&self, repo: &ScopedRepository, stash: &GitStash) -> Result<Vec<String>> {
+        let raw = self.git(
+            repo,
+            &[
+                "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
+                "--ignore-submodules=none", &stash.base, &stash.revision, "--",
+            ],
+            MAX_TEXT,
+        )?;
+        let fields: Vec<_> = utf8(&raw)?.split_terminator('\0').collect();
+        let (entries, remaining) = fields.as_chunks::<2>();
+        if !remaining.is_empty() || entries.is_empty() || entries.len() > MAX_SELECTION {
+            return Err("The stash does not contain a supported number of changed files".into());
+        }
+        entries.iter().map(|[header, path]| {
+            let modes: Vec<_> = header.split_ascii_whitespace().collect();
+            if !matches!(modes.as_slice(), [old, new, _, _, "M"]
+                if matches!(*old, ":100644" | ":100755") && &old[1..] == *new)
+            {
+                return Err("Applying a stash requires modifications to existing ordinary files".into());
+            }
+            selected_path(repo, path)?;
+            Ok((*path).into())
+        }).collect()
     }
 
     pub fn git_head_log(&self, id: &str) -> Result<Vec<GitHeadMovement>> {
@@ -1722,7 +1780,11 @@ impl Workbench {
             None
         };
         let patch = self.selection_patch(&repo, &action)?;
-        let affected_paths = self.branch_switch_paths(&repo, &status, &action)?;
+        let affected_paths = if matches!(action, WriteAction::ApplyStash { .. }) {
+            self.stash_paths(&repo, &self.checked_stash(&repo, &action)?)?
+        } else {
+            self.branch_switch_paths(&repo, &status, &action)?
+        };
         let approval_id = Uuid::new_v4().to_string();
         let approval = WriteApproval {
             id: approval_id.clone(),
@@ -1800,6 +1862,32 @@ impl Workbench {
         action: &WriteAction,
     ) -> Result<[u8; 32]> {
         let paths = action.paths();
+        if matches!(action, WriteAction::ApplyStash { .. } | WriteAction::DropStash { .. }) {
+            let stash = self.checked_stash(repo, action)?;
+            let log = read_file(&repo.directory.join(".git/logs/refs/stash"), MAX_STATUS)?;
+            let mut hash = Sha256::new();
+            hash.update(serde_json::to_vec(&(action, &status.branch, &status.version))
+                .map_err(|_| "Invalid Git stash state")?);
+            hash.update(Sha256::digest(log));
+            if matches!(action, WriteAction::ApplyStash { .. }) {
+                let mut total = 0;
+                for path in self.stash_paths(repo, &stash)? {
+                    let flags = self.git(repo, &["ls-files", "-v", "-z", "--", &path], MAX_TEXT)?;
+                    if flags != format!("H {path}\0").as_bytes()
+                        || status.changes.iter().any(|change| change.path == path)
+                    {
+                        return Err("The paths in the stash must be tracked and unmodified".into());
+                    }
+                    let body = read_file(&selected_path(repo, &path)?, MAX_TEXT)?;
+                    total += body.len();
+                    if total > MAX_STATUS {
+                        return Err("The selected stash files exceed the size limit".into());
+                    }
+                    hash.update(Sha256::digest(body));
+                }
+            }
+            return Ok(hash.finalize().into());
+        }
         if let WriteAction::RestoreHistoricalFile {
             path,
             source,
@@ -2145,6 +2233,13 @@ impl Workbench {
         if let WriteAction::SvnReverseFile { path, change } = action {
             return self.svn_reverse_preview(repo, path, change).map(Some);
         }
+        if matches!(action, WriteAction::ApplyStash { .. }) {
+            let stash = self.checked_stash(repo, action)?;
+            return self.git(repo, &[
+                "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+                "--no-textconv", "--ignore-submodules=none", &stash.base, &stash.revision, "--",
+            ], MAX_TEXT).map(Some);
+        }
         let (paths, staged) = match action {
             WriteAction::StageHunks { paths, .. } | WriteAction::RestoreHunks { paths, .. } => {
                 (paths, false)
@@ -2204,6 +2299,7 @@ impl Workbench {
         if !matches!(
             action,
             WriteAction::RestoreHunks { .. }
+                | WriteAction::ApplyStash { .. }
                 | WriteAction::EditLines {
                     operation: LineOperation::Restore,
                     ..
@@ -2231,6 +2327,11 @@ impl Workbench {
         status: &ChangeSet,
         action: &WriteAction,
     ) -> Result<()> {
+        if let WriteAction::DropStash { entry, .. } = action {
+            self.checked_stash(repo, action)?;
+            let selector = format!("stash@{{{entry}}}");
+            return self.git(repo, &["stash", "drop", "--", &selector], MAX_TEXT).map(|_| ());
+        }
         if let WriteAction::SvnReverseFile { path, change } = action {
             return self
                 .svn_reverse_merge(repo, path, change, false)
