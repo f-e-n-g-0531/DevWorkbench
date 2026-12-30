@@ -223,10 +223,7 @@ fn remote_config_rejects_tracking_scope_nonliteral_addresses_and_hidden_credenti
         git(&f.repo, &["rev-parse", &remote.name]),
         remote.revision
     );
-    assert_eq!(
-        git(&f.repo, &["rev-parse", "refs/remotes/orphan/extra"]),
-        f.head
-    );
+    assert_eq!(git(&f.repo, &["rev-parse", "refs/remotes/orphan/extra"]), f.head);
 }
 
 #[test]
