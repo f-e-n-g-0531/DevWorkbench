@@ -5,6 +5,14 @@ type Translate = (zh: string, en: string) => string
 const pageSize = 50
 
 export function ImportResult({ mode, summary: s, t }: { mode: ImportMode; summary: ImportSummary; t: Translate }) {
+  if (mode === 'gitReferences') return <div className="field" role="status">
+    <span>{t(`已导入：固定分支 ${s.gitPins}，隐藏分支 ${s.gitHidden}，展开设置 ${s.gitFolders}。`,
+      `Imported — pins: ${s.gitPins}, hidden branches: ${s.gitHidden}, folder settings: ${s.gitFolders}.`)}</span>
+    <span>{t(`已跳过：固定分支 ${s.skippedGitPins}，隐藏分支 ${s.skippedGitHidden}，展开设置 ${s.skippedGitFolders}。`,
+      `Skipped — pins: ${s.skippedGitPins}, hidden branches: ${s.skippedGitHidden}, folder settings: ${s.skippedGitFolders}.`)}</span>
+    <span>{t('已有设置按组保留。重复项、失效引用、默认展开状态和不支持的节点也会跳过。',
+      'Existing settings are kept by group. Duplicates, stale references, default folder states and unsupported nodes are also skipped.')}</span>
+  </div>
   const changed = (flag: boolean) => flag ? t('已导入', 'imported') : t('保留当前值', 'kept')
   return <div className="field" role="status">
     {s.ai ? t('AI 配置已导入。', 'Imported the AI profile.')

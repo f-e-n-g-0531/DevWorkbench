@@ -1,4 +1,17 @@
-import type { GitReference } from './protocol'
+import type { BranchReference, GitReference } from './protocol'
+
+// Check every original tip, including those now hidden. An empty result pauses the
+// existing selection; it must never be treated as an unrestricted history request.
+export function reconcileHistoryBranches(selected: BranchReference[], refs: GitReference[]) {
+  const live = new Map(refs.filter(item => !item.symbolic).map(item => [item.name, item]))
+  const remaining: BranchReference[] = []
+  for (const branch of selected) {
+    const current = live.get(branch.name)
+    if (!current || current.revision !== branch.revision) return []
+    if (!current.hidden) remaining.push(branch)
+  }
+  return remaining
+}
 
 const sections = ['pinned', 'local', 'remote', 'tags'] as const
 type Section = typeof sections[number]

@@ -13,6 +13,7 @@ import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
 import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnChangelists, SvnProperties, SvnUpdates, SvnWorkingCopyReview, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
+import { reconcileHistoryBranches } from './referenceTree'
 
 const initialWorkspace: WorkspaceState = { current: null, repositories: [], recent: [], scanLimited: false }
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
@@ -207,7 +208,9 @@ export function App() {
   const [importMode, setImportMode] = useState<ImportMode | null>(null)
   const [imported, setImported] = useState<ImportSummary | null>(null)
   const [importTarget, setImportTarget] = useState<WorkspaceState['current']>(null)
-  const staleTarget = importMode === 'workspaceDocuments' && (!importTarget || importTarget.id !== workspace.current?.id || workspace.current.availability !== 'available')
+  const [gitImport, setGitImport] = useState<{ id: string; path: string; epoch: number }>()
+  const staleTarget = importMode === 'gitReferences' ? !gitImport || gitImport.id !== repoId
+    : importMode === 'workspaceDocuments' && (!importTarget || importTarget.id !== workspace.current?.id || workspace.current.availability !== 'available')
   const pickerRequest = useRef(0)
   const [exportSource, setExportSource] = useState<ExportSource | null>(null)
   const [exportName, setExportName] = useState('')
@@ -263,6 +266,34 @@ export function App() {
       'The selected branch changed or is symbolic': '所选分支已变化或是符号引用，请重新选择分支。',
       'Too many hidden branches': '最多可隐藏 4096 个分支。',
       'Invalid settings': '无法读取已保存的设置。',
+      'Choose the target Git working tree': '请选择要导入偏好的 Git 工作树。',
+      'No legacy Git reference preferences were found for this working tree. Select the matching old application data directory.': '未找到与此工作树匹配的 Git 引用偏好，请选择对应的旧版数据目录。',
+      'Legacy Git reference preferences require the original Windows working tree path': '只能在原 Windows 工作树路径下导入旧版 Git 引用偏好。',
+      "Cannot match legacy Git reference preferences for this working tree path's characters": '工作树路径含无法按旧版规则匹配的字符，目前只支持 ASCII、基本汉字及扩展 A。',
+      'Invalid legacy Git branch history preferences': '旧版 Git 分支偏好格式无效。',
+      'Invalid legacy Git reference expansion preferences': '旧版 Git 引用展开设置格式无效。',
+      'Too many legacy Git branch preferences': '旧版固定或隐藏分支超过每组 4096 条的限制。',
+      'Too many Git reference folders': 'Git 引用展开设置超过 1024 项。',
+      'Git reference folder preferences exceed the size limit': 'Git 引用展开设置超过大小限制。',
+      'Shared Git metadata is unavailable for legacy reference import': '共享 Git 元数据的工作树暂不支持导入旧版引用偏好。',
+      'Cannot read the legacy Git preference file. Use a regular unlinked file up to 256 KiB.': '无法读取旧版 Git 偏好文件，请使用不超过 256 KiB 的普通文件，不支持链接。',
+      'The selected directory was replaced': '所选目录已被替换，请重新选择。',
+      'Directory selection expired': '目录选择已过期，请重新选择。',
+      'Repository selection expired': '仓库选择已过期，请重新选择。',
+      'The selected repository has moved or changed identity': '所选仓库已移动或被替换，请重新选择。',
+      'Unexpected Git reference format': '无法识别 Git 返回的引用格式。',
+      'Git reported an error while reading references': 'Git 读取引用时报告了错误，未导入偏好。',
+      'Cannot inspect the Git metadata': '无法检查 Git 元数据。',
+      'Linked or special Git metadata is unavailable': 'Git 元数据包含链接或特殊文件，无法安全读取。',
+      'The selected file is linked or unavailable': '所选文件是链接或无法访问。',
+      'Cannot start the version control tool': '无法启动版本控制工具。',
+      'Version control operation timed out': '版本控制操作超时。',
+      'Version control output timed out': '读取版本控制工具的输出超时。',
+      'Version control output exceeds the size limit': '版本控制工具的输出超过大小限制。',
+      'Version control output is unavailable': '无法获取版本控制工具的输出。',
+      'Cannot collect version control output': '无法收集版本控制工具的输出。',
+      'Cannot read version control output': '无法读取版本控制工具的输出。',
+      'Non-Unicode command output is unavailable': '命令输出不是有效的 UTF-8 文本。',
       'Cannot supply version control input': '无法向版本控制工具传递输入。',
       'Unhide the branch before combining histories': '请先取消隐藏，再将分支加入组合历史。',
       'Select between 1 and 64 history branches': '请选择 1 至 64 个分支查看历史。',
@@ -291,7 +322,11 @@ export function App() {
       'Confirmation has expired': '确认已过期，请重新审阅。',
       'The repository changed. Review the selection again': '仓库已变化，请重新审阅。',
     }
-    setError(t(messages[message] ?? message, message))
+    const setting = /^Unsupported repository Git setting: ([a-zA-Z0-9]{1,32}|(?:branch|remote)\.\*)$/.exec(message)
+    const exit = /^Version control command failed \(exit (-?\d{1,10})\)$/.exec(message)
+    if (setting) setError(t(`不支持此仓库的 Git 配置项：${setting[1]}。`, message))
+    else if (exit) setError(t(`版本控制命令执行失败（退出码 ${exit[1]}）。`, message))
+    else setError(t(messages[message] ?? message, message))
   }
 
   function reportSvnWorkingCopy(reason: unknown) {
@@ -435,6 +470,8 @@ export function App() {
     setImported(null)
     setImportMode(mode)
     setImportTarget(mode === 'workspaceDocuments' ? workspace.current : null)
+    setGitImport(mode === 'gitReferences' && repo?.kind === 'git'
+      ? { id: repo.id, path: repo.path, epoch: repositoryEpoch.current } : undefined)
     setExportSource(source)
     setExportName(source?.type === 'patch' ? 'changes.patch'
       : source?.type === 'svnFile' || source?.type === 'gitFile'
@@ -475,8 +512,50 @@ export function App() {
     } finally { setBusy(false) }
   }
 
+  async function importGitPreferences(pageId: string, target: NonNullable<typeof gitImport>) {
+    const current = () => target.epoch === repositoryEpoch.current && target.id === selectedRepository.current
+    if (!current()) {
+      report('Repository selection expired')
+      return
+    }
+    setBusy(true)
+    try {
+      const summary = await api.importLegacy(pageId, 'gitReferences', target.id)
+      if (!current()) return
+      setPicker(null)
+      setImported(summary)
+      if (!summary.gitHidden || directHistory || offset === null) return
+
+      let branches = historyBranches
+      if (branches) {
+        // The import has committed. If the follow-up read fails, pause history rather
+        // than reporting a failed import or retrying without a branch filter.
+        const refs = await api.gitReferences(target.id).catch(() => [])
+        if (!current()) return
+        branches = reconcileHistoryBranches(branches, refs)
+        if (!branches.length) {
+          setHistory([])
+          setOffset(null)
+          return
+        }
+      }
+      setHistory([])
+      setOffset(previous => previous === null ? null : 0)
+      setHistoryScope({ id: target.id, path: historyPath, search: historySearch, branches })
+    } catch (reason) {
+      if (!current()) return
+      setPicker(null)
+      setModal('preferences')
+      report(reason)
+    } finally { setBusy(false) }
+  }
+
   async function importProfile() {
     if (!picker?.location || !importMode || busy || staleTarget) return
+    if (importMode === 'gitReferences') {
+      if (gitImport) await importGitPreferences(picker.id, gitImport)
+      return
+    }
     setBusy(true)
     try {
       const summary = await api.importLegacy(picker.id, importMode,
@@ -958,6 +1037,8 @@ export function App() {
                 <button disabled={offset === null} onClick={() => { setSearch(''); applyHistorySearch() }}>
                   {t('清除搜索', 'Clear search')}</button>
               </div>}
+              {offset === null && historyBranches && <p role="status">{t('所选分支已变化、已隐藏或无法核实。请重新选择分支或查看全部提交。',
+                'Selected branches changed, are hidden or could not be verified. Select branches again or view all history.')}</p>}
               {(historyPath || historyBranches) && <div className="actions compact history-scope">
                 {historyPath && <code>{historyPath}</code>}
                 {historyBranches?.map(item => <code key={item.name} title={item.revision}>{item.name}</code>)}
@@ -1053,10 +1134,13 @@ export function App() {
     {modal === 'legacyArchive' && workspace.current && <Dialog title={t('旧版归档', 'Legacy archive')} onClose={close} closeLabel={cancelLabel}>
       <LegacyArchive key={workspace.current.id} workspace={workspace.current} t={t}/>
     </Dialog>}
-    {modal === 'picker' && <Dialog title={exportSource ? t('另存为', 'Save as') : importMode ? t('导入旧版数据', 'Import legacy data') : t('打开工作区', 'Open workspace')} onClose={closePicker} closeLabel={cancelLabel}>
+    {modal === 'picker' && <Dialog title={exportSource ? t('另存为', 'Save as') : importMode ? t('导入旧版数据', 'Import legacy data') : t('打开工作区', 'Open workspace')} onClose={closePicker} closeLabel={cancelLabel} closeDisabled={busy}>
       {savedFile && <p role="status">{t('已保存', 'Saved')} {savedFile}</p>}
       {importTarget && <p className="field">{t('目标工作区：', 'Destination workspace: ')}<strong>{importTarget.path}</strong></p>}
-      {staleTarget && <p className="error-text" role="alert">{t('工作区已更改，请重新选择。', 'The workspace changed. Select it again.')}</p>}
+      {gitImport && <p className="field">{t('目标 Git 工作树：', 'Destination Git working tree: ')}<strong>{gitImport.path}</strong></p>}
+      {staleTarget && <p className="error-text" role="alert">{importMode === 'gitReferences'
+        ? t('仓库已更改，请重新选择。', 'The repository changed. Select it again.')
+        : t('工作区已更改，请重新选择。', 'The workspace changed. Select it again.')}</p>}
       {imported && importMode ? <>
         <ImportResult mode={importMode} summary={imported} t={t}/>
         <div className="dialog-actions">
@@ -1066,6 +1150,9 @@ export function App() {
       </> : <>
       {importMode === 'profile' && <p className="field">{t('选择旧版数据目录副本，导入最近工作区、外观、语言、更新渠道和窗口布局，并归档有关联的历史任务和文档。', 'Choose a copy of the legacy data directory to import recent workspaces, appearance, language, update channel and window layout, and archive associated tasks and documents.')}</p>}
       {importMode === 'workspaceDocuments' && <p className="field">{t('选择包含 .devworkbench/code-reports/ 的工作区副本。报告和证据可能含源码，只会归档到上面的工作区，不会发送给 AI。', 'Select a workspace copy containing .devworkbench/code-reports/. Reports and evidence may include source code. They are archived only in the workspace above, not sent to AI.')}</p>}
+      {importMode === 'gitReferences' && <p className="field">{t(
+        '选择旧版数据目录副本，导入固定分支、隐藏分支和引用树展开设置。已有设置按组保留。旧版只记录 Windows 工作树路径的摘要，无法区分同一路径下重建的仓库。请确认上面的路径仍对应原仓库。',
+        'Choose a copy of the legacy data directory to import pins, hidden branches and folder settings. Existing groups are kept. The old app stored only a hash of the Windows working tree path. Confirm that the original repository is still at the path above.')}</p>}
       {importMode === 'svnCredentials' && <p className="field">{t('选择旧版数据目录的副本，将同一 Windows 用户的 SVN 账号导入当前工作副本。', 'Choose a copy of the legacy data directory to import the same Windows user’s SVN account for this working copy.')}</p>}
       {importMode === 'aiCredentials' && <p className="field">{t('选择旧版数据目录的副本，将同一 Windows 用户的活动 AI 配置转存到系统凭据库。', 'Choose a copy of the legacy data directory to move the same Windows user’s active AI profile into the system vault.')}</p>}
       <DirectoryPicker page={picker} busy={busy} onNavigate={id => void navigate(id)} t={t}/>
@@ -1106,6 +1193,8 @@ export function App() {
             <button type="button" onClick={() => setModal('legacyArchive')}>{t('查看旧版归档', 'View legacy archive')}</button>
           </>}
           <button type="button" onClick={() => void openPicker('aiCredentials')}>{t('导入 Windows AI 凭据…', 'Import Windows AI credentials…')}</button>
+          {repo?.kind === 'git' && <button type="button" disabled={busy} onClick={() => void openPicker('gitReferences')}>
+            {t('导入旧版 Git 引用偏好…', 'Import legacy Git reference preferences…')}</button>}
           {repo?.kind === 'svn' && <button type="button" onClick={() => void openPicker('svnCredentials')}>{t('将旧 Windows SVN 账号导入当前项目…', 'Import old Windows SVN account for this repository…')}</button>}
         </fieldset>
         <div className="dialog-actions"><button type="button" onClick={close}>{t('取消', 'Cancel')}</button>

@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     ffi::OsString,
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -230,6 +230,12 @@ pub struct GitReference {
     pub pinned: bool,
     pub hidden: bool,
     pub annotated: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct LegacyGitReferences {
+    pub(crate) branches: BTreeSet<String>,
+    pub(crate) tree_names: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -852,6 +858,80 @@ impl Workbench {
             reference.hidden = !reference.symbolic && hidden.contains(&reference.name);
         }
         Ok(refs)
+    }
+
+    pub(crate) fn read_legacy_git_references(
+        &self,
+        repo: &ScopedRepository,
+        requested: &BTreeSet<&str>,
+        include_folders: bool,
+    ) -> Result<LegacyGitReferences> {
+        let mut candidates = BTreeSet::new();
+        for &name in requested {
+            if validate_history_branch(name).is_ok() {
+                check_legacy_ref_metadata(&repo.directory, name)?;
+                candidates.insert(name);
+            }
+        }
+        if candidates.is_empty() && !include_folders {
+            return Ok(LegacyGitReferences::default());
+        }
+        check_legacy_ref_metadata(&repo.directory, "packed-refs")?;
+        for path in ["refs/heads", "refs/remotes"] {
+            normal_git_metadata(&repo.directory, path)?;
+        }
+        if include_folders {
+            normal_git_metadata(&repo.directory, "refs/tags")?;
+        }
+
+        // Use the same scoped Git config checks as other local reads. No caller-supplied
+        // names reach Git, and inspecting object types must never fetch missing objects.
+        let mut command = self.git_command(repo)?;
+        command
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .stderr(Stdio::piped())
+            .args([
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(symref)%00%(objecttype)",
+                "refs/heads",
+                "refs/remotes",
+            ]);
+        if include_folders {
+            command.arg("refs/tags");
+        }
+        let bytes = output(command, MAX_STATUS)?;
+        let mut snapshot = LegacyGitReferences::default();
+        for line in utf8(&bytes)?.lines() {
+            let mut fields = line.split('\0');
+            let (Some(name), Some(revision), Some(symbolic), Some(kind), None) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                return Err("Unexpected Git reference format".into());
+            };
+            validate_git_revision(revision).map_err(|_| "Unexpected Git reference format")?;
+            if !symbolic.is_empty() {
+                continue;
+            }
+            if !matches!(kind, "commit" | "tree" | "blob" | "tag") {
+                return Err("Unexpected Git reference format".into());
+            }
+            if kind == "commit" && candidates.contains(name) {
+                snapshot.branches.insert(name.to_owned());
+            }
+            if include_folders
+                && ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                    .iter()
+                    .any(|&prefix| name.starts_with(prefix))
+            {
+                snapshot.tree_names.push(name.to_owned());
+            }
+        }
+        Ok(snapshot)
     }
 
     fn hidden_branches(&self, repo: &ScopedRepository) -> Result<BTreeSet<String>> {
@@ -3797,8 +3877,34 @@ fn normal_git_metadata(directory: &Path, location: &str) -> Result<()> {
     Ok(())
 }
 
+fn check_legacy_ref_metadata(directory: &Path, name: &str) -> Result<()> {
+    let mut path = directory.join(".git");
+    let mut components = name.split('/').peekable();
+    while let Some(component) = components.next() {
+        path.push(component);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err("Cannot inspect the Git metadata".into()),
+        };
+        if is_link(&metadata) || (!metadata.is_dir() && !metadata.is_file()) {
+            return Err("Linked or special Git metadata is unavailable".into());
+        }
+        if metadata.is_file() {
+            // A stale nested name can now be blocked by a shorter, regular loose ref.
+            // Verify readability and reject hard links on Windows without reading ref contents.
+            if components.peek().is_none() {
+                let handle = open_file_nofollow(&path, usize::MAX)?;
+                verify_open_file(&handle, usize::MAX)?;
+            }
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 // UI-only keys, never Git arguments or filesystem paths. Save deviations from default expansion.
-fn validate_reference_folders(folders: &[String]) -> Result<()> {
+pub(crate) fn validate_reference_folders(folders: &[String]) -> Result<()> {
     let mut remaining = 64 * 1024;
     if folders.len() > 1024 {
         return Err("Too many Git reference folders".into());
@@ -4052,6 +4158,12 @@ fn output_with_input(
         stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
         Ok::<_, std::io::Error>(bytes)
     });
+    // Some Git reads warn and omit broken references while still exiting successfully.
+    // Drain opt-in diagnostics without retaining paths or repository data in errors.
+    let diagnostics = child
+        .stderr
+        .take()
+        .map(|mut stderr| thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink())));
     let deadline = Instant::now() + TIMEOUT;
     let status = loop {
         match child.try_wait() {
@@ -4064,10 +4176,13 @@ fn output_with_input(
             }
         }
     };
-    while !reader.is_finished() && Instant::now() < deadline {
+    let pending = || {
+        !reader.is_finished() || diagnostics.as_ref().is_some_and(|reader| !reader.is_finished())
+    };
+    while pending() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(8));
     }
-    if !reader.is_finished() {
+    if pending() {
         return Err("Version control output timed out".into());
     }
     let bytes = reader
@@ -4082,6 +4197,15 @@ fn output_with_input(
             "Version control command failed (exit {})",
             status.code().unwrap_or(-1)
         ));
+    }
+    if let Some(diagnostics) = diagnostics {
+        let count = diagnostics
+            .join()
+            .map_err(|_| "Cannot collect version control output")?
+            .map_err(|_| "Cannot read version control output")?;
+        if count != 0 {
+            return Err("Git reported an error while reading references".into());
+        }
     }
     if let Some(writer) = writer {
         writer
@@ -4485,6 +4609,10 @@ fn checked_repository_path(
 }
 
 pub(crate) fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+    read_open_file(open_file_nofollow(path, maximum)?, maximum)
+}
+
+fn open_file_nofollow(path: &Path, maximum: usize) -> Result<fs::File> {
     let path = canonical_unlinked(path)?;
     let link = fs::symlink_metadata(&path).map_err(|_| "Cannot read the selected file")?;
     if !link.is_file() || is_link(&link) || link.len() > maximum as u64 {
@@ -4502,13 +4630,12 @@ pub(crate) fn read_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(0x00200000);
     }
-    let handle = options
+    options
         .open(&path)
-        .map_err(|_| "Cannot read the selected file")?;
-    read_open_file(handle, maximum)
+        .map_err(|_| "Cannot read the selected file".into())
 }
 
-pub(crate) fn read_open_file(handle: fs::File, maximum: usize) -> Result<Vec<u8>> {
+fn verify_open_file(handle: &fs::File, maximum: usize) -> Result<()> {
     let metadata = handle
         .metadata()
         .map_err(|_| "Cannot inspect the selected file")?;
@@ -4532,6 +4659,11 @@ pub(crate) fn read_open_file(handle: fs::File, maximum: usize) -> Result<Vec<u8>
             return Err("The selected file is linked or unavailable".into());
         }
     }
+    Ok(())
+}
+
+pub(crate) fn read_open_file(handle: fs::File, maximum: usize) -> Result<Vec<u8>> {
+    verify_open_file(&handle, maximum)?;
     let mut bytes = Vec::new();
     handle
         .take((maximum + 1) as u64)

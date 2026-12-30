@@ -288,6 +288,11 @@ function mock(theme, language) {
     if (method === 'revision_details') return { parents: [], files: [{ path: 'old/previous.txt', action: 'M' }] }
     if (method === 'repository_diff') return { text: 'fixture diff', encoding: 'UTF-8' }
     if (method === 'browse_directory') return { id: 'copy', location: 'C:/copy', entries: [], hasParent: false, truncated: false }
+    if (method === 'import_legacy' && args.mode === 'gitReferences') {
+      if (window.gitImportError) throw new Error(window.gitImportError)
+      hiddenBranches.add('refs/remotes/origin/feature/login')
+      return { gitPins: 0, gitHidden: 1, gitFolders: 0, skippedGitPins: 2, skippedGitHidden: 3, skippedGitFolders: 4 }
+    }
     if (method === 'import_legacy') return { documents: 3, tasks: 0, snapshots: 0, evidence: 0, skippedArtifacts: 0, unboundSnapshots: 0 }
     if (method === 'legacy_archive' && args.workspaceId === 'ws') {
       return Array.from({ length: 51 }, (_, i) => ({ kind: i ? 'task' : 'document',
@@ -479,6 +484,54 @@ async function checkReferences({ t, click, evalPage, send }) {
   await until(() => evalPage(`${count} === 200`))
   assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 100, branches, search })
   await click(t('清除搜索', 'Clear search'), '.history button')
+  await until(() => evalPage(`${count} === 100`))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branches })
+  // An import failure leaves the selected tips intact. A successful import only removes
+  // the newly hidden branch, preserving the committed query rather than the draft.
+  await enterSearch('fixture@')
+  await submitSearch()
+  await until(() => evalPage(`${lastHistory}.search?.text === 'fixture@' && ${count} === 100`))
+  await click(t('加载更多', 'Load more'), '.history > button')
+  await until(() => evalPage(`${count} === 200`))
+  await enterSearch('draft')
+  const importPreferences = async () => {
+    await click(t('导入旧版 Git 引用偏好…', 'Import legacy Git reference preferences…'))
+    await until(() => evalPage(`document.querySelector('.picker-location')?.innerText.includes('C:/copy')`))
+    const notice = await evalPage(`document.querySelector('dialog[open]').innerText`)
+    assert(notice.includes('C:/fixture/repo') && notice.includes('Windows'))
+    await click(t('确认导入', 'Confirm import'))
+  }
+  await click(t('设置', 'Settings'))
+  for (const [en, zh] of [
+    ['Invalid legacy Git branch history preferences', '旧版 Git 分支偏好格式无效。'],
+    ['Unsupported repository Git setting: include', '不支持此仓库的 Git 配置项：include。'],
+    ['Version control command failed (exit 128)', '版本控制命令执行失败（退出码 128）。'],
+  ]) {
+    await evalPage(`window.gitImportError = ${JSON.stringify(en)}`)
+    await importPreferences()
+    await until(() => evalPage(`document.querySelector('dialog[open] .error-text')?.textContent === ${JSON.stringify(t(zh, en))}`))
+    await click(t('确定', 'OK'), 'dialog[open] .dialog-actions button')
+    await until(() => evalPage(`document.querySelectorAll('dialog[open]').length === 1`))
+    assert.equal(await evalPage(count), 200)
+    assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 100, branches, search })
+  }
+  await evalPage('window.gitImportError = null')
+  await importPreferences()
+  await until(() => evalPage(`${count} === 1 && !!document.querySelector('dialog[open] [role=status]')`))
+  assert.deepEqual(await evalPage(`window.smokeCalls.filter(([m]) => m === 'import_legacy').at(-1)[1]`),
+    { pageId: 'copy', mode: 'gitReferences', repositoryId: 'fixture-repo' })
+  const summary = await evalPage(`document.querySelector('dialog[open] [role=status]').innerText`)
+  assert(summary.includes(t('已导入：固定分支 0，隐藏分支 1，展开设置 0', 'Imported — pins: 0, hidden branches: 1, folder settings: 0')))
+  assert(summary.includes(t('已跳过：固定分支 2，隐藏分支 3，展开设置 4', 'Skipped — pins: 2, hidden branches: 3, folder settings: 4')))
+  assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branch: branches[0], search })
+  await click(t('完成', 'Done'), 'dialog[open] button')
+  await open()
+  await filter(remote)
+  await until(() => evalPage(`${names}.length === 1 && ${names}[0] === '${remote}'`))
+  assert.equal(await evalPage(`document.querySelector('.branch-visibility').textContent`), t('取消隐藏', 'Unhide'))
+  await evalPage(`${checkboxes}[0].click()`)
+  await until(() => evalPage(`${checkboxes}[0].checked`))
+  await click(submit, '.history-selection button')
   await until(() => evalPage(`${count} === 100`))
   assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branches })
   await evalPage('window.movedBranch = true')

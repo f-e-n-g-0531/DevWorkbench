@@ -23,6 +23,22 @@ it('keeps the typed IPC, Rust handlers and local main window grants in sync', ()
   expect(grants.permissions.sort()).toEqual(commands.map(name => 'allow-' + name.replaceAll('_', '-')).sort())
 })
 
+it('imports Git preferences for the selected repository only after pending folder saves', async () => {
+  let finish!: () => void
+  const blocked = new Promise<void>(resolve => { finish = resolve })
+  invoke.mockClear().mockReturnValueOnce(blocked).mockResolvedValueOnce({ gitHidden: 2 })
+  const saved = api.saveGitReferenceFolders('repo', [])
+  const imported = api.importLegacy('directory-token', 'gitReferences', 'repo')
+  await Promise.resolve()
+  expect(invoke.mock.calls).toEqual([['save_git_reference_folders', { id: 'repo', folders: [] }]])
+  finish()
+  await saved
+  await expect(imported).resolves.toEqual({ gitHidden: 2 })
+  expect(JSON.parse(JSON.stringify(invoke.mock.calls.slice(1)))).toStrictEqual([
+    ['import_legacy', { pageId: 'directory-token', mode: 'gitReferences', repositoryId: 'repo' }],
+  ])
+})
+
 it('binds a visibility change to one repository and the displayed branch tip', async () => {
   const branch = { name: 'refs/remotes/Origin/Topic', revision: 'c'.repeat(40) }
   invoke.mockClear()

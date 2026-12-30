@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GitReference } from './protocol'
-import { referenceRows } from './referenceTree'
+import { reconcileHistoryBranches, referenceRows } from './referenceTree'
 
 function ref(name: string, pinned = false): GitReference {
   return { name, pinned, hidden: false, revision: 'a'.repeat(40), symbolic: false, annotated: false, upstream: '', upstream_distance: null }
@@ -14,6 +14,26 @@ function names(search: string, pinnedOnly: boolean, ...toggled: string[]) {
   return referenceRows(refs, search, pinnedOnly, new Set(toggled), 150).rows.map(row =>
     row.kind === 'folder' ? row.key : row.item.name)
 }
+
+describe('History selection after a Git preference import', () => {
+  const local = ref('refs/heads/topic')
+  const remote = ref('refs/remotes/origin/topic')
+  const selected = [local, remote].map(({ name, revision }) => ({ name, revision }))
+  const hidden = { ...remote, hidden: true }
+
+  it('retains the original branch snapshots and order, even when tips coincide', () => {
+    expect(reconcileHistoryBranches(selected, [remote, local])).toStrictEqual(selected)
+    expect(reconcileHistoryBranches(selected, [hidden, local])).toStrictEqual([selected[0]])
+    expect(reconcileHistoryBranches(selected, [hidden, { ...local, hidden: true }])).toEqual([])
+  })
+
+  it('pauses on missing, renamed, moved or symbolic tips before dropping hidden branches', () => {
+    for (const snapshot of [[], [local], [local, { ...hidden, name: remote.name.toUpperCase() }],
+      [local, { ...hidden, revision: 'b'.repeat(40) }], [local, { ...remote, symbolic: true }]]) {
+      expect(reconcileHistoryBranches(selected, snapshot)).toEqual([])
+    }
+  })
+})
 
 describe('Git reference folders', () => {
   it('moves pinned branches to one flat section and defers closed sections', () => {

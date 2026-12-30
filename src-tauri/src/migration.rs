@@ -17,6 +17,8 @@ use crate::{
     workspace::{Language, Preferences, Result, Theme, WindowGeometry, Workbench, database_error},
 };
 
+mod git_references;
+
 const MAX_SETTING: usize = 256 * 1024;
 const MAX_BODY: usize = 32 * 1024 * 1024;
 const MAX_ARCHIVE_ITEMS: usize = 1_000;
@@ -32,6 +34,7 @@ pub enum ImportMode {
     SvnCredentials,
     WorkspaceDocuments,
     GitSsh,
+    GitReferences,
     HostConnection,
 }
 
@@ -66,6 +69,12 @@ pub struct ImportSummary {
     evidence: usize,
     skipped_artifacts: usize,
     unbound_snapshots: usize,
+    git_pins: usize,
+    git_hidden: usize,
+    git_folders: usize,
+    skipped_git_pins: usize,
+    skipped_git_hidden: usize,
+    skipped_git_folders: usize,
 }
 
 #[tauri::command]
@@ -183,6 +192,11 @@ impl Workbench {
                 source,
                 verify,
                 workspace_id.ok_or("Choose the target workspace before importing its report copy")?,
+            ),
+            ImportMode::GitReferences => self.import_git_references(
+                source,
+                verify,
+                repository_id.ok_or("Choose the target Git working tree")?,
             ),
             ImportMode::GitSsh => {
                 #[cfg(windows)]

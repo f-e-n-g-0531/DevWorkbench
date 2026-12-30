@@ -246,7 +246,7 @@ export interface UpdateSettings {
   blocked: 'missingPublicKey' | 'unsupportedInstallation' | null
 }
 export interface UpdateOffer { id: string; version: string; platform: string; notes: string | null }
-export type ImportMode = 'profile' | 'aiCredentials' | 'svnCredentials' | 'workspaceDocuments' | 'gitSsh' | 'hostConnection'
+export type ImportMode = 'profile' | 'aiCredentials' | 'svnCredentials' | 'workspaceDocuments' | 'gitReferences' | 'gitSsh' | 'hostConnection'
 export interface ArchivedItem {
   kind: 'document' | 'task' | 'snapshot' | 'evidence'
   item: string; bytes: number; sha256: string
@@ -256,6 +256,8 @@ export interface ImportSummary {
   workspaces: number; skippedWorkspaces: number; preferences: boolean; channel: boolean; window: boolean
   ai: boolean; svn: boolean; documents: number; tasks: number; snapshots: number; evidence: number
   skippedArtifacts: number; unboundSnapshots: number
+  gitPins: number; gitHidden: number; gitFolders: number
+  skippedGitPins: number; skippedGitHidden: number; skippedGitFolders: number
 }
 
 // Serialize preference snapshots across rapid clicks and dialog remounts, even after a failed write.
@@ -269,8 +271,11 @@ export const api = {
   prepareGitCreation: (pageId: string, action: GitCreation) =>
     invoke<GitCreationReview>('prepare_git_creation', { pageId, action }),
   executeGitCreation: (approvalId: string) => invoke<WorkspaceState>('execute_git_creation', { approvalId }),
-  importLegacy: (pageId: string, mode: ImportMode, repositoryId?: string, workspaceId?: string) =>
-    invoke<ImportSummary>('import_legacy', { pageId, mode, repositoryId, workspaceId }),
+  importLegacy: async (pageId: string, mode: ImportMode, repositoryId?: string, workspaceId?: string) => {
+    // A folder snapshot queued before closing the references dialog takes precedence over import.
+    if (mode === 'gitReferences') await folderWrites
+    return invoke<ImportSummary>('import_legacy', { pageId, mode, repositoryId, workspaceId })
+  },
   legacyArchive: (workspaceId: string, offset: number) =>
     invoke<ArchivedItem[]>('legacy_archive', { workspaceId, offset }),
   legacyReport: (workspaceId: string, item: string, sha256: string) =>
