@@ -16,7 +16,7 @@ use repository::{
     ChangeSet, ConflictSide, Diff, DiffSource, GitHeadMovement, GitReference, GitStash,
     HistoryItem, IgnoredPaths, RevisionDetails, SvnPathInfo, WriteAction, WriteApproval,
 };
-use tauri::{Manager, State, WindowEvent};
+use tauri::{Manager, State, WebviewWindowBuilder, WindowEvent};
 use workspace::{
     Navigate, Operation, PickerPage, Preferences, Result, WindowGeometry, Workbench, WorkspaceState,
 };
@@ -531,21 +531,51 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|application| {
-            let root = match data_root().map_err(std::io::Error::other)? {
+            let override_root = data_root().map_err(std::io::Error::other)?;
+            let isolated = override_root.is_some();
+            let root = match override_root {
                 Some(root) => root,
                 None => application.path().app_local_data_dir()?,
             };
             let workbench = Arc::new(Workbench::open(&root).map_err(std::io::Error::other)?);
             application.manage(Arc::clone(&workbench));
-            if let Some(window) = application.get_webview_window("main") {
-                restore_window(&window, &workbench)?;
+            let config = application
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .ok_or_else(|| std::io::Error::other("Missing main window configuration"))?;
+            let mut builder = WebviewWindowBuilder::from_config(application, config)?;
+            if isolated {
+                let profile = workbench.root.join("webview");
+                match std::fs::create_dir(&profile) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+                let profile =
+                    workspace::canonical_unlinked(&profile).map_err(std::io::Error::other)?;
+                if !profile.is_dir() {
+                    return Err(
+                        std::io::Error::other("WebView data directory is unavailable").into(),
+                    );
+                }
+                builder = builder
+                    .data_directory(profile)
+                    .incognito(cfg!(target_os = "macos"));
             }
+            let window = builder.build()?;
+            restore_window(&window, &workbench)?;
             Ok(())
         })
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::CloseRequested { .. }) {
                 let workbench = window.state::<Arc<Workbench>>();
-                let _ = save_window(window, &workbench);
+                let trace = workbench.root.join("window-close-trace");
+                let _ = std::fs::write(&trace, "called");
+                let result = save_window(window, &workbench);
+                let _ = std::fs::write(&trace, format!("returned {result:?}"));
             }
         })
         .invoke_handler(tauri::generate_handler![
