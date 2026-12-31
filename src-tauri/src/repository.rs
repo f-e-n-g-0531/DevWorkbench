@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
     io::{ErrorKind, Read, Write},
@@ -45,6 +45,9 @@ pub use git_stash::{GitStash, StashTarget};
 mod git_worktrees;
 pub use git_worktrees::GitWorktree;
 
+#[path = "git_ignore.rs"]
+mod git_ignore;
+
 #[path = "git_conflict.rs"]
 mod git_conflict;
 use git_conflict::{ConflictStages, ConflictWritePreview};
@@ -52,7 +55,7 @@ pub use git_conflict::{GitConflictEditor, GitConflictResolution};
 
 #[path = "git_sequence.rs"]
 mod git_sequence;
-pub use git_sequence::{GitOperationMode, GitOperationState, GitSequencePreview};
+pub use git_sequence::{GitOperationMode, GitOperationState, GitRebaseStep, GitSequencePreview};
 
 #[cfg(test)]
 #[path = "git_reference_tests.rs"]
@@ -192,6 +195,10 @@ pub struct HistoryItem {
     pub date: String,
     pub message: String,
     pub revision_lookup: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stash: Option<GitStash>,
 }
@@ -357,6 +364,8 @@ pub enum WriteAction {
         onto: String,
         head: String,
         branch: String,
+        #[serde(default)]
+        steps: Vec<GitRebaseStep>,
     },
     FinishGitOperation {
         mode: GitOperationMode,
@@ -407,6 +416,10 @@ pub enum WriteAction {
     },
     StopTracking {
         paths: Vec<String>,
+    },
+    GitIgnore {
+        paths: Vec<String>,
+        local: bool,
     },
     StashSelected {
         paths: Vec<String>,
@@ -534,6 +547,9 @@ pub enum WriteAction {
         path: String,
         change: String,
     },
+    SvnReverseRevision {
+        change: String,
+    },
     SvnCleanup,
     #[serde(rename_all = "camelCase")]
     SvnLock {
@@ -581,8 +597,8 @@ impl ConflictSide {
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Upstream {
-    name: String,
-    revision: String,
+    pub(crate) name: String,
+    pub(crate) revision: String,
 }
 
 impl WriteAction {
@@ -603,6 +619,7 @@ impl WriteAction {
             Self::ChooseConflictSide { .. } => "chooseConflictSide",
             Self::ResolveGitConflict { .. } => "resolveGitConflict",
             Self::StopTracking { .. } => "stopTracking",
+            Self::GitIgnore { .. } => "gitIgnore",
             Self::StashSelected { .. } => "stashSelected",
             Self::StashAll { .. } => "stashAll",
             Self::ApplyStash { .. } => "applyStash",
@@ -644,6 +661,7 @@ impl WriteAction {
             Self::SvnUpdateWorkingCopy { .. } => "svnUpdateWorkingCopy",
             Self::SvnSwitch { .. } => "svnSwitch",
             Self::SvnReverseFile { .. } => "svnReverseFile",
+            Self::SvnReverseRevision { .. } => "svnReverseRevision",
             Self::SvnCleanup => "svnCleanup",
             Self::SvnLock { unlock: false, .. } => "svnLock",
             Self::SvnLock { unlock: true, .. } => "svnUnlock",
@@ -660,6 +678,7 @@ impl WriteAction {
             | Self::EditLines { paths, .. }
             | Self::RestoreWorktree { paths }
             | Self::StopTracking { paths }
+            | Self::GitIgnore { paths, .. }
             | Self::StashSelected { paths, .. }
             | Self::Add { paths }
             | Self::Revert { paths }
@@ -696,6 +715,7 @@ impl WriteAction {
             | Self::SvnCleanup
             | Self::SvnUpdateWorkingCopy { .. }
             | Self::SvnSwitch { .. }
+            | Self::SvnReverseRevision { .. }
             | Self::SvnIgnore { .. } => &[],
         }
     }
@@ -739,6 +759,61 @@ pub(crate) struct ApprovedWrite {
 }
 
 impl Workbench {
+    pub(crate) fn git_external_diff(
+        &self,
+        id: &str,
+        source: &DiffSource,
+        paths: &[String],
+    ) -> Result<()> {
+        let repo = self.repository(id)?;
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        if paths.is_empty() || paths.len() > MAX_SELECTION {
+            return Err("Select one or more files for external comparison".into());
+        }
+        let staged = match source {
+            DiffSource::Index { .. } => true,
+            DiffSource::Worktree { .. } => false,
+            DiffSource::Compare { .. } => {
+                return Err("External comparison is available for current changes only".into());
+            }
+        };
+        let status = self.read_status(&repo)?;
+        for path in paths {
+            relative_path(path)?;
+            selected_path(&repo, path)?;
+            let change = status
+                .changes
+                .iter()
+                .find(|change| change.path == *path)
+                .ok_or("The selected comparison paths changed")?;
+            if (staged && change.index == " ") || (!staged && change.worktree == " ") {
+                return Err("The selected comparison paths changed".into());
+            }
+        }
+        let configured = self.git(&repo, &["config", "--get", "diff.tool"], 256)?;
+        let tool = utf8(&configured)?.trim();
+        if tool.is_empty()
+            || tool
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err("Set a single Git diff.tool before using external comparison".into());
+        }
+        let mut arguments = vec!["difftool", "--no-prompt"];
+        let tool_argument = format!("--tool={tool}");
+        arguments.push(&tool_argument);
+        if staged {
+            arguments.push("--cached");
+        }
+        arguments.push("--");
+        arguments.extend(paths.iter().map(String::as_str));
+        self.git(&repo, &arguments, MAX_TEXT)
+            .map(|_| ())
+            .map_err(|error| format!("External Git diff failed: {error}"))
+    }
+
     pub fn svn_path_info(&self, id: &str, path: &str) -> Result<SvnPathInfo> {
         let repo = self.repository(id)?;
         self.read_svn_path_info(&repo, path)
@@ -1747,6 +1822,7 @@ impl Workbench {
         repo: &ScopedRepository,
         branches: Option<&[Upstream]>,
         lookup: Option<&str>,
+        references: &[(&str, &str)],
     ) -> Result<GitHistoryRoots> {
         // A repository-wide lookup takes precedence, but never revives a stale selection.
         let selected = match branches {
@@ -1768,32 +1844,8 @@ impl Workbench {
             .filter(|text| text.starts_with(|c: char| c.is_ascii_digit()) && text.contains('.'))
             .map(|text| format!("v{text}"));
         let mut version_tip = None;
-        const FORMAT: &str = concat!(
-            "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)",
-            "%00%(*objecttype)%00%(*objectname)"
-        );
-        let hidden = self.hidden_branches(repo)?;
-        let mut command = self.history_command(repo)?;
-        command.args(["for-each-ref", FORMAT, "refs/tags"]);
-        if selected.is_none() {
-            command.args(["refs/heads", "refs/remotes"]);
-        }
-        let bytes = output(command, MAX_STATUS)?;
         let mut tips = BTreeSet::new();
-        for line in utf8(&bytes)?.lines() {
-            let fields: Vec<_> = line.split('\0').collect();
-            let [name, symref, kind, id, peeled_kind, peeled] = fields.as_slice() else {
-                return Err("Unexpected Git reference format".into());
-            };
-            if !symref.is_empty() || hidden.contains(*name) {
-                continue;
-            }
-            let tip = match (*kind, *peeled_kind) {
-                ("commit", _) => *id,
-                ("tag", "commit") if name.starts_with("refs/tags/") => *peeled,
-                _ => continue,
-            };
-            validate_git_revision(tip)?;
+        for &(name, tip) in references {
             if let Some(tag) = name.strip_prefix("refs/tags/") {
                 if exact == Some(tag) {
                     return Ok(GitHistoryRoots::Revision(tip.into()));
@@ -1813,15 +1865,45 @@ impl Workbench {
         if let Some(tips) = selected {
             return Ok(GitHistoryRoots::Tips(tips));
         }
-        // An attached HEAD (including an unborn branch) must not bypass visibility.
-        let head = read_file(&repo.directory.join(".git/HEAD"), 4096)?;
-        let head = utf8(&head)?.trim();
-        if !head.starts_with("ref:") {
-            validate_git_revision(head)?;
-            tips.insert(head);
-        }
         let tips = tips.into_iter().collect::<Vec<_>>().join("\n");
         Ok(GitHistoryRoots::Tips(tips))
+    }
+
+    fn history_references<'a>(
+        &self,
+        repo: &ScopedRepository,
+        branches: Option<&[Upstream]>,
+        bytes: &'a [u8],
+        head: &'a [u8],
+    ) -> Result<Vec<(&'a str, &'a str)>> {
+        let hidden = self.hidden_branches(repo)?;
+        let mut references = Vec::new();
+        for line in utf8(bytes)?.lines() {
+            let fields: Vec<_> = line.split('\0').collect();
+            let [name, symref, kind, id, peeled_kind, peeled] = fields.as_slice() else {
+                return Err("Unexpected Git reference format".into());
+            };
+            if !symref.is_empty()
+                || (hidden.contains(*name)
+                    && !branches.is_some_and(|items| items.iter().any(|item| item.name == *name)))
+            {
+                continue;
+            }
+            let tip = match (*kind, *peeled_kind) {
+                ("commit", _) => *id,
+                ("tag", "commit") if name.starts_with("refs/tags/") => *peeled,
+                _ => continue,
+            };
+            validate_git_revision(tip)?;
+            references.push((*name, tip));
+        }
+        // An attached HEAD (including an unborn branch) must not bypass visibility.
+        let head = utf8(head)?.trim();
+        if !head.starts_with("ref:") {
+            validate_git_revision(head)?;
+            references.push(("HEAD", head));
+        }
+        Ok(references)
     }
 
     #[cfg(test)]
@@ -1859,6 +1941,20 @@ impl Workbench {
         match repo.item.kind {
             Kind::Git => {
                 let pattern = search.map(GitHistorySearch::argument).transpose()?;
+                let mut command = self.history_command(&repo)?;
+                command.args([
+                    "for-each-ref",
+                    concat!(
+                        "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)",
+                        "%00%(*objecttype)%00%(*objectname)"
+                    ),
+                    "refs/heads",
+                    "refs/remotes",
+                    "refs/tags",
+                ]);
+                let refs = output(command, MAX_STATUS)?;
+                let head = read_file(&repo.directory.join(".git/HEAD"), 4096)?;
+                let references = self.history_references(&repo, branches, &refs, &head)?;
                 let lookup = match (path, stash, search) {
                     (None, None, Some(GitHistorySearch::Message(text))) => Some(text.trim()),
                     _ => None,
@@ -1868,7 +1964,7 @@ impl Workbench {
                     let selected = self.checked_stash(&repo, stash, &log)?;
                     (GitHistoryRoots::Tips(selected.base.clone()), vec![selected])
                 } else {
-                    let roots = self.history_roots(&repo, branches, lookup)?;
+                    let roots = self.history_roots(&repo, branches, lookup, &references)?;
                     let entries = if path.is_none()
                         && branches.is_none()
                         && matches!(&roots, GitHistoryRoots::Tips(_))
@@ -1886,7 +1982,21 @@ impl Workbench {
                     .filter(|item| seen.insert(item.target.revision.clone()))
                     .map(GitStash::history_item)
                     .collect();
-                self.git_history_page(&repo, offset, path, pattern.as_deref(), roots, stashes)
+                let mut page =
+                    self.git_history_page(&repo, offset, path, pattern.as_deref(), roots, stashes)?;
+                if path.is_none() {
+                    let positions: BTreeMap<_, _> = page
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| (item.id.clone(), index))
+                        .collect();
+                    for (name, tip) in references {
+                        if let Some(&index) = positions.get(tip) {
+                            page[index].references.push(name.into());
+                        }
+                    }
+                }
+                Ok(page)
             }
             Kind::Svn => {
                 if search.is_some() {
@@ -1917,6 +2027,8 @@ impl Workbench {
                         date: item.date.unwrap_or_default(),
                         message: item.msg.unwrap_or_default(),
                         revision_lookup: false,
+                        parents: Vec::new(),
+                        references: Vec::new(),
                         stash: None,
                     })
                     .collect())
@@ -1933,7 +2045,7 @@ impl Workbench {
         roots: GitHistoryRoots,
         mut stashes: Vec<HistoryItem>,
     ) -> Result<Vec<HistoryItem>> {
-        const DETAILS: &str = "--format=%H%x00%an%x00%aI%x00%B";
+        const DETAILS: &str = "--format=%H%x00%an%x00%aI%x00%P%x00%B";
         let revision_lookup = matches!(&roots, GitHistoryRoots::Revision(_));
         if revision_lookup && offset != 0 {
             return Ok(Vec::new());
@@ -2002,18 +2114,30 @@ impl Workbench {
             log(page.join("\n"), DETAILS, &["--no-walk=unsorted"])?
         };
         let fields: Vec<_> = utf8(&raw)?.split_terminator('\0').collect();
-        let (groups, remainder) = fields.as_chunks::<4>();
+        let (groups, remainder) = fields.as_chunks::<5>();
         if !remainder.is_empty() {
             return Err("Unexpected Git history format".into());
         }
-        stashes.extend(groups.iter().map(|parts| HistoryItem {
-            id: parts[0].into(),
-            author: parts[1].into(),
-            date: parts[2].into(),
-            message: parts[3].trim_end().into(),
-            revision_lookup,
-            stash: None,
-        }));
+        for [id, author, date, parents, message] in groups {
+            validate_git_revision(id)?;
+            let parents = parents
+                .split_ascii_whitespace()
+                .map(|parent| {
+                    validate_git_revision(parent)?;
+                    Ok(parent.to_owned())
+                })
+                .collect::<Result<_>>()?;
+            stashes.push(HistoryItem {
+                id: (*id).into(),
+                author: (*author).into(),
+                date: (*date).into(),
+                message: message.trim_end().into(),
+                revision_lookup,
+                parents,
+                references: Vec::new(),
+                stash: None,
+            });
+        }
         Ok(stashes)
     }
 
@@ -2738,6 +2862,7 @@ impl Workbench {
             .map_err(|_| "Workbench state is unavailable")?;
         let repo = self.repository(id)?;
         let svn_working_copy = self.svn_working_copy_plan(&repo, &action)?;
+        let svn_reverse = self.svn_reverse_revision_plan(&repo, &action)?;
         let status = self.read_status(&repo)?;
         let history_plan = if matches!(action, WriteAction::GitHistory { .. }) {
             Some(self.git_history_plan(&repo, &status, &action)?)
@@ -2752,7 +2877,17 @@ impl Workbench {
         };
         let conflict = self.conflict_write_plan(&repo, &status, &action)?;
         let sequence = self.git_sequence_plan(&repo, &status, &action)?;
-        let (fingerprint, affected_paths) = if let Some(plan) = &svn_working_copy {
+        let ignore = git_ignore::plan(&repo, &status, &action)?;
+        let (fingerprint, affected_paths) = if let Some(plan) = &svn_reverse {
+            (
+                plan.fingerprint,
+                plan.preview
+                    .changes
+                    .iter()
+                    .map(|change| change.path.clone())
+                    .collect(),
+            )
+        } else if let Some(plan) = &svn_working_copy {
             (
                 plan.fingerprint,
                 plan.preview
@@ -2769,6 +2904,8 @@ impl Workbench {
             (plan.fingerprint, action.paths().to_vec())
         } else if let Some(plan) = &conflict {
             (plan.fingerprint, action.paths().to_vec())
+        } else if let Some(plan) = &ignore {
+            (plan.fingerprint, Vec::new())
         } else if let WriteAction::GitSync { operation, state } = &action {
             self.git_sync_plan(&repo, *operation, state)?
         } else if action.manages_stash() {
@@ -2784,7 +2921,9 @@ impl Workbench {
         } else {
             None
         };
-        let patch = if let Some(plan) = &sequence {
+        let patch = if let Some(plan) = &svn_reverse {
+            Some(plan.patch.clone())
+        } else if let Some(plan) = &sequence {
             plan.patch.clone()
         } else if let Some((_, _, patch)) = history_plan {
             Some(patch)
@@ -2805,7 +2944,9 @@ impl Workbench {
             restore_mode,
             conflict: conflict.map(|plan| plan.preview),
             git_sequence: sequence.map(|plan| plan.preview),
-            svn_working_copy: svn_working_copy.map(|plan| plan.preview),
+            svn_working_copy: svn_working_copy
+                .map(|plan| plan.preview)
+                .or_else(|| svn_reverse.map(|plan| plan.preview)),
         };
         let mut pending = self
             .approvals
@@ -2854,6 +2995,18 @@ impl Workbench {
         {
             return Err("The SVN account changed. Review the operation again".into());
         }
+        if let Some(plan) = self.svn_reverse_revision_plan(&repo, &approved.action)? {
+            if plan.fingerprint != approved.fingerprint {
+                return Err("The repository changed. Review the selection again".into());
+            }
+            let result = self.execute_svn_reverse_revision(
+                &repo,
+                plan,
+                approved.created + WRITE_APPROVAL_TTL,
+            );
+            self.record(repo.item.kind, approved.action.label(), result.is_ok())?;
+            return result;
+        }
         if let Some(plan) = self.svn_working_copy_plan(&repo, &approved.action)? {
             if plan.fingerprint != approved.fingerprint {
                 return Err("The repository changed. Review the selection again".into());
@@ -2880,6 +3033,7 @@ impl Workbench {
                 None
             };
         let sequence = self.git_sequence_plan(&repo, &status, &approved.action)?;
+        let ignore = git_ignore::plan(&repo, &status, &approved.action)?;
         let (fingerprint, stash_paths) = if let Some(plan) = &sequence {
             (plan.fingerprint, Vec::new())
         } else if let Some((fingerprint, _, _)) = &history_plan {
@@ -2887,6 +3041,8 @@ impl Workbench {
         } else if let Some(plan) = &historical_restore_plan {
             (plan.fingerprint, Vec::new())
         } else if let Some(plan) = self.conflict_write_plan(&repo, &status, &approved.action)? {
+            (plan.fingerprint, Vec::new())
+        } else if let Some(plan) = &ignore {
             (plan.fingerprint, Vec::new())
         } else if approved.action.manages_stash() {
             self.stash_plan(&repo, &status, &approved.action)?
@@ -2908,6 +3064,8 @@ impl Workbench {
             self.execute_git_history(&repo, &approved.action)
         } else if let Some(plan) = historical_restore_plan {
             self.apply_historical_restore(&repo, plan, approved.created + WRITE_APPROVAL_TTL)
+        } else if let Some(plan) = ignore {
+            plan.apply(&repo, approved.created + WRITE_APPROVAL_TTL)
         } else if let WriteAction::ResolveGitConflict {
             path,
             snapshot,
@@ -4201,6 +4359,11 @@ fn safe_git_config(key: &str, value: &str) -> bool {
         | "core.safecrlf"
         | "core.protectntfs"
         | "core.protecthfs" => true,
+        "diff.tool" => true,
+        "difftool.prompt" => true,
+        key if key.starts_with("difftool.") => {
+            key.ends_with(".cmd") || key.ends_with(".path") || key.ends_with(".trustexitcode")
+        }
         key if key.starts_with("remote.") => key.ends_with(".url") || key.ends_with(".fetch"),
         key if key.starts_with("branch.") => key.ends_with(".remote") || key.ends_with(".merge"),
         _ => false,

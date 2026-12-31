@@ -3,6 +3,9 @@ use super::*;
 const INVALID: &str = "Cannot read the Git worktree registry safely";
 const MAX_WORKTREES: usize = 1024;
 const MAX_FIELD: usize = 4096;
+const STALE: &str = "The selected Git worktree source changed. Review it again";
+const INCOMPLETE: &str =
+    "Git could not finish the worktree checkout. Inspect the destination and worktree list";
 
 #[derive(Serialize)]
 pub struct GitWorktree {
@@ -14,6 +17,111 @@ pub struct GitWorktree {
 }
 
 impl Workbench {
+    pub(crate) fn git_worktree_source(
+        &self,
+        id: &str,
+        reference: &Upstream,
+    ) -> Result<(ScopedRepository, bool)> {
+        let repo = self.repository(id)?;
+        self.checked_branch_reference(&repo, reference, false)
+            .map_err(|_| STALE)?;
+        let worktrees = self.git_worktrees(id)?;
+        let branch = reference.name.strip_prefix("refs/heads/");
+        let detached = branch.is_none()
+            || worktrees
+                .iter()
+                .any(|entry| entry.branch.as_deref() == branch);
+        Ok((repo, detached))
+    }
+
+    pub(crate) fn create_git_worktree(
+        &self,
+        repo: &ScopedRepository,
+        reference: &Upstream,
+        detached: bool,
+        destination: &crate::workspace::SelectedDirectory,
+    ) -> Result<()> {
+        let command = || {
+            let mut command = self.git_command(repo)?;
+            command
+                .env("GIT_ALLOW_PROTOCOL", "")
+                .env("GIT_NO_LAZY_FETCH", "1");
+            Ok::<_, String>(command)
+        };
+        let mut tree = command()?;
+        tree.args(["ls-tree", "-rzt", "--full-tree", &reference.revision]);
+        crate::git_creation::validate_tree(&output(tree, 2 * 1024 * 1024)?)?;
+
+        let mut add = command()?;
+        let target = destination.verified()?;
+        if destination
+            .open_verified()?
+            .entries()
+            .map_err(|_| INCOMPLETE)?
+            .next()
+            .is_some()
+        {
+            return Err("Choose an empty directory for the Git worktree".into());
+        }
+        let start = if detached {
+            reference.revision.as_str()
+        } else {
+            reference.name.strip_prefix("refs/heads/").ok_or(STALE)?
+        };
+        add.args(["worktree", "add", "--no-checkout", "--no-guess-remote"]);
+        if detached {
+            add.arg("--detach");
+        }
+        add.args(["--", &display_path(target), start]);
+        // Register with Git's branch occupancy checks before materializing the approved tree.
+        // Separating these steps keeps a concurrently moved branch from supplying checkout bytes.
+        output(add, MAX_FIELD).map_err(|_| INCOMPLETE)?;
+        let target = destination.verified().map_err(|_| INCOMPLETE)?;
+        let target_dir = destination.open_verified().map_err(|_| INCOMPLETE)?;
+        let gitdir = read_field(&target_dir, ".git")?.ok_or(INCOMPLETE)?;
+        let admin = Path::new(
+            gitdir
+                .trim_end()
+                .strip_prefix("gitdir: ")
+                .ok_or(INCOMPLETE)?,
+        );
+        let registry = repo.directory.join(".git/worktrees");
+        let admin = canonical_unlinked(admin).map_err(|_| INCOMPLETE)?;
+        if admin.parent() != Some(registry.as_path()) {
+            return Err(INCOMPLETE.into());
+        }
+        let backlink = read_file(&admin.join("gitdir"), MAX_FIELD)?;
+        let common = read_file(&admin.join("commondir"), MAX_FIELD)?;
+        if Path::new(utf8(&backlink)?.trim_end()) != Path::new(&display_path(&target.join(".git")))
+            || utf8(&common)?.trim_end() != "../.."
+        {
+            return Err(INCOMPLETE.into());
+        }
+        let head = read_file(&admin.join("HEAD"), MAX_FIELD)?;
+        let expected = if detached {
+            reference.revision.clone()
+        } else {
+            format!("ref: {}", reference.name)
+        };
+        if utf8(&head)?.trim_end() != expected {
+            return Err(INCOMPLETE.into());
+        }
+        if !detached {
+            self.checked_branch_reference(repo, reference, false)
+                .map_err(|_| INCOMPLETE)?;
+        }
+        let mut checkout = command()?;
+        checkout
+            .current_dir(target)
+            .env("GIT_DIR", display_path(&admin))
+            .env("GIT_WORK_TREE", display_path(target))
+            .args(["read-tree", "-m", "-u", &reference.revision]);
+        destination.verified().map_err(|_| INCOMPLETE)?;
+        output(checkout, MAX_FIELD).map_err(|_| INCOMPLETE)?;
+        destination.verified().map_err(|_| INCOMPLETE)?;
+        Ok(())
+    }
+
     pub fn git_worktrees(&self, id: &str) -> Result<Vec<GitWorktree>> {
         let repo = self.repository(id)?;
         if repo.item.kind != Kind::Git {
@@ -64,7 +172,7 @@ impl Workbench {
     }
 }
 
-fn open_directory(parent: &Dir, name: &Path) -> std::io::Result<Dir> {
+pub(super) fn open_directory(parent: &Dir, name: &Path) -> std::io::Result<Dir> {
     let parent = parent.try_clone()?.into_std_file();
     let directory = cap_primitives::fs::open_dir_nofollow(&parent, name)?;
     let metadata = directory.metadata()?;

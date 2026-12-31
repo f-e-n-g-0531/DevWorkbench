@@ -1,9 +1,10 @@
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 #[cfg(windows)]
 #[path = "process_windows.rs"]
@@ -28,12 +29,20 @@ pub(super) enum Error {
     OutputTimedOut,
 }
 
-pub(super) fn output(
+pub(super) fn output(command: Command, limit: usize, timeout: Duration) -> Result<Vec<u8>, Error> {
+    output_with_input(command, limit, timeout, None)
+}
+
+pub(super) fn output_with_input(
     mut command: Command,
     limit: usize,
     timeout: Duration,
+    input: Option<Zeroizing<String>>,
 ) -> Result<Vec<u8>, Error> {
     command.stdout(Stdio::piped());
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     let deadline = Instant::now() + timeout;
     let (child, tree) = platform::Tree::spawn(command).map_err(|_| Error::Failed)?;
     let mut process = Process {
@@ -41,6 +50,14 @@ pub(super) fn output(
         tree,
     };
     let stdout = process.child_mut().stdout.take().ok_or(Error::Failed)?;
+    let writer = input
+        .map(|input| {
+            let mut stdin = process.child_mut().stdin.take().ok_or(Error::Failed)?;
+            thread::Builder::new()
+                .spawn(move || stdin.write_all(input.as_bytes()))
+                .map_err(|_| Error::Failed)
+        })
+        .transpose()?;
     let reader = thread::Builder::new()
         .spawn(move || {
             let mut bytes = Vec::new();
@@ -59,7 +76,10 @@ pub(super) fn output(
                 Error::CommandTimedOut
             });
         }
-        if exited && reader.is_finished() {
+        if exited
+            && reader.is_finished()
+            && writer.as_ref().is_none_or(|writer| writer.is_finished())
+        {
             break Ok(());
         }
         thread::sleep(POLL.min(deadline - now));
@@ -78,6 +98,12 @@ pub(super) fn output(
     }
     if !status.success() {
         return Err(Error::Exit(status.code().unwrap_or(-1)));
+    }
+    if let Some(writer) = writer {
+        writer
+            .join()
+            .map_err(|_| Error::Failed)?
+            .map_err(|_| Error::Failed)?;
     }
     Ok(bytes)
 }

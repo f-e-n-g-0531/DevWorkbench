@@ -22,6 +22,9 @@ use crate::{
     },
 };
 
+#[path = "svn_reverse_revision.rs"]
+mod reverse_revision;
+
 #[cfg(test)]
 #[path = "svn_working_copy_tests.rs"]
 mod tests;
@@ -74,6 +77,7 @@ enum ChangeKind {
     Added,
     Deleted,
     Modified,
+    #[serde(alias = "none")]
     Normal,
 }
 
@@ -195,14 +199,14 @@ struct SummaryPath {
     url: String,
 }
 
-#[derive(Serialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, PartialEq, Eq)]
 struct Node {
     kind: NodeKind,
     last_changed: Option<String>,
     properties: BTreeMap<String, (String, String)>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 struct DiskEntry {
     kind: NodeKind,
     identity: String,

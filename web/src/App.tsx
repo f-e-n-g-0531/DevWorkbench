@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type BranchReference, type Change, type ChangeSet, type DesktopTool, type Diff, type DiffSource, type HistoryItem, type Operation,
   type PickerPage, type Preferences, type Repository, type WorkspaceState, type WriteAction, type ImportMode, type ImportSummary,
-  type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo, type GitHistorySearch, type StashTarget } from './protocol'
+  type WriteApproval, type TaskPage, type ExportSource, type SnapshotInfo, type GitHistorySearch, type StashTarget, type GitCreation } from './protocol'
 import { DiffView } from './DiffView'
+import { buildCommitGraph, CommitGraph } from './CommitGraph'
 import { DirectoryPicker } from './DirectoryPicker'
 import { GitCreationPanel, gitCreationLogLabel, gitCreationTitle } from './GitCreationPanel'
 import { HistoricalRestoreConfirmation } from './HistoricalRestoreConfirmation'
@@ -11,7 +12,7 @@ import { ImportResult, LegacyArchive } from './LegacyArchive'
 import { FilePreviewView } from './FilePreviewView'
 import { AiPanel } from './AiPanel'
 import { UpdatePanel } from './UpdatePanel'
-import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, GitWorktrees, IgnoredPaths, RevisionPanel, SvnAccount, SvnBrowser, SvnChangelists, SvnProperties, SvnUpdates, SvnWorkingCopyReview, SvnWorkingFile } from './RepositoryPanel'
+import { GitConflict, GitHeadLog, gitOperationTitle, GitRebase, GitReferences, GitRemote, GitRemoteDetails, GitRemoteSettings, gitSyncTitle, GitStashes, GitTree, GitWorktrees, IgnoredPaths, rebaseStepLabels, RevisionPanel, SvnAccount, SvnBrowser, SvnChangelists, SvnProperties, SvnUpdates, SvnWorkingCopyReview, SvnWorkingFile } from './RepositoryPanel'
 import { patchChoices, type DiffLayout } from './diff'
 import { reconcileHistoryBranches } from './referenceTree'
 
@@ -19,7 +20,7 @@ const initialWorkspace: WorkspaceState = { current: null, repositories: [], rece
 const initialPrefs: Preferences = { theme: 'system', language: 'zh-CN' }
 const none: ChangeSet = { changes: [], version: '', branch: '' }
 
-type ModalState = 'picker' | 'gitInit' | 'gitClone' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'gitWorktrees' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnLists' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
+type ModalState = 'picker' | 'gitInit' | 'gitClone' | 'svnCheckout' | 'gitWorktreeCreate' | 'legacyArchive' | 'repositories' | 'preferences' | 'log' | 'commit' | 'amend' | 'hunks' | 'restoreHunks' | 'lines' | 'restoreLines' | 'compare' | 'tasks' | 'ai' | 'updates' | 'gitRefs' | 'gitRemote' | 'gitRemoteSettings' | 'gitStashes' | 'gitHeadLog' | 'gitConflict' | 'gitRebase' | 'gitTree' | 'gitWorktrees' | 'ignoredPaths' | 'svnProperties' | 'svnChangelist' | 'svnLists' | 'svnBrowser' | 'svnUpdate' | 'svnUpdateWorkingCopy' | 'svnRemoteStatus' | 'svnDefaultAccount' | 'svnRepositoryAccount' | 'revision' | null
 type Pane = 'changes' | 'history'
 type Translate = (chinese: string, english: string) => string
 
@@ -219,6 +220,9 @@ export function App() {
   const [svnPropertyPath, setSvnPropertyPath] = useState('.')
   const [log, setLog] = useState<Operation[]>([])
   const [status, setStatus] = useState(none)
+  const [checkoutAccountSaveFailed, setCheckoutAccountSaveFailed] = useState(false)
+  const [worktreeTarget, setWorktreeTarget] = useState<Extract<GitCreation, { type: 'worktree' }>>()
+  const [createdWorktree, setCreatedWorktree] = useState<string | null>(null)
   const [selection, setSelection] = useState<string[]>([])
   const [indexSelection, setIndexSelection] = useState<string[]>([])
   const [source, setSource] = useState<DiffSource | null>(null)
@@ -304,6 +308,8 @@ export function App() {
       'Unhide the branch before combining histories': '请先取消隐藏，再将分支加入组合历史。',
       'Select between 1 and 64 history branches': '请选择 1 至 64 个分支查看历史。',
       'Choose a valid Git reference name': '请选择有效的 Git 引用名称。',
+      'Merge pull cannot review a file and directory collision': '合并拉取遇到同路径的文件与目录，无法审阅受影响的文件。',
+      'Merge pull paused. Resolve the conflicts or abort the merge': '合并拉取已暂停。请解决冲突后继续，或中止合并。',
       'Choose a local or remote-tracking branch': '请选择本地分支或远端跟踪分支。',
       'Duplicate history branch': '所选历史分支重复。',
       'Ambiguous history selection': '不能同时指定单分支和组合历史。',
@@ -325,6 +331,11 @@ export function App() {
       'The selected parent directory is not a safe ordinary directory': '所选父目录不是安全的普通目录。',
       'Cannot create the historical working file': '无法创建历史工作文件。',
       'Cannot write the complete historical working file': '无法完整写入历史工作文件。',
+      'Select files in a Git working tree': '请选择 Git 工作树中的文件。',
+      'Choose only untracked ordinary files to ignore': '只能忽略未跟踪的普通文件。',
+      'The Git ignore file is unsafe or exceeds the size limit': 'Git 忽略文件不安全或超出大小上限。',
+      'The Git ignore file changed. Review the selection again': 'Git 忽略文件已变化，请重新审阅。',
+      'The Git ignore file is locked': 'Git 忽略文件已被锁定。',
       'Confirmation has expired': '确认已过期，请重新审阅。',
       'The repository changed. Review the selection again': '仓库已变化，请重新审阅。',
     }
@@ -365,6 +376,8 @@ export function App() {
   }
 
   function applyWorkspace(next: WorkspaceState) {
+    setCheckoutAccountSaveFailed(false)
+    setCreatedWorktree(null)
     repositoryEpoch.current++
     setApproval(null)
     setWorkspace(next)
@@ -492,7 +505,7 @@ export function App() {
     } catch (reason) { if (request === pickerRequest.current) report(reason) }
   }
 
-  function openGitCreation(operation: 'gitInit' | 'gitClone') {
+  function openGitCreation(operation: 'gitInit' | 'gitClone' | 'svnCheckout') {
     if (busy) return
     setMenu('')
     setError('')
@@ -615,17 +628,27 @@ export function App() {
     finally { setBusy(false) }
   }
 
+  async function externalDiff(source: Extract<DiffSource, { type: 'index' | 'worktree' }>, paths: string[]) {
+    if (!repo || repo.kind !== 'git' || busy || paths.length === 0) return
+    setBusy(true)
+    try { await api.gitExternalDiff(repo.id, source, paths) }
+    catch (reason) { report(reason) }
+    finally { setBusy(false) }
+  }
+
   async function execute() {
     if (!approval || busy) return
     const epoch = repositoryEpoch.current
     const type = approval.action.type
-    const changesHistory = type === 'gitHistory' || type === 'startGitRebase' || type === 'finishGitOperation'
+    const integratesRemote = approval.action.type === 'gitSync' &&
+      ['pullFastForward', 'pullMerge', 'pullRebase'].includes(approval.action.operation)
+    const changesHistory = integratesRemote || type === 'gitHistory' || type === 'startGitRebase' || type === 'finishGitOperation'
     const changesStashes = type === 'stashSelected' || type === 'stashAll' || type === 'popStash' ||
       type === 'dropStash' || type === 'renameStash'
     const updatesSvnCopy = type === 'svnUpdateWorkingCopy' || type === 'svnSwitch'
     setBusy(true)
     setApproval(null)
-    if (type === 'startGitRebase') setModal(null)
+    if (type === 'startGitRebase' || integratesRemote) setModal(null)
     try {
       await api.executeWrite(approval.id, repoId)
       if (epoch !== repositoryEpoch.current) return
@@ -792,7 +815,8 @@ export function App() {
 
   const close = () => setModal(null)
   const cancelLabel = t('关闭', 'Close')
-  const gitCreationOperation = modal === 'gitInit' ? 'init' : modal === 'gitClone' ? 'clone' : null
+  const gitCreationOperation = modal === 'gitInit' ? 'init' : modal === 'gitClone' ? 'clone'
+    : modal === 'svnCheckout' ? 'svnCheckout' : modal === 'gitWorktreeCreate' ? 'worktree' : null
   const recent = workspace.recent.filter(item => item.availability !== 'missing')
   const working = status.changes.filter(change => repo?.kind === 'svn' || change.untracked || change.worktree !== ' ')
   const conflictPath = repo?.kind === 'git' && selection.length === 1
@@ -811,6 +835,9 @@ export function App() {
   const visibleHistory = field !== 'loaded' ? history : history.filter(item =>
     [item.id, item.author, item.message].some(value => value.toLowerCase().includes(search.toLowerCase())),
   )
+  const graphVisible = repo?.kind === 'git' && pane === 'history' && !historySearch
+    && (field !== 'loaded' || !search)
+  const commitGraph = useMemo(() => graphVisible ? buildCommitGraph(history) : null, [graphVisible, history])
   const actions = {
     stage: t('暂存所选', 'Stage selected'), unstage: t('取消暂存', 'Unstage selected'),
     stageHunks: t('暂存所选差异块', 'Stage selected hunks'),
@@ -819,6 +846,7 @@ export function App() {
     editLines: t('应用所选差异行', 'Apply selected diff lines'),
     restoreWorktree: t('用暂存区还原所选工作文件', 'Restore selected working files from index'),
     stopTracking: t('停止跟踪所选文件', 'Stop tracking selected files'),
+    gitIgnore: t('忽略所选文件', 'Ignore selected files'),
     restoreHistoricalFile: t('恢复历史文件（含已删除文件）', 'Restore historical file, including deleted files'),
     chooseConflictSide: t('写入所选冲突版本', 'Write selected conflict version'),
     resolveGitConflict: t('写入 Git 冲突处理结果', 'Write Git conflict resolution'),
@@ -826,7 +854,7 @@ export function App() {
     resolve: t('标记所选冲突为已解决', 'Mark selected conflicts resolved'),
     commit: t('提交', 'Commit'), amend: t('修订上次提交', 'Amend previous commit'),
     gitHistory: t('Git 历史操作', 'Git history operation'),
-    startGitRebase: t('确认线性变基', 'Confirm linear rebase'),
+    startGitRebase: t('确认交互式变基', 'Confirm interactive rebase'),
     finishGitOperation: t('确认 Git 操作', 'Confirm Git operation'),
     createReference: t('新建 Git 引用', 'Create Git reference'),
     deleteReference: t('删除 Git 引用', 'Delete Git reference'),
@@ -851,6 +879,7 @@ export function App() {
     svnUpdateWorkingCopy: t('更新整个 SVN 工作副本', 'Update entire SVN working copy'),
     svnSwitch: t('切换 SVN 工作副本', 'Switch SVN working copy'),
     svnReverseFile: t('反向合并 SVN 文件', 'Reverse merge SVN file'),
+    svnReverseRevision: t('反向合并 SVN 修订', 'Reverse merge SVN revision'),
     svnCleanup: t('清理 SVN 工作副本', 'Clean up SVN working copy'),
   }
   const svnSelected = working.filter(change => selection.includes(change.path) && !change.untracked)
@@ -883,6 +912,7 @@ export function App() {
             <button onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>
             <button disabled={busy} onClick={() => openGitCreation('gitInit')}>{gitCreationTitle('init', t)}…</button>
             <button disabled={busy} onClick={() => openGitCreation('gitClone')}>{gitCreationTitle('clone', t)}…</button>
+            <button disabled={busy} onClick={() => openGitCreation('svnCheckout')}>{gitCreationTitle('svnCheckout', t)}…</button>
             <button onClick={() => { setMenu(''); void updateWorkspace(api.refresh) }}>{t('刷新工作区', 'Refresh workspace')} <kbd>F5</kbd></button>
             {workspace.repositories.length > 1 && <button onClick={() => { setMenu(''); setModal('repositories') }}>
               {t('快速切换仓库…', 'Switch repository…')}</button>}
@@ -986,6 +1016,10 @@ export function App() {
         {!gitOperation.canContinue && <span>{t('解决并暂存所有冲突，清理未暂存的受控改动后可继续。', 'Resolve and stage all conflicts and clear unstaged tracked changes before continuing.')}</span>}
       </div>}
       {status.gitOperationError && <p className="warning" role="status">{t('当前 Git 操作无法在此继续或中止。', 'This Git operation cannot be continued or aborted here.')} {status.gitOperationError}</p>}
+      {checkoutAccountSaveFailed && <p className="warning" role="status">{t(
+        'SVN 检出已完成。账号保存失败，可以在 SVN 仓库账号设置中重试。',
+        'SVN checkout completed. Saving the account failed. You can retry from the SVN repository account settings.',
+      )}</p>}
       <main className={'work-area ' + (focus ? 'focused' : '')}>
         {!focus && <aside className="sidebar">
           {pane === 'changes' ? <>
@@ -1011,6 +1045,19 @@ export function App() {
               {repo.kind === 'git' && <button disabled={busy || !selection.length || !selection.every(path =>
                 trackedWorking.some(change => change.path === path && !change.conflicted && change.worktree === 'M' && change.index === ' '))}
                 onClick={() => void prepare({ type: 'stopTracking', paths: selection })}>{actions.stopTracking}…</button>}
+              {repo.kind === 'git' && <button disabled={!selection.length || busy}
+                onClick={() => void externalDiff({ type: 'worktree', path: selection[0] }, selection)}>
+                {t('外部对比', 'External diff')}
+              </button>}
+              {repo.kind === 'git' && selection.length > 0 && selection.every(path =>
+                working.some(change => change.path === path && change.untracked)) && <>
+                <button disabled={busy} onClick={() => void prepare({ type: 'gitIgnore', paths: selection, local: true })}>
+                  {t('仅在本地忽略…', 'Ignore locally…')}
+                </button>
+                <button disabled={busy} onClick={() => void prepare({ type: 'gitIgnore', paths: selection, local: false })}>
+                  {t('添加到 .gitignore…', 'Add to .gitignore…')}
+                </button>
+              </>}
             </div>
             {repo.kind === 'git' && <>
               <div className="section-title"><strong>{t('已暂存', 'Index')}</strong><span>{staged.length}</span></div>
@@ -1019,8 +1066,14 @@ export function App() {
                 onPreview={path => setSource({ type: 'index', path })}
                 onFolderHistory={showHistory} onFolderReview={path => { setReviewFolder({ path, staged: true }); setModal('ai') }}
                 onActivate={path => void prepare({ type: 'unstage', paths: [path] })} t={t}/>
-              <div className="actions"><button disabled={!indexSelection.length || busy} onClick={() =>
-                void prepare({ type: 'unstage', paths: indexSelection })}>{actions.unstage}</button></div>
+              <div className="actions">
+                <button disabled={!indexSelection.length || busy} onClick={() =>
+                  void prepare({ type: 'unstage', paths: indexSelection })}>{actions.unstage}</button>
+                <button disabled={!indexSelection.length || busy}
+                  onClick={() => void externalDiff({ type: 'index', path: indexSelection[0] }, indexSelection)}>
+                  {t('外部对比', 'External diff')}
+                </button>
+              </div>
             </>}
             <div className="actions"><button className="primary" disabled={!canCommit || busy || gitOperationActive}
               onClick={() => setModal('commit')}>{actions.commit}…</button></div>
@@ -1075,9 +1128,18 @@ export function App() {
                   {tagHistory ? t('选择标签…', 'Select tag…') : t('选择分支…', 'Select branches…')}</button>}
                 <button onClick={() => showHistory()}>{t('全部提交', 'All history')}</button>
               </div>}
-              {visibleHistory.map(item => <div className="history-row" key={item.id}>
+              {repo?.kind === 'git' && !historyPath && !historyStash && status.branch && status.version &&
+                <button disabled={busy || gitOperationActive} onClick={() => { setRebaseBase(''); setModal('gitRebase') }}>
+                  {t('从根提交开始交互式变基…', 'Interactive rebase from root…')}
+                </button>}
+              {visibleHistory.map((item, index) => <div className="history-row" key={item.id}
+                style={commitGraph ? { paddingInlineStart: commitGraph.width } : undefined}>
+                {commitGraph && <CommitGraph row={commitGraph.rows[index]} width={commitGraph.width}
+                  spacing={commitGraph.spacing} />}
                 <div><code>{item.id.slice(0, 12)}</code> <span>{item.author}</span>
-                  {item.stash && <code>{` stash@{${item.stash.entry}}`}</code>}</div>
+                  {item.stash && <code>{` stash@{${item.stash.entry}}`}</code>}
+                  {item.references?.map(reference => <code className="history-reference" title={reference}
+                    key={reference}>{reference.replace(/^refs\/(heads|remotes|tags)\//, '')}</code>)}</div>
                 <strong title={item.message}>{item.message.split('\n')[0]}</strong>
                 <small>{item.date}</small>
                 <div className="actions compact">
@@ -1147,6 +1209,7 @@ export function App() {
         {!workspace.current && <button className="primary" onClick={() => void openPicker()}>{t('打开工作区…', 'Open workspace…')}</button>}
         <button disabled={busy} onClick={() => openGitCreation('gitInit')}>{gitCreationTitle('init', t)}…</button>
         <button disabled={busy} onClick={() => openGitCreation('gitClone')}>{gitCreationTitle('clone', t)}…</button>
+        <button disabled={busy} onClick={() => openGitCreation('svnCheckout')}>{gitCreationTitle('svnCheckout', t)}…</button>
       </div>
     </main>}
     <footer className="statusbar"><span>{workspace.repositories.length} {t('个仓库', 'repositories')}</span>
@@ -1156,8 +1219,15 @@ export function App() {
     {gitCreationOperation && <Dialog title={gitCreationTitle(gitCreationOperation, t)} onClose={close}
       closeLabel={cancelLabel} closeDisabled={busy}>
       <GitCreationPanel operation={gitCreationOperation} busy={busy} onBusy={setBusy} onClose={close}
-        onCreated={next => {
+        worktree={gitCreationOperation === 'worktree' ? worktreeTarget : undefined}
+        onCreated={(next, accountSaveFailed, worktree) => {
+          if (worktree) {
+            setCreatedWorktree(worktree)
+            setModal('gitWorktrees')
+            return
+          }
           applyWorkspace(next)
+          setCheckoutAccountSaveFailed(accountSaveFailed)
           setPane('changes')
           setFocus(false)
           close()
@@ -1300,6 +1370,11 @@ export function App() {
       <GitReferences key={repo.id} id={repo.id} t={t} onError={report} onPrepare={action => void prepare(action)}
         busy={busy} onVisibility={setBranchHidden} historyBranches={tagHistory ? undefined : historyBranches}
         onHistory={(branches, direct) => { close(); showHistory(undefined, branches, direct) }}
+        onWorktree={reference => {
+          setCreatedWorktree(null)
+          setWorktreeTarget({ type: 'worktree', repositoryId: repo.id, reference })
+          setModal('gitWorktreeCreate')
+        }}
         branch={status.branch} version={status.version}/>
     </Dialog>}
     {modal === 'gitRemoteSettings' && repo?.kind === 'git' && <Dialog title={t('本地远端配置', 'Local remote configuration')} onClose={close} closeLabel={cancelLabel}>
@@ -1318,6 +1393,7 @@ export function App() {
       <SvnUpdates key={repo.id} id={repo.id} t={t} busy={busy} onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitWorktrees' && repo?.kind === 'git' && <Dialog title={t('查看工作树', 'View worktrees')} onClose={close} closeLabel={cancelLabel}>
+      {createdWorktree && <p role="status">{t('已创建工作树', 'Worktree created')} · {createdWorktree}</p>}
       <GitWorktrees key={repo.id} id={repo.id} t={t}/>
     </Dialog>}
     {modal === 'gitHeadLog' && repo?.kind === 'git' && <Dialog title={t('HEAD 引用日志与恢复', 'HEAD reflog and recovery')} onClose={close} closeLabel={cancelLabel}>
@@ -1327,8 +1403,9 @@ export function App() {
       <GitConflict key={repo.id + '/' + conflictPath} id={repo.id} path={conflictPath} t={t} busy={busy}
         rebasing={gitOperation?.kind === 'rebase'} onPrepare={action => void prepare(action)}/>
     </Dialog>}
-    {modal === 'gitRebase' && repo?.kind === 'git' && rebaseBase && <Dialog title={t('审阅式变基', 'Review and rebase')} onClose={close} closeLabel={cancelLabel}>
-      <GitRebase base={rebaseBase} target={target} head={status.version} branch={status.branch} t={t} busy={busy}
+    {modal === 'gitRebase' && repo?.kind === 'git' && <Dialog title={t('交互式变基', 'Interactive rebase')} onClose={close} closeLabel={cancelLabel}>
+      <GitRebase key={repo.id + '/' + rebaseBase + '/' + status.version} id={repo.id}
+        base={rebaseBase} target={target} head={status.version} branch={status.branch} t={t} busy={busy}
         onPrepare={action => void prepare(action)}/>
     </Dialog>}
     {modal === 'gitStashes' && repo?.kind === 'git' && <Dialog title={t('Git 贮藏', 'Git stashes')} onClose={close} closeLabel={cancelLabel}>
@@ -1402,6 +1479,7 @@ export function App() {
     {modal === 'revision' && revision && repo && <Dialog title={t('版本详情', 'Revision details')} onClose={close} closeLabel={cancelLabel}>
       <RevisionPanel root={repo.path} id={repo.id} item={revision} kind={repo.kind} t={t} onError={report}
         onReverseFile={(path, change) => void prepare({ type: 'svnReverseFile', path, change })}
+        onReverseRevision={change => void prepare({ type: 'svnReverseRevision', change })}
         onBrowseTree={() => setModal('gitTree')} onCompare={(base, target, path) => {
         setBase(base); setTarget(target); setSource({ type: 'compare', base, target, path }); setFilePreview(false); close()
       }}/>
@@ -1443,6 +1521,8 @@ export function App() {
         </>}
         {approval.action.type === 'stopTracking' && <p>{t('保留磁盘上的文件，并在 Git 暂存区记录删除。',
           'Keep the files on disk and stage their removal from Git.')}</p>}
+        {approval.action.type === 'gitIgnore' && <p>{t('忽略规则文件', 'Ignore rules file')}{' '}
+          <code>{approval.action.local ? '.git/info/exclude' : '.gitignore'}</code></p>}
         {approval.action.type === 'stashSelected' && <>
           <p>{t('保存所选文件的改动，并将这些工作文件还原到当前提交。', 'Save the selected edits and restore these working files to the current commit.')}</p>
           <pre>{approval.action.message}</pre>
@@ -1499,6 +1579,10 @@ export function App() {
           <GitRemoteDetails state={approval.action.state} t={t}/>
           {approval.action.operation === 'fetch' && <p>{t('下载 Git 对象并更新所列本地跟踪引用。', 'Download Git objects and update the listed local tracking reference.')}</p>}
           {approval.action.operation === 'pullFastForward' && <p>{t('将当前分支、暂存区和下列工作文件快进到所列远端提交。', 'Fast-forward the current branch, index and listed working files to the remote commit.')}</p>}
+          {approval.action.operation === 'pullMerge' && <p>{t(
+            '将所列远端提交合并到当前分支。遇到冲突时可解决后继续，或中止合并。',
+            'Merge the remote commit into the current branch. If conflicts occur, resolve them and continue, or abort the merge.',
+          )}</p>}
           {approval.action.operation === 'pullRebase' && <p>{t('将共同祖先之后的本地提交重新应用到所列远端提交，重写本地提交 ID，已被包含的空变更可能跳过，并更新暂存区与下列工作文件。', 'Replay local commits after the common ancestor onto the remote commit, rewriting commit IDs, possibly dropping already-integrated empty changes, and updating the index and listed working files.')}</p>}
           {approval.action.operation === 'push' && <p>{t('将当前提交及其可达对象推送到所列远端分支，并允许更新对应的本地跟踪引用，仅允许快进。', 'Push the current commit and its reachable objects to the listed remote branch and allow its tracking ref to update, fast-forward only.')}</p>}
         </>}
@@ -1517,19 +1601,25 @@ export function App() {
         </>}
         {approval.gitSequence && <>
           <p>{gitOperationTitle(approval.gitSequence.kind, t)} · <code>{approval.gitSequence.branch}</code></p>
-          <p>{t('目标提交', 'Target commit')} <code>{approval.gitSequence.target}</code></p>
+          <p>{t('目标提交', 'Target commit')} <code>{approval.gitSequence.target || t('根提交', 'Root commit')}</code></p>
           {approval.action.type === 'startGitRebase' && <>
-            <p>{t('范围基线', 'Range base')} <code>{approval.action.base}</code></p>
+            <p>{t('范围基线', 'Range base')} <code>{approval.action.base || t('根提交', 'Root commit')}</code></p>
             <p className="warning">{t('变基会重写当前分支上的提交 ID。遇到冲突时会暂停，等待单独批准继续或中止。', 'Rebase rewrites commit IDs on the current branch. If it stops at conflicts, continuing or aborting requires a separate approval.')}</p>
           </>}
           {approval.action.type === 'finishGitOperation' && (approval.action.mode === 'abort'
             ? <p className="warning">{t('中止当前操作并丢弃下列文件中为此次操作暂存或编辑的内容。', 'Abort the current operation and discard its staged changes and worktree edits in the listed files.')}</p>
             : <p>{t('使用当前暂存结果继续。若后续提交再次冲突，操作会再次暂停。', 'Continue with the current staged resolution. A later conflict pauses the operation again.')}</p>)}
-          <ol>{approval.gitSequence.commits.map((commit, index) =>
-            <li key={commit.id + '/' + index}><code>{commit.id}</code> {commit.message}</li>)}</ol>
+          <ol>{approval.gitSequence.commits.map((commit, index) => {
+            const step = approval.action.type === 'startGitRebase' ? approval.action.steps?.[index] : undefined
+            return <li key={commit.id + '/' + index}>
+              {step && <strong>{rebaseStepLabels(t)[step.action]} · </strong>}
+              <code>{commit.id}</code> {commit.message}
+              {step?.message && <pre>{step.message}</pre>}
+            </li>
+          })}</ol>
         </>}
         {approval.svnWorkingCopy
-          ? <SvnWorkingCopyReview plan={approval.svnWorkingCopy} t={t}/>
+          ? <SvnWorkingCopyReview plan={approval.svnWorkingCopy} reverse={approval.action.type === 'svnReverseRevision'} t={t}/>
           : approval.affectedPaths.length > 0 && <ul>{approval.affectedPaths.map(path => <li key={path}>{path}</li>)}</ul>}
         {approval.action.type === 'svnIgnore' && <>
           <p><code>./ · svn:ignore</code></p>

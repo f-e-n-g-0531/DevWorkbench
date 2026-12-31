@@ -74,10 +74,33 @@ async fn prepare_git_creation(
 }
 
 #[tauri::command]
+async fn test_svn_checkout(
+    state: State<'_, Arc<Workbench>>,
+    url: String,
+    login: Option<credentials::SvnLogin>,
+) -> Result<git_creation::SvnConnection> {
+    run_local(state, move |wb| wb.test_svn_checkout(&url, login)).await
+}
+
+#[tauri::command]
+async fn git_rebase_commits(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    base: String,
+    head: String,
+    branch: String,
+) -> Result<Vec<repository::HistoryItem>> {
+    run_local(state, move |wb| {
+        wb.git_rebase_commits(&id, &base, &head, &branch)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn execute_git_creation(
     state: State<'_, Arc<Workbench>>,
     approval_id: String,
-) -> Result<WorkspaceState> {
+) -> Result<git_creation::CreationResult> {
     run_local(state, move |wb| wb.execute_git_creation(&approval_id)).await
 }
 
@@ -142,6 +165,19 @@ async fn repository_ignored_paths(
     id: String,
 ) -> Result<IgnoredPaths> {
     run_local(state, move |workbench| workbench.ignored_paths(&id)).await
+}
+
+#[tauri::command]
+async fn git_external_diff(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    source: repository::DiffSource,
+    paths: Vec<String>,
+) -> Result<()> {
+    run_local(state, move |workbench| {
+        workbench.git_external_diff(&id, &source, &paths)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -479,6 +515,21 @@ async fn open_preview_pdf(
 }
 
 #[tauri::command]
+async fn read_preview_pdf(
+    state: State<'_, Arc<Workbench>>,
+    id: String,
+    source: DiffSource,
+    version: export::PreviewVersion,
+    sha256: String,
+) -> Result<tauri::ipc::Response> {
+    let bytes = run_local(state, move |wb| {
+        wb.read_preview_pdf(&id, &source, version, &sha256)
+    })
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 async fn prepare_write(
     state: State<'_, Arc<Workbench>>,
     id: String,
@@ -793,6 +844,8 @@ pub fn run() {
             select_directory,
             select_git_clone_source,
             prepare_git_creation,
+            test_svn_checkout,
+            git_rebase_commits,
             execute_git_creation,
             reopen_workspace,
             refresh_workspace,
@@ -807,6 +860,7 @@ pub fn run() {
             legacy_exclusions,
             repository_status,
             repository_ignored_paths,
+            git_external_diff,
             launch_repository_tool,
             git_remote_status,
             git_references,
@@ -834,6 +888,7 @@ pub fn run() {
             repository_diff,
             repository_preview,
             open_preview_pdf,
+            read_preview_pdf,
             prepare_write,
             execute_write,
             submit_capture,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type Diff, type DiffSource, type ExportSource, type FilePreview, type FileSide, type TextEncoding } from './protocol'
 import { DiffView, EncodingSelect } from './DiffView'
+import { PdfComparison } from './PdfComparison'
 
 type Translate = (zh: string, en: string) => string
 type ImageMode = 'sideBySide' | 'overlay' | 'wipe' | 'difference'
@@ -94,6 +95,7 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
   const [traceRevision, setTraceRevision] = useState<string | null>(null)
   const [trace, setTrace] = useState<Diff | null>(null)
   const [traceError, setTraceError] = useState('')
+  const [pdfText, setPdfText] = useState(false)
   useEffect(() => {
     let current = true
     pendingPreview = pendingPreview.then(async () => {
@@ -124,6 +126,9 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
   }
 
   const [left, right] = preview?.sides ?? [null, null]
+  const leftPdf = left?.content.kind === 'pdf' ? left.sha256 : undefined
+  const rightPdf = right?.content.kind === 'pdf' ? right.sha256 : undefined
+  const hasPdfText = Boolean(leftPdf || rightPdf) && (!left || leftPdf) && (!right || rightPdf)
   const openPdf = (side: FileSide | null, version: 'left' | 'right') => side?.content.kind === 'pdf'
     ? () => api.openPreviewPdf(id, source, version, side.sha256) : undefined
   const leftTitle = source.type === 'worktree' ? t('暂存区或 SVN 基线', 'Index or SVN base')
@@ -163,6 +168,8 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
           onClick={() => toggleTrace(file.source.revision)}>{t('逐行追踪', 'Line history')} {file.key}</button>)}
       {!traceRevision && images && modes.map(([mode, label]) =>
         <button key={mode} aria-pressed={imageMode === mode} onClick={() => setImageMode(mode)}>{label}</button>)}
+      {!traceRevision && hasPdfText && <button aria-pressed={pdfText} onClick={() => setPdfText(open => !open)}>
+        {t('逐页比较 PDF 正文', 'Compare PDF text by page')}</button>}
       {!traceRevision && images && (imageMode === 'overlay' || imageMode === 'wipe') &&
         <input type="range" min={0} max={100} value={amount} aria-label={t('叠加量', 'Overlay amount')}
           onChange={event => setAmount(Number(event.target.value))}/>}
@@ -172,7 +179,9 @@ export function FilePreviewView({ id, source, t, onExport, onRestore }: {
         : <p role="status">{t('正在读取逐行追踪…', 'Loading line history…')}</p>)
       : error ? <p className="error" role="alert">{error}</p> : !preview ? <p className="muted">
       {t('正在读取文件预览…', 'Loading the file preview…')}
-    </p> : images && imageMode !== 'sideBySide' ?
+    </p> : pdfText && hasPdfText ? <PdfComparison key={leftPdf + ':' + rightPdf}
+      id={id} source={source} left={leftPdf} right={rightPdf} leftTitle={leftTitle} rightTitle={rightTitle} t={t}/>
+      : images && imageMode !== 'sideBySide' ?
       <div className="image-comparison">
         <img src={imageUrl(images[0])} draggable={false} alt={leftTitle}/>
         <img src={imageUrl(images[1])} draggable={false} alt={rightTitle} style={{

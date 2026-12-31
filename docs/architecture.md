@@ -1,8 +1,8 @@
-# DevWorkbench 代码结构
+# WPF v0.2.11 代码结构
 
 [返回首页](../README.md) · [桌面使用指南](desktop.md) · [构建与发布](build-and-release.md) · [宿主 API](task-host.md)
 
-本文面向项目贡献者和需要扩展本地任务宿主的开发者。普通用户请从[桌面使用指南](desktop.md)开始。
+本文记录 WPF `v0.2.11`（`daca3d8`）的项目与依赖。当前 Tauri 入口及进程内任务结构见 [Tauri 架构](tauri-architecture.md)。
 
 桌面端由 WPF 负责交互，Git 和 SVN 命令在桌面进程内发起。工作区身份、任务队列和快照存储由独立 Host 管理。
 

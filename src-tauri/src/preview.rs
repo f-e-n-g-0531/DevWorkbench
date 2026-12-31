@@ -8,6 +8,7 @@ use zip::{ZipReadOptions, unstable::read::ZipIterable};
 
 mod document;
 mod rar;
+mod seven_zip;
 
 use crate::{
     repository::{ConflictSide, Diff, DiffSource, decode},
@@ -210,11 +211,11 @@ fn preview_data(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Conte
             binary_preview(data)
         });
     }
-    if extension == "rar" {
+    if matches!(extension, "rar" | "cbr") {
         return Ok(rar::directory(data).unwrap_or_else(|_| binary_preview(data)));
     }
     if extension == "7z" {
-        return Ok(binary_preview(data));
+        return Ok(seven_zip::directory(data).unwrap_or_else(|_| binary_preview(data)));
     }
     let image_format = match extension {
         "dds" => Some(ImageFormat::Dds),
@@ -228,15 +229,12 @@ fn preview_data(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Conte
     if let Some(format) = image_format {
         return Ok(image_preview(data, format).unwrap_or_else(|_| binary_preview(data)));
     }
-    if matches!(
-        extension,
-        "zip" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "jar" | "apk" | "epub" | "nupkg"
-    ) {
-        return Ok(archive_preview(data, extension).unwrap_or_else(|_| binary_preview(data)));
+    if let Some(format) = zip_format(extension) {
+        return Ok(archive_preview(data, format).unwrap_or_else(|_| binary_preview(data)));
     }
     if matches!(
         extension,
-        "tar" | "tgz" | "gz" | "tbz" | "tbz2" | "bz2" | "txz" | "xz"
+        "tar" | "tgz" | "gz" | "tbz" | "tbz2" | "bz2" | "txz" | "xz" | "unitypackage"
     ) {
         return Ok(
             stream_archive_preview(path, extension, data).unwrap_or_else(|_| binary_preview(data))
@@ -248,6 +246,21 @@ fn preview_data(path: &str, data: &[u8], encoding: TextEncoding) -> Result<Conte
         return Ok(Content::Text { text, encoding });
     }
     Ok(binary_preview(data))
+}
+
+fn zip_format(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "docx" | "docm" | "dotx" | "dotm" => "docx",
+        "xlsx" | "xlsm" | "xltx" | "xltm" => "xlsx",
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => "pptx",
+        "odt" | "odg" | "ott" => "odt",
+        "ods" | "ots" => "ods",
+        "odp" | "otp" => "odp",
+        "zip" | "zipx" | "jar" | "war" | "ear" | "aar" | "apk" | "aab" | "ipa" | "whl"
+        | "nupkg" | "snupkg" | "vsix" | "epub" | "xpi" | "kmz" | "cbz" | "msix" | "appx"
+        | "xps" | "oxps" => "zip",
+        _ => return None,
+    })
 }
 
 pub(crate) fn is_pdf(path: &str, data: &[u8]) -> bool {
@@ -465,7 +478,7 @@ fn archive_preview(data: &[u8], extension: &str) -> Result<Content> {
 fn stream_archive_preview(path: &str, extension: &str, data: &[u8]) -> Result<Content> {
     let reader: Box<dyn Read> = match extension {
         "tar" => Box::new(data),
-        "gz" | "tgz" => Box::new(flate2::bufread::MultiGzDecoder::new(data)),
+        "gz" | "tgz" | "unitypackage" => Box::new(flate2::bufread::MultiGzDecoder::new(data)),
         "bz2" | "tbz" | "tbz2" => Box::new(bzip2::bufread::MultiBzDecoder::new(data)),
         "xz" | "txz" => {
             let flags = xz2::stream::CONCATENATED;
@@ -479,7 +492,11 @@ fn stream_archive_preview(path: &str, extension: &str, data: &[u8]) -> Result<Co
     let nested_tar = path
         .rsplit_once('.')
         .is_some_and(|(name, _)| name.to_ascii_lowercase().ends_with(".tar"));
-    let tar = nested_tar || matches!(extension, "tar" | "tgz" | "tbz" | "tbz2" | "txz");
+    let tar = nested_tar
+        || matches!(
+            extension,
+            "tar" | "tgz" | "tbz" | "tbz2" | "txz" | "unitypackage"
+        );
     let (entries, truncated) = if tar {
         tar_entries(&mut reader, extension == "tar")?
     } else {
@@ -637,20 +654,28 @@ mod tests {
             ("word/document.xml", b"<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body><w:p><w:r><w:t>fixture &amp; text</w:t></w:r><w:r><w:t>!</w:t></w:r></w:p></w:body></w:document>"),
             ("ignore.xml", b"<root>outside the document scope</root>"),
         ]);
-        let Content::Archive {
-            entries,
-            document: Some(document),
-            ..
-        } = preview_data("sample.docx", &buffer, TextEncoding::Auto).unwrap()
-        else {
-            panic!("expected document preview");
-        };
-        assert_eq!(entries.len(), 2);
-        let document = serde_json::to_value(document).unwrap();
-        assert_eq!(
-            document["sections"][0]["paragraphs"],
-            serde_json::json!(["fixture & text!"])
-        );
+        for path in ["sample.docx", "sample.dotm"] {
+            let Content::Archive {
+                entries,
+                document: Some(document),
+                ..
+            } = preview_data(path, &buffer, TextEncoding::Auto).unwrap()
+            else {
+                panic!("{path} should produce a document preview");
+            };
+            assert_eq!(entries.len(), 2);
+            let document = serde_json::to_value(document).unwrap();
+            assert_eq!(
+                document["sections"][0]["paragraphs"],
+                serde_json::json!(["fixture & text!"])
+            );
+        }
+        for path in ["sample.zip", "sample.appx", "sample.WHL", "sample.zipx"] {
+            assert!(matches!(
+                preview_data(path, &buffer, TextEncoding::Auto).unwrap(),
+                Content::Archive { entries, document: None, .. } if entries.len() == 2
+            ));
+        }
         let invalid = document_zip(&[("word/document.xml", b"<!DOCTYPE d SYSTEM 'external'><d/>")]);
         assert!(matches!(
             preview_data("invalid.docx", &invalid, TextEncoding::Auto).unwrap(),
@@ -715,7 +740,8 @@ mod tests {
         let txz = xz_member(&tar);
         for (name, data) in [
             ("archive.tar", tar),
-            ("archive.tgz", tgz),
+            ("archive.tgz", tgz.clone()),
+            ("archive.unitypackage", tgz),
             ("archive.tar.bz2", tbz),
             ("archive.txz", txz),
         ] {

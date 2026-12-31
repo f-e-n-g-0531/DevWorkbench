@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { referenceRows } from './referenceTree'
 import { api, type BranchReference, type ConflictSide, type GitOperationKind, type GitReference, type GitRemoteConfiguration, type GitRemoteStatus, type GitSyncOperation, type HistoryItem, type Kind, type RevisionDetails,
   type SvnPathInfo, type WriteAction, type FileSide, type SvnListing, type SvnRemotePath, type SvnRemoteStatus, type SvnAccountStatus, type ExportSource,
-  type GitWorktree, type StashTarget, type SvnChangelist, type SvnWorkingCopyPlan } from './protocol'
+  type GitRebaseStep, type GitWorktree, type StashTarget, type SvnChangelist, type SvnWorkingCopyPlan } from './protocol'
 import { PathRow } from './PathRow'
 import { FilePreviewSide } from './FilePreviewView'
 
@@ -18,23 +18,79 @@ export function gitOperationTitle(kind: GitOperationKind, t: Translate) {
   }
 }
 
-export function GitRebase({ base, target, head, branch, t, busy, onPrepare }: {
-  base: string; target: string; head: string; branch: string; t: Translate; busy: boolean
+export function rebaseStepLabels(t: Translate): Record<GitRebaseStep['action'], string> {
+  return {
+    pick: t('保留', 'Pick'), reword: t('改写说明', 'Reword'),
+    edit: t('暂停编辑', 'Edit'), squash: t('合并并保留说明', 'Squash'),
+    fixup: t('合并并采用前一说明', 'Fixup'), drop: t('丢弃', 'Drop'),
+  }
+}
+
+export function GitRebase({ id, base, target, head, branch, t, busy, onPrepare }: {
+  id: string; base: string; target: string; head: string; branch: string; t: Translate; busy: boolean
   onPrepare: (action: WriteAction) => void
 }) {
-  const [onto, setOnto] = useState(target || base)
+  const [onto, setOnto] = useState(base ? target || base : '')
+  const [rows, setRows] = useState<{ commit: HistoryItem; step: GitRebaseStep }[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    void api.gitRebaseCommits(id, base, head, branch).then(commits => {
+      if (active) setRows(commits.map(commit => ({ commit, step: { commit: commit.id, action: 'pick', message: null } })))
+    }, reason => { if (active) setError(String(reason)) })
+    return () => { active = false }
+  }, [id, base, head, branch])
   const destination = onto.trim().toLowerCase()
+  const labels = rebaseStepLabels(t)
+  const first = rows?.find(row => row.step.action !== 'drop')?.step.action
+  const valid = rows?.length && (base || first) && first !== 'squash' && first !== 'fixup'
+    && rows.every(({ step }) => step.action !== 'reword' || !!step.message?.trim())
+    && (!base || /^([a-f0-9]{40}|[a-f0-9]{64})$/.test(destination))
   return <form className="repository-panel" onSubmit={event => {
     event.preventDefault()
-    onPrepare({ type: 'startGitRebase', base, onto: destination, head, branch })
+    if (valid && rows) onPrepare({ type: 'startGitRebase', base, onto: destination, head, branch, steps: rows.map(row => row.step) })
   }}>
-    <p>{t('将基线之后的当前分支提交按原顺序重放到目标提交。下一步可核对提交列表与文件范围。', 'Replay the current branch commits after the range base onto the target in their original order. Review the commits and affected paths in the next step.')}</p>
     <p>{t('当前分支', 'Current branch')} <code>{branch} · {head}</code></p>
-    <p>{t('范围基线', 'Range base')} <code>{base}</code></p>
-    <label className="field">{t('目标提交（完整对象 ID）', 'Target commit (full object ID)')}
+    <p>{t('范围基线', 'Range base')} <code>{base || t('根提交', 'Root commit')}</code></p>
+    {base && <label className="field">{t('目标提交（完整对象 ID）', 'Target commit (full object ID)')}
       <input value={onto} onChange={event => setOnto(event.target.value)} maxLength={64} required spellCheck={false}/>
-    </label>
-    <div className="dialog-actions"><button className="primary" disabled={busy || !/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(destination)}>
+    </label>}
+    {error && <p role="alert" className="error-text">{error}</p>}
+    {!rows && !error && <p role="status">{t('正在读取提交…', 'Reading commits…')}</p>}
+    {rows && <ol className="picker-items">{rows.map(({ commit, step }, index) => {
+      function move(delta: number) {
+        setRows(current => {
+          if (!current) return current
+          const next = [...current]
+          const destination = index + delta
+          if (destination < 0 || destination >= next.length) return current
+          const moved = next[index]
+          next[index] = next[destination]
+          next[destination] = moved
+          return next
+        })
+      }
+      function update(next: GitRebaseStep) {
+        setRows(current => current?.map(row => row.commit.id === commit.id ? { ...row, step: next } : row) ?? null)
+      }
+      return <li className="field" key={commit.id}>
+        <div><code>{commit.id.slice(0, 12)}</code> {commit.message}</div>
+        <div className="actions compact">
+          <label>{t('动作', 'Action')} <select value={step.action} disabled={busy} onChange={event => {
+            const action = event.target.value as GitRebaseStep['action']
+            update({ ...step, action, message: action === 'reword' ? commit.message : null })
+          }}>{Object.entries(labels).map(([action, label]) => <option key={action} value={action}>{label}</option>)}</select></label>
+          <button type="button" disabled={busy || index === 0} onClick={() => move(-1)}>{t('上移', 'Move up')}</button>
+          <button type="button" disabled={busy || index + 1 === rows.length} onClick={() => move(1)}>{t('下移', 'Move down')}</button>
+        </div>
+        {step.action === 'reword' && <label className="field">{t('新提交说明', 'New commit message')}
+          <textarea value={step.message ?? ''} maxLength={16384} required disabled={busy}
+            onChange={event => update({ ...step, message: event.target.value })} />
+        </label>}
+      </li>
+    })}</ol>}
+    {(first === 'fixup' || first === 'squash') && <p role="status">{t('合并操作需要前一条保留的提交。', 'Squash and fixup require a preceding retained commit.')}</p>}
+    <div className="dialog-actions"><button className="primary" disabled={busy || !valid}>
       {t('审阅变基计划', 'Review rebase plan')}
     </button></div>
   </form>
@@ -44,6 +100,7 @@ export function gitSyncTitle(operation: GitSyncOperation, t: Translate) {
   switch (operation) {
     case 'fetch': return t('获取远端分支', 'Fetch remote branch')
     case 'pullFastForward': return t('快进拉取', 'Fast-forward pull')
+    case 'pullMerge': return t('合并拉取', 'Merge pull')
     case 'pullRebase': return t('变基拉取', 'Rebase pull')
     case 'push': return t('推送当前分支', 'Push current branch')
   }
@@ -81,10 +138,11 @@ export function GitRemote({ id, t, onPrepare }: Pick<Common, 'id' | 't' | 'onPre
     return () => { current = false }
   }, [id, attempt])
   const fetched = state?.trackingHead === state?.remoteHead
-  const operations: GitSyncOperation[] = ['fetch', 'pullFastForward', 'pullRebase', 'push']
+  const operations: GitSyncOperation[] = ['fetch', 'pullFastForward', 'pullMerge', 'pullRebase', 'push']
   const enabled = state && {
     fetch: true,
     pullFastForward: fetched && state.relationship === 'behind',
+    pullMerge: fetched && state.relationship === 'diverged',
     pullRebase: fetched && state.relationship === 'diverged',
     push: state.relationship === 'ahead',
   }
@@ -212,7 +270,7 @@ export function SvnUpdates({ id, t, busy, onPrepare }: Pick<Common, 'id' | 't' |
   </>
 }
 
-export function SvnWorkingCopyReview({ plan, t }: { plan: SvnWorkingCopyPlan; t: Translate }) {
+export function SvnWorkingCopyReview({ plan, reverse = false, t }: { plan: SvnWorkingCopyPlan; reverse?: boolean; t: Translate }) {
   const operation = {
     added: t('新增', 'Add'),
     deleted: t('删除', 'Delete'),
@@ -222,10 +280,13 @@ export function SvnWorkingCopyReview({ plan, t }: { plan: SvnWorkingCopyPlan; t:
     <dl>
       <dt>{t('当前目录与修订', 'Current directory and revision')}</dt>
       <dd><code>{plan.currentUrl}</code> · r{plan.currentRevision}</dd>
-      <dt>{t('目标目录与固定修订', 'Target directory and fixed revision')}</dt>
+      <dt>{reverse ? t('反向合并的固定修订', 'Revision to reverse') : t('目标目录与固定修订', 'Target directory and fixed revision')}</dt>
       <dd><code>{plan.targetUrl}</code> · r{plan.targetRevision}</dd>
     </dl>
-    <p className="warning">{t(
+    <p className="warning">{reverse ? t(
+      '将此修订的反向变更应用到整个本地工作副本。提交需另行确认。',
+      'Apply the inverse of this revision throughout the local working copy. Committing it requires a separate confirmation.',
+    ) : t(
       '操作会改写整个本地工作副本的 SVN 元数据，并应用下列文件和属性变更。已跟踪的删除项会从磁盘移除。外部项会被忽略。',
       'This changes SVN metadata throughout the local working copy and applies the file and property changes below. Listed tracked deletions are removed from disk. Externals are ignored.',
     )}</p>
@@ -555,11 +616,12 @@ export function GitTree({ id, revision, t, onExport }: {
   </div>
 }
 
-export function RevisionPanel({ root, id, item, kind, t, onError, onCompare, onBrowseTree, onReverseFile }: {
+export function RevisionPanel({ root, id, item, kind, t, onError, onCompare, onBrowseTree, onReverseFile, onReverseRevision }: {
   root: string; id: string; item: HistoryItem; kind: Kind; t: Translate
   onError: (reason: unknown) => void; onCompare: (base: string, target: string, path?: string) => void
   onBrowseTree: () => void
   onReverseFile: (path: string, change: string) => void
+  onReverseRevision: (change: string) => void
 }) {
   const [data, setData] = useState<RevisionDetails | null>(null)
   const [parent, setParent] = useState<string>()
@@ -587,6 +649,9 @@ export function RevisionPanel({ root, id, item, kind, t, onError, onCompare, onB
     {loading && <p role="status">{t('正在读取…', 'Reading…')}</p>}
     {data && !loading && <>
       {base && <button onClick={() => onCompare(base, item.id)}>{t('比较修订', 'Compare revisions')}</button>}
+      {kind === 'svn' && base && data.files.length > 0 && <button onClick={() => onReverseRevision(item.id)}>
+        {t('预览整修订反向合并…', 'Preview whole revision reverse merge…')}
+      </button>}
       <div className="scroll-list">
         {data.files.slice(0, limit).map(file => <PathRow key={file.path} root={root} path={file.path} t={t} className="reference-row">
           <code>{file.action}</code><span>{file.path}</span>
@@ -606,9 +671,10 @@ const defaultFolders: ReadonlySet<string> = new Set()
 
 const historyBranchLimit = 64
 
-export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHistory, branch, version, busy, onVisibility }: Common & {
+export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHistory, branch, version, busy, onVisibility, onWorktree }: Common & {
   branch: string; version: string; historyBranches?: BranchReference[]; busy: boolean
   onHistory: (branches: BranchReference[], direct?: boolean) => void
+  onWorktree: (branch: BranchReference) => void
   onVisibility: (branch: BranchReference, hidden: boolean) => Promise<boolean>
 }) {
   const [selected, setSelected] = useState<BranchReference[]>(() => historyBranches ?? [])
@@ -794,6 +860,7 @@ export function GitReferences({ id, t, onError, onPrepare, historyBranches, onHi
           {!tag && !item.symbolic && <>
             {item.hidden && <span className="muted">{t('历史中已隐藏', 'Hidden from history')}</span>}
             <button onClick={() => onHistory([reference], true)}>{t('分支历史', 'Branch history')}</button>
+            <button onClick={() => onWorktree(reference)}>{t('检出为工作树…', 'Check out as worktree…')}</button>
             <button className="branch-visibility" aria-label={visibilityLabel} title={visibilityLabel} disabled={busy}
               onClick={() => void changeVisibility(reference, !item.hidden)}>
               {item.hidden ? t('取消隐藏', 'Unhide') : t('从历史隐藏', 'Hide from history')}</button>

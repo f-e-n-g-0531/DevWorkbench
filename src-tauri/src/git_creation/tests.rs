@@ -102,6 +102,147 @@ fn https_clone(name: &str) -> CreateAction {
 }
 
 #[test]
+fn creates_reviewed_attached_and_detached_git_worktrees() {
+    let f = Fixture::new();
+    f.bare("tracked.txt");
+    let source = f.root.join("fixture-worktree");
+    let stage = staging(&f.workbench.root).unwrap();
+    let git = |repo: &Path, args: &[&str]| {
+        let bytes = git_run(stage.path(), repo, args, 4096).unwrap();
+        utf8(&bytes).unwrap().trim().to_owned()
+    };
+    git(&source, &["branch", "topic"]);
+    let head = git(&source, &["rev-parse", "HEAD"]);
+    let before = f.workbench.open_workspace(&source).unwrap();
+    let id = &before.repositories[0].id;
+    let target = f.directory("selected target");
+    let action = || CreateAction::Worktree {
+        repository_id: id.clone(),
+        reference: Upstream {
+            name: "refs/heads/topic".into(),
+            revision: head.clone(),
+        },
+    };
+    let stale = f.prepare(&target, action()).unwrap();
+    fs::write(target.join("keep.txt"), "preserve").unwrap();
+    assert!(f.workbench.execute_git_creation(&stale.id).is_err());
+    assert_eq!(
+        fs::read_to_string(target.join("keep.txt")).unwrap(),
+        "preserve"
+    );
+    assert!(!target.join(".git").exists());
+    fs::remove_file(target.join("keep.txt")).unwrap();
+
+    let stale_branch = f.prepare(&target, action()).unwrap();
+    git(
+        &source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Move the reviewed branch",
+        ],
+    );
+    git(&source, &["branch", "--force", "topic", "HEAD"]);
+    assert!(f.workbench.execute_git_creation(&stale_branch.id).is_err());
+    assert!(fs::read_dir(&target).unwrap().next().is_none());
+    assert_eq!(f.workbench.git_worktrees(id).unwrap().len(), 1);
+    git(&source, &["branch", "--force", "topic", &head]);
+    git(&source, &["reset", "--hard", &head]);
+
+    let attached = f.prepare(&target, action()).unwrap();
+    assert!(matches!(
+        attached.source,
+        Some(ReviewSource::Worktree {
+            detached: false,
+            ..
+        })
+    ));
+    let result = f.workbench.execute_git_creation(&attached.id).unwrap();
+    assert_eq!(result.created_worktree, Some(display_path(&target)));
+    assert_eq!(result.workspace.repositories[0].id, *id);
+    assert_eq!(git(&target, &["branch", "--show-current"]), "topic");
+    assert_eq!(git(&target, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fs::read_to_string(target.join("tracked.txt")).unwrap(),
+        "fixture\n"
+    );
+    assert!(git(&target, &["status", "--porcelain"]).is_empty());
+    assert!(f.workbench.execute_git_creation(&attached.id).is_err());
+
+    let second = f.directory("second target");
+    let detached = f.prepare(&second, action()).unwrap();
+    assert!(matches!(
+        detached.source,
+        Some(ReviewSource::Worktree { detached: true, .. })
+    ));
+    f.workbench.execute_git_creation(&detached.id).unwrap();
+    assert!(git(&second, &["branch", "--show-current"]).is_empty());
+    assert_eq!(git(&second, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&source, &["rev-parse", "HEAD"]), head);
+    assert_eq!(f.workbench.git_worktrees(id).unwrap().len(), 3);
+}
+
+#[test]
+fn svn_checkout_probes_a_directory_and_publishes_only_the_reviewed_revision() {
+    let f = Fixture::new();
+    let run = |program, args: &[&str]| {
+        let output = local_command(program, &f.root)
+            .unwrap()
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{program} {args:?}");
+    };
+    run("svnadmin", &["create", "svn-source"]);
+    let source = Url::from_file_path(f.root.join("svn-source")).unwrap();
+    let url = format!("{source}/trunk");
+    run("svn", &["mkdir", "-m", "trunk", &url]);
+    let destination = f.directory("checkout");
+    let connection = f.workbench.test_svn_checkout(&url, None).unwrap();
+    let connected = serde_json::to_value(connection).unwrap();
+    assert_eq!(connected["revision"], "1");
+    assert!(
+        f.workbench
+            .test_svn_checkout(&format!("{source}/missing"), None)
+            .is_err()
+    );
+    let action = || CreateAction::SvnCheckout {
+        name: "worktree".into(),
+        url: url.clone(),
+        login: None,
+        remember: false,
+    };
+    let abandoned = f.prepare(&destination, action()).unwrap();
+    fs::create_dir(destination.join("worktree")).unwrap();
+    fs::write(destination.join("worktree/keep.txt"), "preserve").unwrap();
+    assert!(f.workbench.execute_git_creation(&abandoned.id).is_err());
+    assert_eq!(
+        fs::read_to_string(destination.join("worktree/keep.txt")).unwrap(),
+        "preserve"
+    );
+    fs::remove_dir_all(destination.join("worktree")).unwrap();
+    let review = f.prepare(&destination, action()).unwrap();
+    assert!(!destination.join("worktree").exists());
+    run(
+        "svn",
+        &["mkdir", "-m", "later directory", &format!("{url}/later")],
+    );
+    let result = f.workbench.execute_git_creation(&review.id).unwrap();
+    assert!(!result.account_save_failed);
+    let workspace = result.workspace;
+    let repository = &workspace.repositories[0];
+    assert_eq!(repository.kind, Kind::Svn);
+    assert_eq!(f.workbench.status(&repository.id).unwrap().version, "1");
+    assert!(!destination.join("worktree/later").exists());
+    assert!(f.workbench.execute_git_creation(&review.id).is_err());
+}
+
+#[test]
 fn initializes_an_empty_workspace_only_after_review_and_opens_it() {
     let f = Fixture::new();
     let target = f.directory("new project");
@@ -123,7 +264,7 @@ fn initializes_an_empty_workspace_only_after_review_and_opens_it() {
             .is_err()
     );
     let review = f.prepare(&target, CreateAction::Init {}).unwrap();
-    let opened = wb.execute_git_creation(&review.id).unwrap();
+    let opened = wb.execute_git_creation(&review.id).unwrap().workspace;
     assert_eq!(opened.current.unwrap().path, review.destination);
     let status = wb.status(&opened.repositories[0].id).unwrap();
     assert!(status.changes.is_empty());
@@ -251,7 +392,7 @@ fn clones_selected_bare_data_and_refuses_a_changed_snapshot() {
     assert!(!parent.join("copy").exists());
     fs::write(source.join("config"), &original_config).unwrap();
     let review = f.prepare(&parent, f.local_action(&source, "copy")).unwrap();
-    let opened = wb.execute_git_creation(&review.id).unwrap();
+    let opened = wb.execute_git_creation(&review.id).unwrap().workspace;
     assert_eq!(opened.current.unwrap().path, review.destination);
     assert_eq!(
         fs::read_to_string(parent.join("copy/tracked.txt")).unwrap(),

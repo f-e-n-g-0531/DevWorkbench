@@ -21,11 +21,13 @@ Resolved versions and source locations are recorded in `pnpm-lock.yaml` and `src
 | Component | Terms and sources |
 | --- | --- |
 | React, React DOM and Scheduler | MIT. Copyright (c) Meta Platforms, Inc. and affiliates. [React license](licenses/React-MIT.txt). |
+| PDF.js and bundled PDF text resources | PDF.js is Apache-2.0. Redistribution terms for the bundled Adobe CMaps and Foxit and Liberation fonts are included separately. [PDF.js license](licenses/PDF.js-Apache-2.0.txt) · [Adobe CMaps license](licenses/PDF.js-CMaps.txt) · [Foxit font license](licenses/PDF.js-Foxit.txt) · [Liberation font license](licenses/PDF.js-Liberation.txt). |
 | Tauri and Tauri updater | MIT or Apache-2.0. [Tauri source and licenses](https://github.com/tauri-apps/tauri) · [Updater source and licenses](https://github.com/tauri-apps/plugins-workspace/tree/v2/plugins/updater). |
 | rusqlite and bundled SQLite | rusqlite MIT; SQLite public domain. [rusqlite source and license](https://github.com/rusqlite/rusqlite) · [SQLite copyright](https://www.sqlite.org/copyright.html). |
 | Reqwest, Rustls, keyring-rs | Reqwest MIT or Apache-2.0, Rustls Apache-2.0/ISC/MIT, keyring-rs MIT or Apache-2.0. [Reqwest](https://github.com/seanmonstar/reqwest) · [Rustls](https://github.com/rustls/rustls) · [keyring-rs](https://github.com/hwchen/keyring-rs). |
 | image, zip, quick-xml | image and quick-xml MIT or Apache-2.0, zip MIT. [image](https://github.com/image-rs/image) · [zip](https://github.com/zip-rs/zip2) · [quick-xml](https://github.com/tafia/quick-xml). |
 | tar, flate2, bzip2, xz2 | MIT or Apache-2.0. [tar](https://github.com/alexcrichton/tar-rs) · [flate2](https://github.com/rust-lang/flate2-rs) · [bzip2](https://github.com/trifectatechfoundation/bzip2-rs) · [xz2](https://github.com/alexcrichton/xz2-rs). |
+| sevenz-rust2 and lzma-rust2 | Apache-2.0. [License](licenses/sevenz-rust2-Apache-2.0.txt) · [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2) · [lzma-rust2](https://github.com/hasenbanck/lzma-rust2). |
 | libbz2-rs-sys and liblzma | libbz2-rs-sys uses the bzip2 license. This application includes liblzma code from XZ Utils in the public domain. [bzip2 license](licenses/libbz2-rs-sys-LICENSE.txt) · [XZ Utils licensing](https://tukaani.org/xz/). |
 | cap-std | Apache-2.0 with LLVM exception, Apache-2.0, or MIT. [cap-std source and licenses](https://github.com/bytecodealliance/cap-std). |
 

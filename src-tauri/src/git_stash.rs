@@ -59,6 +59,8 @@ impl GitStash {
             date: std::mem::take(&mut self.date),
             message: std::mem::take(&mut self.message),
             revision_lookup: false,
+            parents: vec![self.base.clone()],
+            references: Vec::new(),
             stash: Some(self),
         }
     }

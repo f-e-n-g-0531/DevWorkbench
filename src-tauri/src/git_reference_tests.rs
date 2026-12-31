@@ -708,6 +708,13 @@ fn tag_history_walks_the_selected_commit_and_rechecks_the_tag_object() {
         let history = rows(selected, 0, None).unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].id, tip);
+        assert_eq!(
+            history[0].references,
+            [
+                "refs/tags/release/annotated",
+                "refs/tags/release/lightweight"
+            ]
+        );
         assert_eq!(history[1].id, f.head);
         assert!(history.iter().all(|row| row.stash.is_none()));
     }

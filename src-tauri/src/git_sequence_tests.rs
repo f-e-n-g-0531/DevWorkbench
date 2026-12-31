@@ -83,6 +83,7 @@ impl Fixture {
             onto: self.onto.clone(),
             head: self.head.clone(),
             branch: "fixture".into(),
+            steps: Vec::new(),
         }
     }
 
@@ -133,6 +134,104 @@ impl Fixture {
         assert_eq!(self.read("untracked.txt"), "untracked and unchanged\n");
         assert_eq!(self.read("ignored.txt"), "ignored and unchanged\n");
     }
+}
+
+#[test]
+fn interactive_rebase_reorders_rewords_squashes_and_drops_reviewed_commits() {
+    let f = Fixture::new(false);
+    f.git(&["commit", "--allow-empty", "-m", "to drop"]);
+    let dropped = f.git(&["rev-parse", "HEAD"]);
+    fs::write(f.root.join("fixup.txt"), "fixup\n").unwrap();
+    f.git(&["add", "--", "fixup.txt"]);
+    f.git(&["commit", "-m", "fixup subject"]);
+    let fixup = f.git(&["rev-parse", "HEAD"]);
+    let message = "改写 'quoted' $(literal)\n\nBody with spaces";
+    let action = WriteAction::StartGitRebase {
+        base: f.base.clone(),
+        onto: f.base.clone(),
+        head: fixup.clone(),
+        branch: "fixture".into(),
+        steps: vec![
+            GitRebaseStep {
+                commit: f.head.clone(),
+                action: GitRebaseAction::Reword,
+                message: Some(message.into()),
+            },
+            GitRebaseStep {
+                commit: f.first.clone(),
+                action: GitRebaseAction::Squash,
+                message: None,
+            },
+            GitRebaseStep {
+                commit: fixup,
+                action: GitRebaseAction::Fixup,
+                message: None,
+            },
+            GitRebaseStep {
+                commit: dropped,
+                action: GitRebaseAction::Drop,
+                message: None,
+            },
+        ],
+    };
+    f.execute(action).unwrap();
+    assert_eq!(f.git(&["rev-parse", "HEAD^"]), f.base);
+    let result = f.git(&["log", "-1", "--format=%B"]);
+    assert!(result.contains(message), "{result}");
+    assert!(result.contains("first local commit"));
+    assert!(!result.contains("fixup subject"));
+    assert!(!result.contains("to drop"));
+    assert_eq!(f.read("shared.txt"), "local\n");
+    assert_eq!(f.read("fixup.txt"), "fixup\n");
+    f.assert_protected();
+}
+
+#[test]
+fn interactive_root_rebase_can_pause_on_edit_and_continue() {
+    let f = Fixture::new(false);
+    let mut steps = vec![
+        GitRebaseStep {
+            commit: f.base.clone(),
+            action: GitRebaseAction::Edit,
+            message: None,
+        },
+        GitRebaseStep {
+            commit: f.first.clone(),
+            action: GitRebaseAction::Pick,
+            message: None,
+        },
+        GitRebaseStep {
+            commit: f.head.clone(),
+            action: GitRebaseAction::Pick,
+            message: None,
+        },
+    ];
+    let start = |steps| WriteAction::StartGitRebase {
+        base: String::new(),
+        onto: String::new(),
+        head: f.head.clone(),
+        branch: "fixture".into(),
+        steps,
+    };
+    assert_eq!(
+        f.wb.git_rebase_commits(&f.id, "", &f.head, "fixture")
+            .unwrap()
+            .len(),
+        3
+    );
+    steps[0].action = GitRebaseAction::Fixup;
+    assert!(f.wb.prepare_write(&f.id, start(steps.clone())).is_err());
+    steps[0].action = GitRebaseAction::Edit;
+    f.execute(start(steps)).unwrap();
+    f.git(&["commit", "--amend", "-m", "revised root"]);
+    f.execute(f.finish(GitOperationMode::Continue, GitOperationKind::Rebase))
+        .unwrap();
+    assert_eq!(
+        f.git(&["log", "-1", "--format=%s", "HEAD~2"]),
+        "revised root"
+    );
+    assert_eq!(f.read("shared.txt"), "local\n");
+    f.assert_protected();
 }
 
 #[test]
@@ -309,6 +408,7 @@ fn rebase_approval_rejects_expiry_wrong_repository_head_and_untracked_overlap() 
                 onto: ignored_target,
                 head,
                 branch,
+                steps: Vec::new(),
             }
         )
         .err()

@@ -2,42 +2,34 @@
 
 DevWorkbench 是用于管理多个 Git 和 SVN 仓库的桌面工作台。当前开发入口使用 Tauri 2、React/TypeScript 和 Rust/SQLite，面向 Windows、macOS 和 Linux。可打开多个仓库、查看与提交变更、比较历史版本、采集差异证据，并在核对发送范围后使用 AI 审查和报告。
 
-[开发版桌面指南](docs/tauri-desktop.md) · [迁移验收表](docs/tauri-migration.md) · [既有正式版](https://github.com/f-e-n-g-0531/DevWorkbench/releases/latest)
+迁移对齐以 WPF `v0.2.11` 标签的实际代码为准。当前 Tauri 已实现主要的仓库日常操作、差异比较和 AI 流程，部分 Git、SVN、预览与旧宿主功能仍有缺口。逐项状态见[源码对齐表](docs/tauri-migration.md)。
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/changes-light.png">
-  <img src="docs/images/changes-dark.png" alt="DevWorkbench 示例工作区，左侧显示仓库和文件变更，右侧显示代码差异">
+  <img src="docs/images/changes-dark.png" alt="旧版 WPF 示例工作区，左侧显示仓库和文件变更，右侧显示代码差异">
 </picture>
 
-## 构建开发版
+上图为旧版 Windows WPF 界面。
+
+## 在本地启动 Tauri
 
 安装 Node.js、根 `package.json` 指定的 pnpm、Rust，以及当前系统的 Tauri 2 构建依赖。使用 Git 或 SVN 时，将对应程序放入桌面进程的 `PATH`。Windows 使用 MSVC 和 WebView2，macOS 使用 Xcode 命令行工具，Linux 使用 WebKitGTK 4.1 等系统开发库。
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm test
-pnpm build
-cargo check --locked --manifest-path src-tauri/Cargo.toml
-cargo test --locked --manifest-path src-tauri/Cargo.toml
-pnpm tauri build --no-bundle --ci --no-sign -- --locked
+pnpm tauri dev
 ```
 
-`pnpm tauri dev` 启动本地开发窗口。Release 构建不启动窗口。开发用字面版本为 `0.2.11`，发布版本需另行决定。Windows 无安装包构建已验证，安装包和 macOS/Linux 实测见验收表。
-
-## 开发版使用
-
-- 选择「工作区 → 打开工作区」，再选择仓库目录或共用父目录。扫描深度按工作区设置。
-- 在「版本变更」选文件查看差异。Git 写入需要确认待暂存、取消暂存或待提交文件，SVN 写入沿用所选路径。
-- 在「全部提交」选两个版本比较，在「本地任务与证据」读取已校验的差异证据。
-- 在「工程台 → AI 审查与报告」配置服务，逐次核对接收方、模型和正文后确认发送。服务 Token 存于系统凭据库。
-- 用 `--data-root <绝对路径>` 隔离测试数据。设置支持显式导入旧版工作区记录及同一 Windows 用户的活动 AI 配置。
+打开「工作区 → 打开工作区」选择仓库目录或共用父目录。安装包构建、平台依赖及发行验证见[构建与发行](docs/build-and-release.md)。
 
 ## 文档
 
-- Tauri 的工作区、IPC、宿主兼容性和平台边界。[应用架构](docs/tauri-architecture.md)
-- 最新迁移状态、Windows 实测和功能缺口。[迁移验收表](docs/tauri-migration.md)
-- 已发布 WPF 版的界面和外部命名管道 API。[旧桌面指南](docs/desktop.md) · [旧宿主协议](docs/task-host.md)
+- Tauri 日常操作、数据目录、旧数据导入与更新。[Tauri 使用指南](docs/tauri-desktop.md)
+- Tauri 应用结构、进程内任务队列与 IPC。[Tauri 架构](docs/tauri-architecture.md)
+- WPF `v0.2.11` 功能覆盖、行为差异及验证范围。[源码对齐表](docs/tauri-migration.md)
+- Tauri 构建、包格式、更新渠道与 WPF 维护。[构建与发行](docs/build-and-release.md)
+- WPF `v0.2.11` 界面、工程结构与命名管道 API。[WPF 使用指南](docs/desktop.md) · [WPF 架构](docs/architecture.md) · [WPF 宿主 API](docs/task-host.md)
+- 既有发行版本见 [GitHub Releases](https://github.com/f-e-n-g-0531/DevWorkbench/releases)。
 
 ## 许可证
 

@@ -8,9 +8,16 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 assert(process.argv[2], 'Usage: node scripts/tests/stash_ui_smoke.mjs <Chromium executable>')
 const root = resolve('dist')
+const config = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8'))
 const server = createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1')
-  if (pathname !== '/' && !/^\/assets\/[\w.-]+\.(js|css)$/.test(pathname)) {
+  if (pathname === '/smoke-mock.js') {
+    const preferences = searchParams.get('language') === 'en-US' ? '"light","en-US"' : '"dark","zh-CN"'
+    res.setHeader('content-type', 'text/javascript')
+    res.end(`(${mock.toString()})(${preferences}, ${makePdf.toString()})`)
+    return
+  }
+  if (pathname !== '/' && !/^\/assets\/[\w.-]+\.(m?js|css)$/.test(pathname)) {
     res.writeHead(404).end()
     return
   }
@@ -18,8 +25,9 @@ const server = createServer(async (req, res) => {
   res.setHeader('content-type', file.endsWith('.html') ? 'text/html' : file.endsWith('.css') ? 'text/css' : 'text/javascript')
   const contents = await readFile(resolve(root, file))
   if (pathname === '/') {
-    const preferences = searchParams.get('language') === 'en-US' ? '"light","en-US"' : '"dark","zh-CN"'
-    res.end(contents.toString('utf8').replace('<head>', `<head><script>(${mock.toString()})(${preferences})</script>`))
+    const language = searchParams.get('language') === 'en-US' ? 'en-US' : 'zh-CN'
+    res.setHeader('content-security-policy', config.app.security.csp)
+    res.end(contents.toString('utf8').replace('<head>', `<head><script src="/smoke-mock.js?language=${language}"></script>`))
   } else res.end(contents)
 })
 await new Promise(ready => server.listen(0, '127.0.0.1', ready))
@@ -48,7 +56,7 @@ try {
     try {
       contents = await readFile(resolve(profile, 'DevToolsActivePort'), 'utf8')
     } catch (error) {
-      if (error.code === 'ENOENT') return false
+      if (error.code === 'ENOENT' || error.code === 'EBUSY') return false
       throw error
     }
     const port = contents.match(/^(\d{1,5})\r?\n\/devtools\/browser\//)?.[1]
@@ -199,12 +207,18 @@ try {
     await until(async () => !(await dialogName()))
     await checkReferences({ t, click, evalPage, send })
     console.log(`${language} ${theme} Git references: folders, filter isolation, exact remote history, accessible upstream distances, combined history paging and stale tips`)
+    await checkWorktreeCreation({ t, click, evalPage })
+    console.log(`${language} ${theme} Git worktree: reference, destination, checked-out commit and refreshed registry`)
     await checkPaths({ t, click, evalPage, send })
     console.log(`${language} ${theme} paths: Git/SVN, keyboard, selection, context dialog, focus, denied write, history`)
     await checkSvnLists({ t, click, evalPage })
     console.log(`${language} ${theme} SVN: read-only changelists, filtering, copy, paging, contrast`)
     await checkSvnReview({ t, click, evalPage })
     console.log(`${language} ${theme} SVN: stale confirmation and error discarded, current error localized`)
+    await checkPdf({ t, click, evalPage })
+    console.log(`${language} ${theme} PDF: page extraction and differences under the production CSP`)
+    await checkGitIgnore({ t, click, evalPage })
+    console.log(`${language} ${theme} Git ignore: local and shared targets require explicit confirmation`)
   }
   await checkTheme({ language: 'zh-CN', theme: 'dark', menu: '贮藏…', open: 'Git 贮藏',
     action: '弹出…', dialog: '弹出 Git 贮藏', cancel: '取消', actionType: 'popStash' })
@@ -240,7 +254,34 @@ try {
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }
 
-function mock(theme, language) {
+function makePdf(secondPage) {
+  const stream = text => {
+    const body = `BT /F1 14 Tf 50 780 Td (${text}) Tj ET\n`
+    return `<< /Length ${body.length} >>\nstream\n${body}endstream`
+  }
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    stream('Unchanged first page'),
+    stream(secondPage),
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+    return offset
+  })
+  const xref = pdf.length
+  pdf += `xref\n0 8\n0000000000 65535 f \n`
+  pdf += offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')
+  pdf += `trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return new TextEncoder().encode(pdf).buffer
+}
+
+function mock(theme, language, pdf) {
   window.smokeCalls = []
   let referenceFolders = []
   const hiddenBranches = new Set()
@@ -258,7 +299,8 @@ function mock(theme, language) {
     const change = (path, staged = false) => ({ path, index: staged ? 'M' : ' ', worktree: staged ? ' ' : 'M',
       untracked: false, conflicted: false })
     const status = { branch: 'main', version: 'a'.repeat(40),
-      changes: [change('working.txt'), change('src/示例.txt'), change('src/extra.txt'), change('index.txt', true)] }
+      changes: [change('working.txt'), change('src/示例.txt'), change('src/extra.txt'), change('index.txt', true),
+        change('document.pdf'), { ...change('untracked[1].txt'), untracked: true }] }
     const stash = { entry: 0, revision: 'b'.repeat(40), base: status.version,
       snapshot: 'c'.repeat(64), subject: 'fixture stash' }
     if (method === 'preferences') return { theme, language }
@@ -325,7 +367,27 @@ function mock(theme, language) {
     }
     if (method === 'revision_details') return { parents: [], files: [{ path: 'old/previous.txt', action: 'M' }] }
     if (method === 'repository_diff') return { text: 'fixture diff', encoding: 'UTF-8' }
-    if (method === 'browse_directory') return { id: 'copy', location: 'C:/copy', entries: [], hasParent: false, truncated: false }
+    if (method === 'repository_preview' && args.source.path === 'document.pdf') return { sides: [
+      { bytes: 900, sha256: '1'.repeat(64), content: { kind: 'pdf' } },
+      { bytes: 900, sha256: '2'.repeat(64), content: { kind: 'pdf' } },
+    ] }
+    if (method === 'read_preview_pdf' && args.source.path === 'document.pdf') {
+      return pdf(args.version === 'left' ? 'Original second page' : 'Revised second page')
+    }
+    if (method === 'browse_directory') return window.choosingWorktree
+      ? { id: 'worktree-target', location: 'C:/other/new worktree', entries: [], hasParent: false, truncated: false }
+      : { id: 'copy', location: 'C:/copy', entries: [], hasParent: false, truncated: false }
+    if (method === 'prepare_git_creation') return {
+      id: 'approved-worktree', operation: 'worktree', destination: 'C:/other/new worktree', expiresInSeconds: 120,
+      source: { type: 'worktree', path: repository.path, reference: args.action.reference.name,
+        revision: args.action.reference.revision, detached: true },
+    }
+    if (method === 'execute_git_creation') {
+      window.createdWorktree = 'C:/other/new worktree'
+      return { workspace: { current: { id: 'ws', path: 'C:/fixture', availability: 'available', depth: 1 },
+        repositories: [repository, svn], recent: [], scanLimited: false },
+      accountSaveFailed: false, createdWorktree: window.createdWorktree }
+    }
     if (method === 'import_legacy' && args.mode === 'gitReferences') {
       if (window.gitImportError) throw new Error(window.gitImportError)
       hiddenBranches.add('refs/remotes/origin/feature/login')
@@ -341,6 +403,8 @@ function mock(theme, language) {
     if (method === 'git_worktrees') return [
       { path: repository.path, branch: 'main', revision: null, lock: null, main: true },
       { path: 'C:/other/worktree', branch: null, revision: stash.revision, lock: 'keep for review', main: false },
+      ...(window.createdWorktree ? [{ path: window.createdWorktree, branch: null,
+        revision: status.version, lock: null, main: false }] : []),
     ]
     if (method === 'prepare_write' && args.action.type === 'svnUpdateWorkingCopy') {
       return new Promise((resolve, reject) => {
@@ -357,6 +421,28 @@ function mock(theme, language) {
     if (method === 'execute_write') return
     throw new Error(`Unexpected fixture command: ${method}`)
   } }
+}
+
+async function checkPdf({ t, click, evalPage }) {
+  await evalPage(`document.querySelector('dialog[open] > header button').click()`)
+  await evalPage(`document.querySelector('.repository-tabs button[title="C:/fixture/repo"]').click()`)
+  await until(() => evalPage(`(() => {
+    const row = document.querySelector('.change-row button[title="document.pdf"]')
+    if (!row) return false
+    row.click()
+    return true
+  })()`))
+  await click(t('文件预览', 'File preview'), '.preview-toolbar button')
+  await click(t('逐页比较 PDF 正文', 'Compare PDF text by page'), '.preview-toolbar button')
+  const text = `Array.from(document.querySelectorAll('.pdf-comparison pre'), item => item.textContent)`
+  await until(() => evalPage(`${text}.length === 2 || !!document.querySelector('.preview [role=alert]')`))
+  assert.deepEqual(await evalPage(text), ['Original second page', 'Revised second page'])
+  assert.equal(await evalPage(`document.querySelector('.pdf-comparison select').value`), '1')
+  assert.deepEqual(await evalPage(`window.smokeCalls.filter(([method]) => method === 'read_preview_pdf')
+    .map(([, args]) => [args.version, args.sha256])`), [['left', '1'.repeat(64)], ['right', '2'.repeat(64)]])
+  await evalPage(`document.querySelector('.pdf-comparison input').click()`)
+  await click(t('上一页', 'Previous page'), '.pdf-comparison button')
+  assert.deepEqual(await evalPage(text), ['Unchanged first page', 'Unchanged first page'])
 }
 
 async function checkReferences({ t, click, evalPage, send }) {
@@ -503,7 +589,8 @@ async function checkReferences({ t, click, evalPage, send }) {
   assert.deepEqual(await evalPage(lastHistory), { id: 'fixture-repo', offset: 0, branches,
     search: { field: 'message', text: 'release/v1' } })
   assert.equal(await evalPage(`document.querySelector('.history-row code').textContent`), 'd'.repeat(12))
-  assert.equal(await evalPage(`!!document.querySelector('.history > button')`), false)
+  assert.equal(await evalPage(`Array.from(document.querySelectorAll('.history > button'))
+    .some(button => button.textContent.trim() === ${JSON.stringify(t('加载更多', 'Load more'))})`), false)
   await enterSearch('draft')
   assert.deepEqual(await evalPage(scope), [`${lookup}: release/v1`, local, remote])
   await click(t('清除搜索', 'Clear search'), '.history button')
@@ -678,6 +765,55 @@ async function checkReferences({ t, click, evalPage, send }) {
   await click(t('全部提交', 'All history'), '.history button')
   await until(() => evalPage(`${scope}.length === 0 && !${lastHistory}.branch`))
   await click(t('版本变更', 'Changes'), '.toolbar button')
+}
+
+async function checkGitIgnore({ t, click, evalPage }) {
+  const file = 'untracked[1].txt'
+  const dialog = `document.querySelector('dialog[open] .confirmation')`
+  const executions = `window.smokeCalls.filter(([method]) => method === 'execute_write').length`
+  const before = await evalPage(executions)
+  await evalPage(`document.querySelector('.change-row input[aria-label="${file}"]').click()`)
+  for (const local of [false, true]) {
+    await click(local ? t('仅在本地忽略…', 'Ignore locally…') : t('添加到 .gitignore…', 'Add to .gitignore…'))
+    await until(() => evalPage(`!!${dialog}`))
+    assert.deepEqual(await evalPage(`window.smokeCalls.filter(([method]) => method === 'prepare_write').at(-1)[1]`), {
+      id: 'fixture-repo', action: { type: 'gitIgnore', paths: [file], local },
+    })
+    assert.equal(await evalPage(`${dialog}.querySelector('p code').textContent`), local ? '.git/info/exclude' : '.gitignore')
+    assert(await evalPage(`${dialog}.innerText.includes('${file}')`))
+    assert.equal(await evalPage(executions), before)
+    await click(local ? t('确认执行', 'Confirm operation') : t('取消', 'Cancel'), 'dialog[open] .dialog-actions button')
+    await until(() => evalPage(`!${dialog}`))
+  }
+  assert.equal(await evalPage(executions), before + 1)
+}
+
+async function checkWorktreeCreation({ t, click, evalPage }) {
+  const dialog = `document.querySelector('dialog[open]')`
+  const calls = method => evalPage(`window.smokeCalls.filter(([method]) => method === '${method}').map(([, args]) => args)`)
+  await click('Git', '.menu-bar button')
+  await click(t('分支、远端引用与标签…', 'Branches, remote references and tags…'))
+  await click(t('检出为工作树…', 'Check out as worktree…'), '.git-references .reference-row button')
+  await evalPage('window.choosingWorktree = true')
+  await click(t('选择目录…', 'Choose directory…'), 'dialog[open] button')
+  await click(t('审阅此目标', 'Review this destination'), 'dialog[open] button')
+  const reference = { name: 'refs/heads/main', revision: 'a'.repeat(40) }
+  assert.deepEqual(await calls('prepare_git_creation'), [{ pageId: 'worktree-target',
+    action: { type: 'worktree', repositoryId: 'fixture-repo', reference } }])
+  const confirm = t('确认检出', 'Confirm checkout')
+  await until(() => evalPage(`${dialog}?.innerText.includes(${JSON.stringify(confirm)})`))
+  const approval = await evalPage(`${dialog}.innerText`)
+  for (const field of ['C:/fixture/repo', 'C:/other/new worktree', reference.name, reference.revision,
+    t('分离 HEAD', 'Detached HEAD')]) assert(approval.includes(field), field)
+  assert.deepEqual(await calls('execute_git_creation'), [])
+  await click(confirm, 'dialog[open] button')
+  await until(() => evalPage(`document.querySelectorAll('.git-worktrees li').length === 3`))
+  assert.deepEqual(await calls('execute_git_creation'), [{ approvalId: 'approved-worktree' }])
+  assert.equal(await evalPage(`${dialog}.querySelector('[role=status]').textContent`),
+    t('已创建工作树', 'Worktree created') + ' · C:/other/new worktree')
+  assert(await evalPage(`document.querySelector('.git-worktrees li:last-child').innerText.includes('C:/other/new worktree')`))
+  await evalPage(`${dialog}.querySelector('header button').click(); window.choosingWorktree = false`)
+  await until(() => evalPage(`!${dialog}`))
 }
 
 async function checkPaths({ t, click, evalPage, send }) {

@@ -134,6 +134,58 @@ fn review(approval: super::super::WriteApproval) -> Value {
 }
 
 #[test]
+fn svn_reverse_revision_reviews_and_reverses_files_directories_and_properties() {
+    let fixture = Fixture::new();
+    fixture.svn(&["delete", "trunk/gone"]);
+    fs::create_dir(fixture.publisher.join("trunk/added")).unwrap();
+    fs::write(fixture.publisher.join("trunk/added/item.txt"), "added\n").unwrap();
+    fixture.svn(&["add", "trunk/added"]);
+    fixture.svn(&["propset", "fixture:note", "second", "trunk"]);
+    fixture.publish_trunk_edit("trunk two\n");
+    fixture.execute(&fixture.prepare(update("2"))).unwrap();
+    let action = WriteAction::SvnReverseRevision { change: "2".into() };
+    let approval = fixture
+        .workbench
+        .prepare_write(&fixture.id, action.clone())
+        .unwrap();
+    let snapshot = review(
+        fixture
+            .workbench
+            .prepare_write(&fixture.id, action.clone())
+            .unwrap(),
+    );
+    assert_eq!(snapshot["targetRevision"], "2");
+    assert!(approval.affected_paths.contains(&"gone/tracked.txt".into()));
+    assert!(approval.affected_paths.contains(&"added/item.txt".into()));
+    assert!(!fixture.working.join("gone").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.working.join(SPECIAL)).unwrap(),
+        "trunk two\n"
+    );
+    let stale = fixture.prepare(action.clone());
+    fs::write(fixture.working.join("untracked.txt"), "preserve\n").unwrap();
+    assert!(fixture.execute(&stale).is_err());
+    let fresh = fixture.prepare(action);
+    fixture.execute(&fresh).unwrap();
+    assert_eq!(
+        fs::read_to_string(fixture.working.join(SPECIAL)).unwrap(),
+        "trunk one\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.working.join("gone/tracked.txt")).unwrap(),
+        "old subtree\n"
+    );
+    assert!(!fixture.working.join("added").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.working.join("untracked.txt")).unwrap(),
+        "preserve\n"
+    );
+    assert_eq!(fixture.local_revision(), "2");
+    assert_eq!(fixture.head(), "2");
+    assert!(fixture.execute(&fresh).is_err());
+}
+
+#[test]
 fn svn_whole_update_and_switch_use_reviewed_revisions_and_leave_the_repository_unchanged() {
     let fixture = Fixture::new();
     let branch_url = child_url(&Url::parse(&fixture.url).unwrap(), BRANCH).unwrap();

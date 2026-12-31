@@ -64,7 +64,7 @@ fn slot(id: &str) -> String {
 }
 
 impl SvnLogin {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.username.is_empty()
             || self.username.trim() != self.username
             || [&self.username, &self.password]
@@ -124,6 +124,17 @@ fn svn_needs_login(command: &str, args: &[&str]) -> bool {
 }
 
 impl Workbench {
+    pub(crate) fn svn_checkout_account(&self, url: &Url) -> Result<Option<String>> {
+        let account: Option<Account> = self.setting(&account_key(None))?;
+        Ok(account
+            .filter(|account| origin(url).ok().as_ref() == Some(&account.origin))
+            .map(|account| account.secret))
+    }
+
+    pub(crate) fn load_svn_checkout_account(&self, secret: &str) -> Result<SvnLogin> {
+        SvnLogin::load(&vault_entry(&self.root, &slot(secret))?)
+    }
+
     pub fn svn_account(&self, repository: Option<&str>) -> Result<SvnAccountStatus> {
         let repo = repository.map(|id| self.repository(id)).transpose()?;
         let configured: Option<Account> = self.setting(&account_key(repo.as_ref()))?;

@@ -72,10 +72,7 @@ impl Workbench {
         digest: &str,
         launch: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
-        let _slot = self
-            .preview_gate
-            .try_lock()
-            .map_err(|_| "Another file preview is being read")?;
+        let bytes = self.read_preview_pdf(id, source, version, digest)?;
         let mut copies = self
             .preview_copies
             .lock()
@@ -83,6 +80,33 @@ impl Workbench {
         if copies.len() == MAX_EXTERNAL_FILES {
             return Err("The external preview limit for this session has been reached".into());
         }
+        let directory = tempfile::Builder::new()
+            .prefix("devworkbench-preview-")
+            .tempdir()
+            .map_err(|_| "Cannot create a private preview folder")?;
+        let path = directory.path().join("preview.pdf");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|_| "Cannot save the PDF preview copy")?;
+        launch(&path)?;
+        copies.push(directory);
+        Ok(())
+    }
+
+    pub(crate) fn read_preview_pdf(
+        &self,
+        id: &str,
+        source: &DiffSource,
+        version: PreviewVersion,
+        digest: &str,
+    ) -> Result<Vec<u8>> {
+        let _slot = self
+            .preview_gate
+            .try_lock()
+            .map_err(|_| "Another file preview is being read")?;
         let selected = match version {
             PreviewVersion::Left => 0,
             PreviewVersion::Right => 1,
@@ -94,27 +118,13 @@ impl Workbench {
                     return Err("The file changed. Open the preview again".into());
                 }
                 if !is_pdf(name, bytes) {
-                    return Err("External preview only supports PDF files".into());
+                    return Err("This preview only supports PDF files".into());
                 }
-                let directory = tempfile::Builder::new()
-                    .prefix("devworkbench-preview-")
-                    .tempdir()
-                    .map_err(|_| "Cannot create a private preview folder")?;
-                let path = directory.path().join("preview.pdf");
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)
-                    .and_then(|mut file| file.write_all(bytes))
-                    .map_err(|_| "Cannot save the PDF preview copy")?;
-                snapshot = Some(directory);
+                snapshot = Some(bytes.to_vec());
             }
             Ok(())
         })?;
-        let snapshot = snapshot.ok_or("This version has no file")?;
-        launch(&snapshot.path().join("preview.pdf"))?;
-        copies.push(snapshot);
-        Ok(())
+        snapshot.ok_or_else(|| "This version has no file".into())
     }
 
     pub fn export(&self, page_id: &str, name: &str, source: ExportSource) -> Result<()> {

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 pub enum GitSyncOperation {
     Fetch,
     PullFastForward,
+    PullMerge,
     PullRebase,
     Push,
 }
@@ -16,6 +17,7 @@ impl GitSyncOperation {
         match self {
             Self::Fetch => "gitFetch",
             Self::PullFastForward => "gitPullFastForward",
+            Self::PullMerge => "gitPullMerge",
             Self::PullRebase => "gitPullRebase",
             Self::Push => "gitPush",
         }
@@ -388,13 +390,18 @@ impl Workbench {
                 }
                 Vec::new()
             }
-            GitSyncOperation::PullFastForward | GitSyncOperation::PullRebase => {
+            GitSyncOperation::PullFastForward
+            | GitSyncOperation::PullMerge
+            | GitSyncOperation::PullRebase => {
                 if state.tracking_head.as_deref() != Some(&state.remote_head) {
                     return Err("Fetch the advertised remote commit before pulling".into());
                 }
                 match (operation, state.relationship) {
                     (GitSyncOperation::PullFastForward, GitRelationship::Behind)
-                    | (GitSyncOperation::PullRebase, GitRelationship::Diverged) => {}
+                    | (
+                        GitSyncOperation::PullMerge | GitSyncOperation::PullRebase,
+                        GitRelationship::Diverged,
+                    ) => {}
                     _ => {
                         return Err(
                             "The chosen pull mode cannot integrate this branch relationship".into(),
@@ -452,6 +459,7 @@ impl Workbench {
         }
         let index = self.git(repo, &["ls-files", "-v", "--stage", "-z"], MAX_STATUS)?;
         let mut tracked = BTreeSet::new();
+        let mut names = BTreeMap::new();
         for entry in utf8(&index)?.split_terminator('\0') {
             let (header, path) = entry.split_once('\t').ok_or("Invalid Git index entry")?;
             let fields: Vec<_> = header.split_ascii_whitespace().collect();
@@ -460,10 +468,21 @@ impl Workbench {
                     "Pull requires ordinary tracked files without hidden index flags".into(),
                 );
             }
+            if operation == GitSyncOperation::PullMerge {
+                git_sequence::track_path_name(&mut names, path)?;
+            }
             tracked.insert(path);
         }
         let mut paths = BTreeSet::new();
         self.collect_git_changed_paths(repo, &state.head, &state.remote_head, &mut paths)?;
+        if operation == GitSyncOperation::PullMerge {
+            let base = state
+                .merge_base
+                .as_deref()
+                .ok_or("Git divergence has no merge base")?;
+            self.collect_git_changed_paths(repo, base, &state.head, &mut paths)?;
+            self.collect_git_changed_paths(repo, base, &state.remote_head, &mut paths)?;
+        }
         if operation == GitSyncOperation::PullRebase {
             let base = state
                 .merge_base
@@ -492,6 +511,15 @@ impl Workbench {
             }
         }
         for path in &paths {
+            if operation == GitSyncOperation::PullMerge {
+                git_sequence::track_path_name(&mut names, path)?;
+                if path
+                    .match_indices('/')
+                    .any(|(end, _)| paths.contains(&path[..end]))
+                {
+                    return Err("Merge pull cannot review a file and directory collision".into());
+                }
+            }
             let target = selected_path(repo, path)?;
             match fs::symlink_metadata(&target) {
                 Ok(_) if !tracked.contains(path.as_str()) => {
@@ -630,6 +658,34 @@ impl Workbench {
                     ],
                     MAX_TEXT,
                 )?;
+            }
+            GitSyncOperation::PullMerge => {
+                let result = self.git(
+                    repo,
+                    &[
+                        "-c",
+                        "rerere.enabled=false",
+                        "merge",
+                        "--strategy=ort",
+                        "-Xno-renames",
+                        "--no-edit",
+                        "--no-ff",
+                        "--no-autostash",
+                        "--no-overwrite-ignore",
+                        "--",
+                        &state.remote_head,
+                    ],
+                    MAX_TEXT,
+                );
+                if result.is_err()
+                    && read_file(&repo.directory.join(".git/MERGE_HEAD"), 4096)
+                        .is_ok_and(|head| head.trim_ascii() == state.remote_head.as_bytes())
+                {
+                    return Err(
+                        "Merge pull paused. Resolve the conflicts or abort the merge".into(),
+                    );
+                }
+                result?;
             }
             GitSyncOperation::PullRebase => {
                 let base = state
@@ -1018,6 +1074,59 @@ mod tests {
         let reflog_copy = f._root.path().join("linked reflog");
         fs::hard_link(f.reader.join(".git/logs/HEAD"), reflog_copy).unwrap();
         assert!(f.workbench.git_remote_status(&f.id).is_err());
+    }
+
+    #[test]
+    fn merge_pull_preserves_both_parents_and_can_abort_a_conflict() {
+        let f = Fixture::new();
+        let local = commit(&f.reader, "base.txt", "local\n");
+        commit(&f.writer, "base.txt", "remote\n");
+        git(&f.writer, &["push", "origin", "main"]);
+        f.execute(GitSyncOperation::Fetch);
+
+        let approval = f.prepare(GitSyncOperation::PullMerge).unwrap();
+        assert_eq!(approval.affected_paths, ["base.txt"]);
+        let error = f.workbench.execute_write(&approval.id).unwrap_err();
+        assert!(error.contains("Merge pull paused"), "{error}");
+        let status = f.workbench.status(&f.id).unwrap();
+        let operation = status
+            .git_operation
+            .unwrap_or_else(|| panic!("{:?}", status.git_operation_error));
+        assert!(f.reader.join(".git/MERGE_HEAD").is_file());
+        assert!(status.changes.iter().any(|change| change.conflicted));
+        let abort = f
+            .workbench
+            .prepare_write(
+                &f.id,
+                WriteAction::FinishGitOperation {
+                    mode: GitOperationMode::Abort,
+                    snapshot: operation.snapshot,
+                },
+            )
+            .unwrap();
+        f.workbench.execute_write(&abort.id).unwrap();
+        assert_eq!(read_git(&f.reader, &["rev-parse", "HEAD"]), local);
+        assert_eq!(
+            fs::read_to_string(f.reader.join("base.txt")).unwrap(),
+            "local\n"
+        );
+        assert!(f.workbench.execute_write(&approval.id).is_err());
+
+        commit(&f.writer, "base.txt", "local\n");
+        let incoming = commit(&f.writer, "incoming.txt", "new file\n");
+        git(&f.writer, &["push", "origin", "main"]);
+        f.execute(GitSyncOperation::Fetch);
+        let approval = f.execute(GitSyncOperation::PullMerge);
+        assert_eq!(approval.affected_paths, ["base.txt", "incoming.txt"]);
+        assert_eq!(
+            read_git(&f.reader, &["rev-parse", "HEAD^1", "HEAD^2"]),
+            format!("{local}\n{incoming}")
+        );
+        assert_eq!(
+            fs::read_to_string(f.reader.join("incoming.txt")).unwrap(),
+            "new file\n"
+        );
+        assert!(f.workbench.status(&f.id).unwrap().changes.is_empty());
     }
 
     #[test]

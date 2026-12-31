@@ -160,7 +160,7 @@ it('uses picker pages to bind Git creation and sends only the one-time ID to exe
   for (const action of actions) {
     const approval: GitCreationReview = {
       id: 'one-use-review', operation: action.type, destination: '/fixture/project', expiresInSeconds: 120,
-      source: action.type === 'init' ? null : action.source.type === 'https' ? action.source : { type: 'local', path: local.path },
+      source: action.type !== 'clone' ? null : action.source.type === 'https' ? action.source : { type: 'local', path: local.path },
     }
     invoke.mockResolvedValueOnce(approval)
     const review = await api.prepareGitCreation('target-page', action)

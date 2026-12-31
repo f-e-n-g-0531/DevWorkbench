@@ -27,13 +27,17 @@ type Navigation = { action: 'start' } | { action: 'parent'; pageId: string }
 
 export type GitCreation = { type: 'init' } | {
   type: 'clone'; name: string; source: { type: 'https'; url: string } | { type: 'local'; id: string }
-}
+} | { type: 'svnCheckout'; name: string; url: string; login: SvnLogin | null; remember: boolean }
+  | { type: 'worktree'; repositoryId: string; reference: BranchReference }
+type SvnLogin = { username: string; password: string }
 export interface GitCloneSourceChoice { id: string; path: string }
 export interface GitCreationReview {
   id: string
-  operation: 'init' | 'clone'
+  operation: 'init' | 'clone' | 'svnCheckout' | 'worktree'
   destination: string
-  source: { type: 'https'; url: string } | { type: 'local'; path: string } | null
+  source: { type: 'https'; url: string } | { type: 'local'; path: string }
+    | { type: 'svn'; url: string; revision: string; authenticated: boolean; remember: boolean }
+    | { type: 'worktree'; path: string; reference: string; revision: string; detached: boolean } | null
   expiresInSeconds: number
 }
 
@@ -52,7 +56,8 @@ export interface ChangeSet {
   gitOperation?: GitOperationState; gitOperationError?: string
 }
 export interface HistoryItem {
-  id: string; author: string; date: string; message: string; revision_lookup: boolean; stash?: GitStash
+  id: string; author: string; date: string; message: string; revision_lookup: boolean
+  parents?: string[]; references?: string[]; stash?: GitStash
 }
 export interface GitHistorySearch { field: 'message' | 'author'; text: string }
 export interface RevisionDetails { parents: string[]; files: { path: string; action: string }[] }
@@ -73,7 +78,7 @@ export interface GitRemoteConfiguration {
 export type RemoteConfigEdit = { type: 'add'; name: string; endpoint: string }
   | { type: 'rename'; name: string; newName: string }
   | { type: 'remove'; name: string }
-export type GitSyncOperation = 'fetch' | 'pullFastForward' | 'pullRebase' | 'push'
+export type GitSyncOperation = 'fetch' | 'pullFastForward' | 'pullMerge' | 'pullRebase' | 'push'
 export type GitHistoryOperation = 'cherryPick' | 'revertCommit' | 'resetSoft' | 'resetMixed' | 'resetHard'
 export interface GitRemoteStatus {
   branch: string; head: string; remote: string; endpoint: string; remoteRef: string
@@ -133,6 +138,7 @@ export interface RestoreHistoricalFileAction {
   type: 'restoreHistoricalFile'; path: string; source: string; sha256: string
 }
 export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'stopTracking' | 'add' | 'revert' | 'resolve'; paths: string[] }
+  | { type: 'gitIgnore'; paths: string[]; local: boolean }
   | RestoreHistoricalFileAction
   | { type: 'chooseConflictSide'; path: string; side: Exclude<ConflictSide, 'base'>; object: string }
   | { type: 'resolveGitConflict'; path: string; snapshot: string; resolution: ConflictResolution }
@@ -143,7 +149,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'renameStash'; stash: StashTarget; message: string }
   | { type: 'commit' | 'amend'; paths: string[]; message: string }
   | { type: 'gitHistory'; operation: GitHistoryOperation; target: string; head: string; branch: string; paths: string[]; hardConfirmed: boolean }
-  | { type: 'startGitRebase'; base: string; onto: string; head: string; branch: string }
+  | { type: 'startGitRebase'; base: string; onto: string; head: string; branch: string; steps?: GitRebaseStep[] }
   | { type: 'finishGitOperation'; mode: 'continue' | 'abort'; snapshot: string }
   | { type: 'stageHunks' | 'unstageHunks'; paths: string[]; hunks: number[] }
   | { type: 'restoreHunks'; paths: string[]; hunks: number[]; sha256: string }
@@ -164,6 +170,7 @@ export type WriteAction = { type: 'stage' | 'unstage' | 'restoreWorktree' | 'sto
   | { type: 'svnUpdateWorkingCopy'; target: string }
   | { type: 'svnSwitch'; location: SvnRemotePath }
   | { type: 'svnReverseFile'; path: string; change: string }
+  | { type: 'svnReverseRevision'; change: string }
   | { type: 'svnCleanup' }
   | { type: 'svnLock'; paths: string[]; workingRevision: string; unlock: boolean }
 export interface WriteApproval {
@@ -172,6 +179,11 @@ export interface WriteApproval {
   conflict?: { workingSha256: string; format: ConflictTextFormat | null }
   gitSequence?: { kind: GitOperationKind; branch: string; target: string; commits: HistoryItem[] }
   svnWorkingCopy?: SvnWorkingCopyPlan
+}
+export interface GitRebaseStep {
+  commit: string
+  action: 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop'
+  message: string | null
 }
 export interface SvnWorkingCopyPlan {
   currentUrl: string
@@ -275,7 +287,13 @@ export const api = {
   selectGitCloneSource: (pageId: string) => invoke<GitCloneSourceChoice>('select_git_clone_source', { pageId }),
   prepareGitCreation: (pageId: string, action: GitCreation) =>
     invoke<GitCreationReview>('prepare_git_creation', { pageId, action }),
-  executeGitCreation: (approvalId: string) => invoke<WorkspaceState>('execute_git_creation', { approvalId }),
+  testSvnCheckout: (url: string, login: SvnLogin | null) =>
+    invoke<{ url: string; revision: string }>('test_svn_checkout', { url, login }),
+  gitRebaseCommits: (id: string, base: string, head: string, branch: string) =>
+    invoke<HistoryItem[]>('git_rebase_commits', { id, base, head, branch }),
+  executeGitCreation: (approvalId: string) =>
+    invoke<{ workspace: WorkspaceState; accountSaveFailed: boolean; createdWorktree: string | null }>(
+      'execute_git_creation', { approvalId }),
   importLegacy: async (pageId: string, mode: ImportMode, repositoryId?: string, workspaceId?: string) => {
     // A folder snapshot queued before closing the references dialog takes precedence over import.
     if (mode === 'gitReferences') await folderWrites
@@ -297,6 +315,8 @@ export const api = {
   log: () => invoke<Operation[]>('operation_log'),
   status: (id: string) => invoke<ChangeSet>('repository_status', { id }),
   ignoredPaths: (id: string) => invoke<{ paths: string[]; truncated: boolean }>('repository_ignored_paths', { id }),
+  gitExternalDiff: (id: string, source: Extract<DiffSource, { type: 'index' | 'worktree' }>, paths: string[]) =>
+    invoke<void>('git_external_diff', { id, source, paths }),
   launchTool: (id: string, tool: DesktopTool) => invoke<void>('launch_repository_tool', { id, tool }),
   gitReferences: (id: string) => invoke<GitReference[]>('git_references', { id }),
   setGitBranchHidden: (id: string, branch: BranchReference, hidden: boolean) =>
@@ -337,6 +357,8 @@ export const api = {
     invoke<Diff>('repository_diff', { id, source, encoding, sha256 }),
   openPreviewPdf: (id: string, source: DiffSource, version: 'left' | 'right', sha256: string) =>
     invoke<void>('open_preview_pdf', { id, source, version, sha256 }),
+  readPreviewPdf: (id: string, source: DiffSource, version: 'left' | 'right', sha256: string) =>
+    invoke<ArrayBuffer | number[]>('read_preview_pdf', { id, source, version, sha256 }),
   preview: (id: string, source: DiffSource, encoding: TextEncoding) =>
     invoke<FilePreview>('repository_preview', { id, source, encoding }),
   prepareWrite: async (id: string, action: WriteAction) => {

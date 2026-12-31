@@ -13,13 +13,17 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    repository::{local_command, utf8},
+    credentials::SvnLogin,
+    repository::{Upstream, local_command, utf8},
     workspace::{Kind, Result, SelectedDirectory, Workbench, WorkspaceState, display_path},
 };
 
 mod bare;
 mod process;
 mod publish;
+#[path = "git_creation/svn_checkout.rs"]
+mod svn_checkout;
+pub(crate) use svn_checkout::SvnConnection;
 #[cfg(test)]
 mod tests;
 
@@ -46,7 +50,22 @@ const AUDIT: &str = "The Git operation log could not be saved. Check the selecte
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum CreateAction {
     Init {},
-    Clone { name: String, source: CloneInput },
+    Worktree {
+        #[serde(rename = "repositoryId")]
+        repository_id: String,
+        reference: Upstream,
+    },
+    Clone {
+        name: String,
+        source: CloneInput,
+    },
+    SvnCheckout {
+        name: String,
+        url: String,
+        login: Option<SvnLogin>,
+        #[serde(default)]
+        remember: bool,
+    },
 }
 
 #[derive(Deserialize)]
@@ -75,16 +94,42 @@ pub struct CreationReview {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CreationResult {
+    workspace: WorkspaceState,
+    account_save_failed: bool,
+    created_worktree: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 enum CreationOperation {
     Init,
     Clone,
+    SvnCheckout,
+    Worktree,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum ReviewSource {
-    Https { url: String },
-    Local { path: String },
+    Https {
+        url: String,
+    },
+    Local {
+        path: String,
+    },
+    Worktree {
+        path: String,
+        reference: String,
+        revision: String,
+        detached: bool,
+    },
+    Svn {
+        url: String,
+        revision: String,
+        authenticated: bool,
+        remember: bool,
+    },
 }
 
 #[derive(Default)]
@@ -109,7 +154,19 @@ struct ApprovedCreation {
 
 enum Creation {
     Init,
-    Clone { name: String, source: Source },
+    Worktree {
+        repository_id: String,
+        reference: Upstream,
+        detached: bool,
+    },
+    Clone {
+        name: String,
+        source: Source,
+    },
+    SvnCheckout {
+        name: String,
+        source: svn_checkout::CheckoutSource,
+    },
 }
 
 enum Source {
@@ -149,13 +206,40 @@ impl Workbench {
         state.approval = None;
         let selected = self.take_directory(page_id)?;
         let name = match &action {
-            CreateAction::Init {} => None,
+            CreateAction::Init {} | CreateAction::Worktree { .. } => None,
             CreateAction::Clone { name, .. } if portable_name(name) => Some(name.as_str()),
-            CreateAction::Clone { .. } => return Err(COLLISION.into()),
+            CreateAction::SvnCheckout { name, .. } if portable_name(name) => Some(name.as_str()),
+            CreateAction::Clone { .. } | CreateAction::SvnCheckout { .. } => {
+                return Err(COLLISION.into());
+            }
         };
         let (_, destination) = check_destination(&selected, name, &self.root)?;
         let action = match action {
             CreateAction::Init {} => Creation::Init,
+            CreateAction::Worktree {
+                repository_id,
+                reference,
+            } => {
+                let (repo, detached) = self.git_worktree_source(&repository_id, &reference)?;
+                if overlaps(&repo.directory, &destination) {
+                    return Err(NESTED.into());
+                }
+                Creation::Worktree {
+                    repository_id,
+                    reference,
+                    detached,
+                }
+            }
+            CreateAction::SvnCheckout {
+                name,
+                url,
+                login,
+                remember,
+            } => {
+                let source = self.probe_svn_checkout(&url, login, remember)?;
+                source.verify_local_destination(&destination, &self.root)?;
+                Creation::SvnCheckout { name, source }
+            }
             CreateAction::Clone { name, source } => {
                 let source = match source {
                     CloneInput::Https { url } => Source::Https(https_url(&url)?),
@@ -182,11 +266,24 @@ impl Workbench {
             id: id.clone(),
             operation: match &action {
                 Creation::Init => CreationOperation::Init,
+                Creation::Worktree { .. } => CreationOperation::Worktree,
                 Creation::Clone { .. } => CreationOperation::Clone,
+                Creation::SvnCheckout { .. } => CreationOperation::SvnCheckout,
             },
             destination: display_path(&destination),
             source: match &action {
                 Creation::Init => None,
+                Creation::Worktree {
+                    repository_id,
+                    reference,
+                    detached,
+                } => Some(ReviewSource::Worktree {
+                    path: self.repository(repository_id)?.item.path,
+                    reference: reference.name.clone(),
+                    revision: reference.revision.clone(),
+                    detached: *detached,
+                }),
+                Creation::SvnCheckout { source, .. } => Some(source.review()),
                 Creation::Clone { source, .. } => Some(match source {
                     Source::Https(url) => ReviewSource::Https { url: url.clone() },
                     Source::Local { directory, .. } => ReviewSource::Local {
@@ -206,7 +303,7 @@ impl Workbench {
         Ok(review)
     }
 
-    pub fn execute_git_creation(&self, id: &str) -> Result<WorkspaceState> {
+    pub fn execute_git_creation(&self, id: &str) -> Result<CreationResult> {
         let approval = {
             let mut state = self.git_creation.lock().map_err(|_| FAILED)?;
             if state
@@ -218,34 +315,72 @@ impl Workbench {
             }
             state.approval.take().ok_or(EXPIRED)?
         };
-        let init = matches!(&approval.action, Creation::Init);
-        let result = self.create_repository(&approval);
-        let event = match (init, result.as_ref().err().map(String::as_str)) {
-            (true, Some(TIMEOUT)) => "gitInitTimedOut",
-            (false, Some(TIMEOUT)) => "gitCloneTimedOut",
-            (true, _) => "gitInit",
-            (false, _) => "gitClone",
+        self.create_repository(approval)
+    }
+
+    fn create_repository(&self, mut approval: ApprovedCreation) -> Result<CreationResult> {
+        let svn = matches!(approval.action, Creation::SvnCheckout { .. });
+        let init = matches!(approval.action, Creation::Init);
+        let result = self.create_reviewed_repository(&mut approval);
+        let event = if svn {
+            "svnCheckout"
+        } else if matches!(approval.action, Creation::Worktree { .. }) {
+            "gitCreateWorktree"
+        } else {
+            match (init, result.as_ref().err().map(String::as_str)) {
+                (true, Some(TIMEOUT)) => "gitInitTimedOut",
+                (false, Some(TIMEOUT)) => "gitCloneTimedOut",
+                (true, _) => "gitInit",
+                (false, _) => "gitClone",
+            }
         };
-        let recorded = self.record(Kind::Git, event, result.is_ok());
+        let recorded = self.record(
+            if svn { Kind::Svn } else { Kind::Git },
+            event,
+            result.is_ok(),
+        );
         recorded.map_err(|_| AUDIT)?;
         result
     }
 
-    fn create_repository(&self, approval: &ApprovedCreation) -> Result<WorkspaceState> {
+    fn create_reviewed_repository(
+        &self,
+        approval: &mut ApprovedCreation,
+    ) -> Result<CreationResult> {
         let mutation = self.mutations.lock().map_err(|_| FAILED)?;
         approval.check_expiry()?;
         let name = match &approval.action {
-            Creation::Init => None,
+            Creation::Init | Creation::Worktree { .. } => None,
             Creation::Clone { name, .. } => Some(name.as_str()),
+            Creation::SvnCheckout { name, .. } => Some(name.as_str()),
         };
         let (_, destination) = check_destination(&approval.selected, name, &self.root)?;
         if destination != approval.destination {
             return Err(DESTINATION.into());
         }
+        if let Creation::Worktree {
+            repository_id,
+            reference,
+            detached,
+        } = &approval.action
+        {
+            let (repo, detach_now) = self.git_worktree_source(repository_id, reference)?;
+            if detach_now != *detached || overlaps(&repo.directory, &destination) {
+                return Err("The selected Git worktree source changed. Review it again".into());
+            }
+            approval.check_expiry()?;
+            self.create_git_worktree(&repo, reference, *detached, &approval.selected)?;
+            return Ok(CreationResult {
+                workspace: self.state()?,
+                account_save_failed: false,
+                created_worktree: Some(display_path(&destination)),
+            });
+        }
         let staging_directory = staging(&self.root)?;
         let stage = staging_directory.path();
         let repo = stage.join("repository");
         match &approval.action {
+            Creation::Worktree { .. } => unreachable!(),
             Creation::Init => {
                 git_run(
                     stage,
@@ -253,6 +388,9 @@ impl Workbench {
                     &["init", "--template=", "--", "repository"],
                     4096,
                 )?;
+            }
+            Creation::SvnCheckout { source, .. } => {
+                self.stage_svn_checkout(source, stage, &destination)?
             }
             Creation::Clone { source, .. } => {
                 let (endpoint, protocol, origin) = match source {
@@ -315,11 +453,17 @@ impl Workbench {
                 }
             }
         }
-        let git_dir = SelectedDirectory::new(&repo.join(".git")).map_err(|_| FAILED)?;
+        let kind = if matches!(approval.action, Creation::SvnCheckout { .. }) {
+            Kind::Svn
+        } else {
+            Kind::Git
+        };
+        let metadata = if kind == Kind::Svn { ".svn" } else { ".git" };
+        let metadata_dir = SelectedDirectory::new(&repo.join(metadata)).map_err(|_| FAILED)?;
         let (staged, published) = if let Some(name) = name {
             (repo.clone(), name)
         } else {
-            (repo.join(".git"), ".git")
+            (repo.join(metadata), metadata)
         };
         let opened = match name {
             Some(_) => SelectedDirectory::new(&repo)
@@ -345,22 +489,30 @@ impl Workbench {
                 _ => PUBLISH,
             },
         )?;
-        git_dir
-            .at_path(destination.join(".git"))
+        metadata_dir
+            .at_path(destination.join(metadata))
             .verified()
             .map_err(|_| OPEN)?;
         let workspace = self
             .open_verified_workspace(&opened, &mutation)
             .map_err(|_| OPEN)?;
         let destination = display_path(&destination);
-        if !workspace
+        let repository = workspace
             .repositories
             .iter()
-            .any(|repo| repo.kind == Kind::Git && repo.path == destination)
-        {
-            return Err(OPEN.into());
-        }
-        Ok(workspace)
+            .find(|repo| repo.kind == kind && repo.path == destination)
+            .ok_or(OPEN)?;
+        let account_save_failed = match &mut approval.action {
+            Creation::SvnCheckout { source, .. } => self
+                .remember_svn_checkout_login(&repository.id, source)
+                .is_err(),
+            _ => false,
+        };
+        Ok(CreationResult {
+            workspace,
+            account_save_failed,
+            created_worktree: None,
+        })
     }
 }
 
@@ -688,7 +840,7 @@ fn checkout(stage: &Path, repository: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_tree(tree: &[u8]) -> Result<()> {
+pub(crate) fn validate_tree(tree: &[u8]) -> Result<()> {
     let mut seen = HashSet::new();
     for entry in utf8(tree).map_err(|_| TREE)?.split_terminator('\0') {
         let (metadata, path) = entry.split_once('\t').ok_or(TREE)?;

@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 
@@ -25,6 +26,8 @@ const MARKERS: &[&str] = &[
 ];
 const REBASE_FILES: &[&str] = &[
     "author-script",
+    "amend",
+    "current-fixups",
     "done",
     "end",
     "git-rebase-todo",
@@ -32,6 +35,8 @@ const REBASE_FILES: &[&str] = &[
     "head-name",
     "interactive",
     "message",
+    "message-fixup",
+    "message-squash",
     "msgnum",
     "no-reschedule-failed-exec",
     "onto",
@@ -39,6 +44,7 @@ const REBASE_FILES: &[&str] = &[
     "patch",
     "rewritten-list",
     "rewritten-pending",
+    "squash-onto",
     "stopped-sha",
     "drop_redundant_commits",
     "keep_redundant_commits",
@@ -66,6 +72,40 @@ pub enum GitOperationMode {
     Continue,
     Abort,
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GitRebaseAction {
+    Pick,
+    Reword,
+    Edit,
+    Squash,
+    Fixup,
+    Drop,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitRebaseStep {
+    pub commit: String,
+    pub action: GitRebaseAction,
+    pub message: Option<String>,
+}
+
+impl GitRebaseAction {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Pick | Self::Reword => "pick",
+            Self::Edit => "edit",
+            Self::Squash => "squash",
+            Self::Fixup => "fixup",
+            Self::Drop => "drop",
+        }
+    }
+}
+
+const REWORD_PREFIX: &str = "exec printf '%s' '";
+const REWORD_SUFFIX: &str = "' | base64 \"$(if [ \"$(uname -s)\" = Darwin ]; then printf '%s' -D; else printf '%s' -d; fi)\" | git commit --amend --allow-empty --no-gpg-sign --cleanup=verbatim --file -";
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +150,101 @@ struct PausedOperation {
 }
 
 impl Workbench {
+    pub(crate) fn git_rebase_commits(
+        &self,
+        id: &str,
+        base: &str,
+        head: &str,
+        branch: &str,
+    ) -> Result<Vec<HistoryItem>> {
+        let repo = self.repository(id)?;
+        let status = self.read_status(&repo)?;
+        self.verify_git_rebase_start(&repo, &status, head, branch)?;
+        self.git_rebase_range(&repo, base, head)?
+            .iter()
+            .map(|(_, commit)| self.git_sequence_commit(&repo, commit))
+            .collect()
+    }
+
+    fn verify_git_rebase_start(
+        &self,
+        repo: &ScopedRepository,
+        status: &ChangeSet,
+        head: &str,
+        branch: &str,
+    ) -> Result<()> {
+        if repo.item.kind != Kind::Git {
+            return Err("Choose a Git repository".into());
+        }
+        self.require_no_git_operation(repo)?;
+        if head != status.version || branch != status.branch {
+            return Err(
+                "The Git repository HEAD or branch changed. Review the operation again".into(),
+            );
+        }
+        self.require_git_current_branch(repo, status)?;
+        if status.changes.iter().any(|change| !change.untracked) {
+            return Err("Rebase requires a clean tracked working tree and index".into());
+        }
+        Ok(())
+    }
+
+    fn git_rebase_range(
+        &self,
+        repo: &ScopedRepository,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<(String, String)>> {
+        self.require_git_commit(repo, head)?;
+        let root = base.is_empty();
+        let range = if root {
+            head.to_owned()
+        } else {
+            self.require_git_commit(repo, base)?;
+            self.git(repo, &["merge-base", "--is-ancestor", base, head], 256)
+                .map_err(|_| "The range base must be an ancestor of the current HEAD")?;
+            format!("{base}..{head}")
+        };
+        let raw = self.git(
+            repo,
+            &[
+                "rev-list",
+                "--reverse",
+                "--parents",
+                "--max-count=257",
+                &range,
+            ],
+            MAX_TEXT,
+        )?;
+        let mut commits = Vec::new();
+        let mut previous = if root { None } else { Some(base) };
+        for line in utf8(&raw)?.lines() {
+            let mut fields = line.split_ascii_whitespace();
+            let commit = fields.next().ok_or(UNSUPPORTED)?;
+            validate_git_revision(commit)?;
+            if fields.next() != previous || fields.next().is_some() {
+                return Err("Choose a linear range of Git commits".into());
+            }
+            let parent = match previous {
+                Some(parent) => parent.to_owned(),
+                None => self.git_empty_tree(repo)?,
+            };
+            commits.push((parent, commit.to_owned()));
+            previous = Some(commit);
+        }
+        if previous != Some(head) || commits.is_empty() || commits.len() > MAX_SELECTION {
+            return Err("Choose a range of 1 to 256 linear Git commits".into());
+        }
+        Ok(commits)
+    }
+
+    fn git_empty_tree(&self, repo: &ScopedRepository) -> Result<String> {
+        let bytes = self.git(repo, &["hash-object", "-t", "tree", "--stdin"], 256)?;
+        let hash = utf8(&bytes)?.trim();
+        validate_git_revision(hash)?;
+        Ok(hash.to_owned())
+    }
+
     pub(super) fn require_no_git_operation(&self, repo: &ScopedRepository) -> Result<()> {
         if operation_markers(&repo.directory.join(".git"))?.is_empty() {
             Ok(())
@@ -166,52 +301,24 @@ impl Workbench {
                 onto,
                 head,
                 branch,
+                steps,
             } => {
-                self.require_no_git_operation(repo)?;
-                if head != &status.version || branch != &status.branch {
-                    return Err(
-                        "The Git repository HEAD or branch changed. Review the operation again"
-                            .into(),
-                    );
-                }
-                self.require_git_current_branch(repo, status)?;
-                if status.changes.iter().any(|change| !change.untracked) {
-                    return Err("Rebase requires a clean tracked working tree and index".into());
-                }
-                self.require_git_commit(repo, base)?;
-                self.require_git_commit(repo, onto)?;
-                self.git(repo, &["merge-base", "--is-ancestor", base, head], 256)
-                    .map_err(|_| "The range base must be an ancestor of the current HEAD")?;
-                let range = format!("{base}..{head}");
-                let raw = self.git(
-                    repo,
-                    &[
-                        "rev-list",
-                        "--reverse",
-                        "--parents",
-                        "--max-count=257",
-                        &range,
-                    ],
-                    MAX_TEXT,
+                self.verify_git_rebase_start(repo, status, head, branch)?;
+                let range = self.git_rebase_range(repo, base, head)?;
+                let commits = validate_steps(
+                    range.iter().map(|(_, commit)| commit.as_str()),
+                    steps,
+                    base.is_empty(),
                 )?;
-                let mut commits = Vec::new();
-                let mut parent = base.as_str();
-                for line in utf8(&raw)?.lines() {
-                    let mut fields = line.split_ascii_whitespace();
-                    let commit = fields.next().ok_or(UNSUPPORTED)?;
-                    validate_git_revision(commit)?;
-                    if fields.next() != Some(parent) || fields.next().is_some() {
-                        return Err("Choose a linear range of Git commits".into());
-                    }
+                for (parent, commit) in &range {
                     self.collect_git_changed_paths(repo, parent, commit, &mut paths)?;
-                    commits.push(commit.to_owned());
-                    parent = commit;
                 }
-                if parent != head || commits.is_empty() || commits.len() > MAX_SELECTION {
-                    return Err("Choose a range of 1 to 256 linear Git commits".into());
+                if !base.is_empty() || !onto.is_empty() {
+                    self.require_git_commit(repo, onto)?;
+                    self.collect_git_changed_paths(repo, head, onto, &mut paths)?;
+                    let base = range.first().ok_or(UNSUPPORTED)?.0.as_str();
+                    self.collect_git_changed_paths(repo, base, onto, &mut paths)?;
                 }
-                self.collect_git_changed_paths(repo, head, onto, &mut paths)?;
-                self.collect_git_changed_paths(repo, base, onto, &mut paths)?;
                 (
                     GitOperationKind::Rebase,
                     branch.clone(),
@@ -232,7 +339,7 @@ impl Workbench {
                 match operation.kind {
                     GitOperationKind::Rebase => {
                         let stopped = &operation.commits[0];
-                        let parent = self.single_git_parent(repo, stopped)?;
+                        let parent = self.rebase_git_parent(repo, stopped)?;
                         self.collect_git_changed_paths(repo, &parent, stopped, &mut step_paths)?;
                         paths = step_paths.clone();
                         if *mode == GitOperationMode::Abort {
@@ -244,7 +351,7 @@ impl Workbench {
                             )?;
                         } else {
                             for commit in &operation.commits[1..] {
-                                let parent = self.single_git_parent(repo, commit)?;
+                                let parent = self.rebase_git_parent(repo, commit)?;
                                 self.collect_git_changed_paths(repo, &parent, commit, &mut paths)?;
                             }
                         }
@@ -366,22 +473,30 @@ impl Workbench {
             "core.protectHFS=true",
         ];
         match action {
-            WriteAction::StartGitRebase { base, onto, .. } => arguments.extend([
-                "rebase",
-                "--interactive",
-                "--merge",
-                "--force-rebase",
-                "--no-fork-point",
-                "--no-autostash",
-                "--no-update-refs",
-                "--keep-empty",
-                "--no-rebase-merges",
-                "--no-gpg-sign",
-                "--reapply-cherry-picks",
-                "--onto",
-                onto,
-                base,
-            ]),
+            WriteAction::StartGitRebase { base, onto, .. } => {
+                arguments.extend([
+                    "rebase",
+                    "--interactive",
+                    "--merge",
+                    "--force-rebase",
+                    "--no-fork-point",
+                    "--no-autostash",
+                    "--no-update-refs",
+                    "--keep-empty",
+                    "--empty=stop",
+                    "--no-rebase-merges",
+                    "--no-gpg-sign",
+                    "--reapply-cherry-picks",
+                ]);
+                if !onto.is_empty() {
+                    arguments.extend(["--onto", onto]);
+                }
+                if base.is_empty() {
+                    arguments.push("--root");
+                } else {
+                    arguments.extend(["--", base]);
+                }
+            }
             WriteAction::FinishGitOperation {
                 mode: GitOperationMode::Continue,
                 ..
@@ -402,7 +517,29 @@ impl Workbench {
             ]),
             _ => return Err(UNSUPPORTED.into()),
         }
-        if let Err(error) = self.git(repo, &arguments, MAX_TEXT) {
+        let result = if let WriteAction::StartGitRebase { steps, .. } = action
+            && !steps.is_empty()
+        {
+            let mut todo = tempfile::NamedTempFile::new_in(&self.root)
+                .map_err(|_| "Cannot create the Git rebase plan")?;
+            todo.write_all(rebase_todo(steps).as_bytes())
+                .map_err(|_| "Cannot write the Git rebase plan")?;
+            let mut command = self.git_command(repo)?;
+            command
+                .env(
+                    "DEVWORKBENCH_REBASE_TODO",
+                    display_path(todo.path()).replace('\\', "/"),
+                )
+                .env(
+                    "GIT_SEQUENCE_EDITOR",
+                    "sh -c 'cat \"$DEVWORKBENCH_REBASE_TODO\" > \"$1\"' --",
+                )
+                .args(&arguments);
+            output(command, MAX_TEXT)
+        } else {
+            self.git(repo, &arguments, MAX_TEXT)
+        };
+        if let Err(error) = result {
             if !matches!(
                 action,
                 WriteAction::FinishGitOperation {
@@ -473,18 +610,24 @@ impl Workbench {
         self.require_git_branch_at(repo, &branch, &original)?;
         let target = state_text(&files, "onto")?.to_owned();
         self.require_git_commit(repo, &target)?;
-        self.git(
-            repo,
-            &["merge-base", "--is-ancestor", &target, &status.version],
-            256,
-        )
-        .map_err(|_| STALE)?;
+        let root_rewrite = files
+            .get("squash-onto")
+            .is_some_and(|bytes| utf8(bytes).is_ok_and(|value| value.trim() == target));
+        if !root_rewrite {
+            self.git(
+                repo,
+                &["merge-base", "--is-ancestor", &target, &status.version],
+                256,
+            )
+            .map_err(|_| STALE)?;
+        }
         let stopped = marker_oid(&metadata, "REBASE_HEAD")?;
         if state_text(&files, "stopped-sha")? != stopped {
             return Err(STALE.into());
         }
-        let done = pick_list(state_text(&files, "done")?)?;
-        let mut commits = pick_list(state_text(&files, "git-rebase-todo")?)?;
+        let (done, prior_pick) = read_rebase_todo(state_text(&files, "done")?, false)?;
+        let (mut commits, _) =
+            read_rebase_todo(state_text(&files, "git-rebase-todo")?, prior_pick)?;
         if done.last() != Some(&stopped)
             || done.len() + commits.len() > MAX_SELECTION
             || !files.contains_key("interactive")
@@ -534,17 +677,30 @@ impl Workbench {
     }
 
     fn single_git_parent(&self, repo: &ScopedRepository, commit: &str) -> Result<String> {
+        self.checked_git_parent(repo, commit, false)
+    }
+
+    fn rebase_git_parent(&self, repo: &ScopedRepository, commit: &str) -> Result<String> {
+        self.checked_git_parent(repo, commit, true)
+    }
+
+    fn checked_git_parent(
+        &self,
+        repo: &ScopedRepository,
+        commit: &str,
+        allow_root: bool,
+    ) -> Result<String> {
         validate_git_revision(commit)?;
         let bytes = self.git(repo, &["rev-list", "--parents", "-n", "1", commit], 256)?;
         let fields: Vec<_> = utf8(&bytes)?.split_ascii_whitespace().collect();
-        let [object, parent] = fields.as_slice() else {
-            return Err(UNSUPPORTED.into());
-        };
-        if *object != commit {
-            return Err(STALE.into());
+        match fields.as_slice() {
+            [object, parent] if *object == commit => {
+                validate_git_revision(parent)?;
+                Ok((*parent).to_owned())
+            }
+            [object] if *object == commit && allow_root => self.git_empty_tree(repo),
+            _ => Err(UNSUPPORTED.into()),
         }
-        validate_git_revision(parent)?;
-        Ok((*parent).to_owned())
     }
 
     fn git_sequence_commit(&self, repo: &ScopedRepository, commit: &str) -> Result<HistoryItem> {
@@ -564,6 +720,8 @@ impl Workbench {
             date: (*date).into(),
             message: (*message).into(),
             revision_lookup: false,
+            parents: Vec::new(),
+            references: Vec::new(),
             stash: None,
         })
     }
@@ -720,24 +878,101 @@ fn state_text<'a>(files: &'a BTreeMap<String, Vec<u8>>, name: &str) -> Result<&'
     Ok(utf8(files.get(name).ok_or(UNSUPPORTED)?)?.trim())
 }
 
-fn pick_list(contents: &str) -> Result<Vec<String>> {
+fn validate_steps<'a>(
+    commits: impl Iterator<Item = &'a str>,
+    steps: &[GitRebaseStep],
+    root: bool,
+) -> Result<Vec<String>> {
+    let commits: Vec<_> = commits.collect();
+    if steps.is_empty() {
+        return Ok(commits.into_iter().map(str::to_owned).collect());
+    }
+    let expected: BTreeSet<_> = commits.iter().copied().collect();
+    let supplied: BTreeSet<_> = steps.iter().map(|step| step.commit.as_str()).collect();
+    if commits.len() != steps.len() || supplied != expected {
+        return Err("The rebase plan must contain every selected commit exactly once".into());
+    }
+    let first = steps
+        .iter()
+        .find(|step| step.action != GitRebaseAction::Drop);
+    if first.is_some_and(|step| {
+        matches!(
+            step.action,
+            GitRebaseAction::Squash | GitRebaseAction::Fixup
+        )
+    }) || (root && first.is_none())
+    {
+        return Err("Squash and fixup require a preceding retained commit, and root rebase must retain a commit".into());
+    }
+    for step in steps {
+        match (&step.action, step.message.as_deref()) {
+            (GitRebaseAction::Reword, Some(message)) if valid_reword(message) => {}
+            (GitRebaseAction::Reword, _) => {
+                return Err("Enter a new commit message of at most 16 KiB".into());
+            }
+            (_, None) => {}
+            _ => return Err("Only a reword step accepts a new commit message".into()),
+        }
+    }
+    Ok(steps.iter().map(|step| step.commit.clone()).collect())
+}
+
+fn valid_reword(message: &str) -> bool {
+    !message.trim().is_empty() && message.len() <= 16_384 && !message.contains('\0')
+}
+
+fn rebase_todo(steps: &[GitRebaseStep]) -> String {
+    let mut todo = String::new();
+    for step in steps {
+        todo.push_str(step.action.verb());
+        todo.push(' ');
+        todo.push_str(&step.commit);
+        todo.push('\n');
+        if let Some(message) = &step.message {
+            let message = message.replace("\r\n", "\n").replace('\r', "\n");
+            todo.push_str(REWORD_PREFIX);
+            todo.push_str(&STANDARD.encode(message));
+            todo.push_str(REWORD_SUFFIX);
+            todo.push('\n');
+        }
+    }
+    todo
+}
+
+fn read_rebase_todo(contents: &str, mut prior_pick: bool) -> Result<(Vec<String>, bool)> {
     let mut commits = Vec::new();
     for line in contents.lines().map(str::trim_start) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        if let Some(encoded) = line
+            .strip_prefix(REWORD_PREFIX)
+            .and_then(|line| line.strip_suffix(REWORD_SUFFIX))
+        {
+            if !prior_pick || encoded.len() > 21_848 {
+                return Err(UNSUPPORTED.into());
+            }
+            let message = STANDARD.decode(encoded).map_err(|_| UNSUPPORTED)?;
+            if !valid_reword(utf8(&message)?) || STANDARD.encode(message) != encoded {
+                return Err(UNSUPPORTED.into());
+            }
+            prior_pick = false;
+            continue;
+        }
         let mut fields = line.split_ascii_whitespace();
-        if fields.next() != Some("pick") {
+        let verb = fields.next().ok_or(UNSUPPORTED)?;
+        if !matches!(verb, "pick" | "edit" | "squash" | "fixup" | "drop") {
             return Err(UNSUPPORTED.into());
         }
         let commit = fields.next().ok_or(UNSUPPORTED)?;
         validate_git_revision(commit)?;
         commits.push(commit.to_owned());
+        prior_pick = verb == "pick";
     }
-    Ok(commits)
+    Ok((commits, prior_pick))
 }
 
-fn track_path_name(names: &mut BTreeMap<String, String>, path: &str) -> Result<()> {
+pub(super) fn track_path_name(names: &mut BTreeMap<String, String>, path: &str) -> Result<()> {
     // Detect aliases even on a case-insensitive per-volume filesystem.
     for (end, _) in path
         .match_indices('/')
